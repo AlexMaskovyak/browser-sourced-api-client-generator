@@ -17,6 +17,7 @@ from playwright.sync_api import sync_playwright
 DEFAULT_WAIT_TIMEOUT_SECONDS = 15
 POLL_INTERVAL_SECONDS = 0.05
 CONTROL_CONNECT_TIMEOUT_SECONDS = 1
+# Drain terminal output in chunks; stop noisy commands before retaining 1 MiB.
 TERMINAL_READ_BYTES = 64 * 1024
 MAX_TERMINAL_OUTPUT_BYTES = 1024 * 1024
 
@@ -74,7 +75,9 @@ class Command:
             except OSError:
                 data = b""
             self.output += data.decode(errors="replace")
-            assert len(self.output.encode()) < MAX_TERMINAL_OUTPUT_BYTES
+            assert len(self.output.encode()) < MAX_TERMINAL_OUTPUT_BYTES, (
+                "Command output exceeded the terminal capture budget"
+            )
         if self.status is None:
             child, status = os.waitpid(self.pid, os.WNOHANG)
             if child:
@@ -96,7 +99,10 @@ class Command:
             set(Path(tempfile.gettempdir()).glob("website-client-browser-*"))
             - self.baseline
         )
-        assert len(profiles) == 1
+        assert len(profiles) == 1, (
+            "Expected one browser profile created by this command; "
+            f"found {len(profiles)}"
+        )
         self.profile = profiles.pop()
         self.port = int(
             (self.profile / "DevToolsActivePort").read_text().splitlines()[0]
@@ -125,6 +131,8 @@ class Command:
         quad = self.connection.call("DOM.getBoxModel", {"nodeId": node})["model"][
             "content"
         ]
+        # CDP returns alternating x/y coordinates for four content-box corners.
+        # The midpoint of the first and opposite corners is inside the button.
         position = {
             "x": (quad[0] + quad[4]) / 2,
             "y": (quad[1] + quad[5]) / 2,

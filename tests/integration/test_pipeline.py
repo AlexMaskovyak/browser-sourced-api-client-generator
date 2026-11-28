@@ -21,13 +21,19 @@ from website_client.normalization import normalize_bundle
 from website_client.pipeline import generate_bundle
 
 
+# Allow installed generators to start, but fail a stalled subprocess or pipe.
+PIPELINE_TIMEOUT_SECONDS = 40
+# A producer error distinguishable from the CLI's ordinary failure status of 1.
+PRODUCER_FAILURE_EXIT_CODE = 7
+
+
 def command(arguments, stdin=None):
     return subprocess.run(
         [sys.executable, "-m", "website_client.cli", *arguments],
         input=stdin,
         text=True,
         capture_output=True,
-        timeout=40,
+        timeout=PIPELINE_TIMEOUT_SECONDS,
     )
 
 
@@ -120,13 +126,13 @@ def run_producer_pipeline(tmp_path, payload, exit_code):
     """Use separate processes and pipefail, not a simulated stream handoff."""
     import shlex
 
-    producer = tmp_path / "producer.py"
-    producer.write_text(
-        "import sys\nsys.stdout.write(" + repr(payload)
-        + ")\nsys.exit(" + str(exit_code) + ")\n"
-    )
+    payload_path = tmp_path / "producer-output.json"
+    payload_path.write_text(payload)
     commands = [
-        [sys.executable, str(producer)],
+        [
+            sys.executable, str(FIXTURES / "pipeline_producer.py"),
+            str(payload_path), str(exit_code),
+        ],
         [sys.executable, "-m", "website_client.cli", "normalize", "--input", "-"],
         [
             sys.executable, "-m", "website_client.cli", "generate",
@@ -138,20 +144,24 @@ def run_producer_pipeline(tmp_path, payload, exit_code):
             "/bin/bash", "-o", "pipefail", "-c",
             " | ".join(shlex.join(c) for c in commands),
         ],
-        capture_output=True, text=True, timeout=40,
+        capture_output=True, text=True, timeout=PIPELINE_TIMEOUT_SECONDS,
     )
 
 
 def test_truncated_producer_output_stops_generation(tmp_path):
-    result = run_producer_pipeline(tmp_path, encoded(openapi_bundle())[:-20], 7)
+    # Drop the closing JSON structure to simulate a producer interrupted mid-write.
+    truncated_payload = encoded(openapi_bundle())[:-20]
+    result = run_producer_pipeline(tmp_path, truncated_payload, PRODUCER_FAILURE_EXIT_CODE)
     assert result.returncode != 0
     assert result.stdout == ""
     assert not (tmp_path / "client").exists()
 
 
 def test_pipefail_reports_late_producer_failure_but_cannot_undo_generation(tmp_path):
-    result = run_producer_pipeline(tmp_path, encoded(openapi_bundle()), 7)
-    assert result.returncode == 7
+    result = run_producer_pipeline(
+        tmp_path, encoded(openapi_bundle()), PRODUCER_FAILURE_EXIT_CODE
+    )
+    assert result.returncode == PRODUCER_FAILURE_EXIT_CODE
     assert (tmp_path / "client/generation.json").exists()
 
 
@@ -184,7 +194,9 @@ def test_merge_input_budget_stops_reading_before_all_inputs_accumulate(tmp_path,
     first, second = tmp_path / "first.json", tmp_path / "second.json"
     first.write_text(content)
     second.write_text(content)
-    monkeypatch.setattr(pipeline, "MAX_BUNDLE_BYTES", len(content.encode()) + 10)
+    # One bundle fits; two must exceed the aggregate input limit.
+    single_bundle_with_headroom_bytes = len(content.encode()) + 10
+    monkeypatch.setattr(pipeline, "MAX_BUNDLE_BYTES", single_bundle_with_headroom_bytes)
     output = tmp_path / "merged.json"
     options = SimpleNamespace(
         command="normalize", input=[str(first), str(second)],

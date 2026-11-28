@@ -19,6 +19,7 @@ from fixture_site import Site
 from terminal_command import Command, eventually
 
 NETWORK_CAPTURE_SETTLE_SECONDS = 0.2
+LOGIN_NAVIGATION_TIMEOUT_MILLISECONDS = 15_000
 LOGIN_SCENARIOS = ("success", "unfinished", "cancelled", "closed", "terminated")
 CLIENT_SCENARIOS = {
     "openapi": ("read", "write", "cancel", "redirect"),
@@ -50,7 +51,9 @@ def complete_login(command, site):
     command.click()
     command.fill('input[name="code"]', site.secrets["code"])
     command.click()
-    command.connection.page.wait_for_url(site.url, timeout=15_000)
+    command.connection.page.wait_for_url(
+        site.url, timeout=LOGIN_NAVIGATION_TIMEOUT_MILLISECONDS
+    )
 
 
 def assert_no_credentials(value, site):
@@ -278,15 +281,8 @@ def install_generated_wheel(project, environment):
         ]
     )
 
-    # A generated client must run without the generator or either source tool.
-    runtime_check = (
-        "import importlib.util\n"
-        "for package in (\n"
-        "    'website_client', 'ariadne_codegen', 'openapi_python_client'\n"
-        "):\n"
-        "    assert importlib.util.find_spec(package) is None, package\n"
-    )
-    run_program([str(runtime_python), "-c", runtime_check])
+    runtime_check = Path(__file__).with_name("check_installed_runtime.py")
+    run_program([str(runtime_python), str(runtime_check)])
 
 
 def verify_self_discovery(site, root, *, disabled=False):

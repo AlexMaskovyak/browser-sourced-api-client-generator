@@ -247,12 +247,14 @@ def test_shared_session_ignores_managed_headers_and_rejects_excess_headers():
         {"Cookie": "private", "Sec-Fetch-Site": "same-site"},
     )
     assert transport._headers == {}
+    # Forty custom names exceed the transport's 32-header session budget.
+    excessive_header_count = 40
     with pytest.raises(BrowserError):
         BrowserLoginTransport.for_session(
             session,
             "https://api.example.test/graphql",
             "POST",
-            {f"X-Header-{number}": "private" for number in range(40)},
+            {f"X-Header-{number}": "private" for number in range(excessive_header_count)},
         )
 
 

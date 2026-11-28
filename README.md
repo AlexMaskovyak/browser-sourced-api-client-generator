@@ -492,6 +492,8 @@ dependencies, use `poetry add PACKAGE` or `poetry add --group dev PACKAGE`.
 
 ## Tests
 
+The [contributor rules](ARCHITECTURE.md#rules-for-readable-code-and-tests) describe how to name limits, structure generator steps and write readable tests.
+
 ```sh
 poetry check
 poetry run pytest -q

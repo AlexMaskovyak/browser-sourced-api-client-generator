@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import secrets
 import ssl
+from string import Template
 import subprocess
 import threading
 from urllib.parse import parse_qs, urlsplit, urlencode
@@ -17,6 +18,11 @@ from exploration_site import response as exploration_response
 # The fixture accepts only small login forms and example JSON requests.
 MAX_FIXTURE_REQUEST_BODY_BYTES = 4 * 1024
 FIXTURES_DIRECTORY = Path(__file__).resolve().parents[1] / "tests/fixtures"
+
+SITE_TEMPLATES = Path(__file__).with_name("site_templates")
+DASHBOARD_TEMPLATE = Template((SITE_TEMPLATES / "dashboard.html").read_text())
+DASHBOARD_LINK_TEMPLATE = Template((SITE_TEMPLATES / "dashboard-link.html").read_text().strip())
+SELF_DISCOVERY_TEMPLATE = Template((SITE_TEMPLATES / "self-discovery.html").read_text())
 
 SITE_PAGES = Path(__file__).with_name("message_app")
 LOGIN_FORM = (SITE_PAGES / "login.html").read_text()
@@ -72,9 +78,7 @@ def prepare_tls(root):
         "/CN=localhost",
     )
     extensions = root / "extensions.cnf"
-    extensions.write_text(
-        "subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n"
-    )
+    extensions.write_bytes((SITE_TEMPLATES / "tls-extensions.cnf").read_bytes())
     run_certificate_command(
         "openssl",
         "x509",
@@ -209,16 +213,21 @@ class SiteRequestHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
         elif self.authenticated:
             self.site.counts["app"] += 1
-            content = "<h1>Signed in</h1>"
-            for href in self.site.dashboard_hrefs:
-                content += f'<a href="{escape(href, quote=True)}">Linked page</a>'
+            linked_pages = "\n".join(
+                DASHBOARD_LINK_TEMPLATE.substitute(href=escape(href, quote=True))
+                for href in self.site.dashboard_hrefs
+            )
+            self_discovery = ""
             if self.site.self_discovery:
                 # The fixture page makes an ordinary GraphQL read without
                 # project JavaScript. Discovery must observe it, not replay it.
                 query = urlencode({"query": "query AutomaticRead { __typename }"})
-                content += '<link rel="service-desc" href="/openapi.json">'
-                content += '<iframe hidden src="/graphql?' + query + '"></iframe>'
-            self.send_html(content)
+                self_discovery = SELF_DISCOVERY_TEMPLATE.substitute(query=query)
+            self.send_html(
+                DASHBOARD_TEMPLATE.substitute(
+                    linked_pages=linked_pages, self_discovery=self_discovery
+                )
+            )
         else:
             self.redirect("/login")
 
