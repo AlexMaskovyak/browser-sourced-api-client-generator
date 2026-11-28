@@ -48,11 +48,17 @@ class LoginCapture:
     """Retain sanitized successful same-origin JSON GET exchanges without replay."""
 
     def __init__(self, session):
+        """Construct a passive capture collector for the session without installing a listener."""
         self.session = session
         self.capture = NetworkCapture(session)
 
     def event(self, method, params):
-        # The listener is installed before BrowserSession enters and navigates.
+        """Capture eligible same-origin literal GET reads and discard reused excluded IDs.
+
+        The listener is installed before login navigation. The session connection becomes
+        available only after browser startup, so refresh it on each event before forwarding
+        response and completion events to the collector.
+        """
         self.capture.connection = self.session._connection
         if method == "Network.requestWillBeSent":
             request = params.get("request", {})

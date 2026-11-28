@@ -25,6 +25,7 @@ class ProfileError(ValueError):
 
 
 def service_origin(url):
+    """Validate an HTTPS URL and return its lowercase host and explicit port."""
     try:
         parsed = urlsplit(url)
         if (
@@ -45,6 +46,7 @@ def service_origin(url):
 
 
 def profile_directory(endpoint, directory=None):
+    """Resolve an explicit or environment profile path, otherwise hash the service origin."""
     selected = directory or os.environ.get("WEBSITE_CLIENT_PROFILE")
     if selected:
         return Path(selected).expanduser().absolute()
@@ -53,6 +55,7 @@ def profile_directory(endpoint, directory=None):
 
 
 def private_path(path, directory=False):
+    """Reject paths with the wrong type, another owner or group/other access."""
     info = path.lstat()
     expected = stat.S_ISDIR if directory else stat.S_ISREG
     if (
@@ -67,6 +70,7 @@ class ProfileStore:
     """Lock the load, request and atomic credential renewal as one operation."""
 
     def __init__(self, endpoint, directory=None):
+        """Select origin-scoped storage outside the generated package without creating it."""
         self.origin = service_origin(endpoint)
         self.root = profile_directory(endpoint, directory)
         module_directory = Path(__file__).resolve().parent
@@ -81,6 +85,7 @@ class ProfileStore:
 
     @contextmanager
     def locked(self):
+        """Yield this store under a private file lock shared by profile readers and writers."""
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         private_path(self.root, True)
         lock = self.root / "state.lock"
@@ -95,6 +100,7 @@ class ProfileStore:
             yield self
 
     def load(self):
+        """Read bounded private storage state, rejecting missing, malformed or foreign-origin profiles."""
         try:
             private_path(self.path)
             if self.path.stat().st_size > MAX_PROFILE_BYTES:
@@ -109,6 +115,7 @@ class ProfileStore:
             raise ProfileError("invalid_profile") from None
 
     def save(self, state):
+        """Atomically replace state after retaining only cookies and storage for this origin."""
         if self.path.exists() or self.path.is_symlink():
             self.load()
         host = urlsplit(self.origin).hostname

@@ -343,12 +343,11 @@ def write_graphql_configuration(stage, project, package, schema_sdl, document):
 
 
 def generate_graphql_project(stage, name, package, source, operations_path):
-    # Validate before invoking the backend. Captured operations alone cannot
-    # supply a full schema, and unsupported subscriptions are not CLI methods.
     """Build a schema-backed synchronous GraphQL SDK through Ariadne in private staging.
 
-    Unlike the operation-only backend, this path has a complete schema and can emit
-    typed response models. No endpoint is called during generation."""
+    Validate the supplied schema and operations before invoking Ariadne. The schema
+    supplies the response model types. Subscriptions cannot run through this synchronous CLI.
+    """
     if not operations_path:
         raise BrowserError(
             "GraphQL generation requires --operations as well as --graphql-schema."

@@ -24,6 +24,7 @@ def default_login_output() -> Path:
 
 
 def _website_default(url: str) -> str | None:
+    """Return a safe HTTPS origin to embed, or None when the input is invalid."""
     try:
         host, port = origin(url)
     except BrowserError:

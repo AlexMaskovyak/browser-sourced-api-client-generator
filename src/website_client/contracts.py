@@ -26,6 +26,11 @@ GRAPHQL_LITERAL = re.compile(r"(?:\bbody\s*:\s*|\b(?:gql|graphql)\s*)" + LITERAL
 
 
 def inspect_forms(page):
+    """Inventory bounded form declarations and validation attributes without reading values.
+
+    Return declarations plus a form-limit flag; no form or submitter is executed, and
+    field truncation is reported separately for each form.
+    """
     forms = page.locator('form, [role="form"]')
     result = []
     truncated = forms.count() > MAX_FORMS
@@ -114,6 +119,11 @@ def inspect_forms(page):
 
 
 def extract_documents(source):
+    """Parse bounded literal GraphQL strings from source without executing JavaScript.
+
+    Skip interpolated templates and invalid documents; return normalized documents
+    from the supported gql/graphql and body literal patterns only.
+    """
     if len(source.encode()) > MAX_MODULE_BYTES:
         return []
     result = []
@@ -137,6 +147,7 @@ def extract_documents(source):
 
 class FrontendContracts:
     def __init__(self, connection, discovery, allowed_origin):
+        """Initialize bounded same-origin script tracking and GraphQL declaration collection."""
         self.connection = connection
         self.discovery = discovery
         self.allowed_origin = allowed_origin
@@ -147,6 +158,7 @@ class FrontendContracts:
         self.omitted = 0
 
     def event(self, method, params):
+        """Queue completed same-origin script responses without reading bodies in the callback."""
         from .browser import origin
 
         identifier = params.get("requestId")
@@ -174,8 +186,12 @@ class FrontendContracts:
                 self.omitted += 1
 
     def drain(self):
-        # Do not issue a response-body command inside the network callback:
-        # script execution can pause new requests while that command is pending.
+        """Read bounded completed scripts and export literal named GraphQL declarations.
+
+        Track declaration locations separately from observed executions; oversized, encoded
+        or unreadable modules increment omissions rather than becoming verified contracts.
+        Read bodies here because body commands inside network callbacks can stall requests.
+        """
         completed, self.ready = self.ready, []
         for identifier, url in completed:
             try:

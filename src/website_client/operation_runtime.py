@@ -26,6 +26,7 @@ class OperationError(RuntimeError):
     """Safe diagnostics without server messages, bodies or credential values."""
 
     def __init__(self, message, *, http_status=None):
+        """Keep the supplied safe message and optional HTTP status for caller inspection."""
         super().__init__(message)
         self.http_status = http_status
 
@@ -88,6 +89,7 @@ class OperationClient:
     """
 
     def __init__(self, url: str, headers=None, http_client=None, *, allow_writes=False):
+        """Validate endpoint and write permission, then load contracts and select the HTTP client."""
         if type(allow_writes) is not bool:
             raise ValueError("Input must use a boolean write permission.")
         parsed = urlsplit(url)
@@ -114,9 +116,11 @@ class OperationClient:
         self._operations = contracts(type(self).__module__.rpartition(".")[0])
 
     def __enter__(self):
+        """Return this client for use inside a context that closes owned connections."""
         return self
 
     def __exit__(self, *_args):
+        """Close owned connections when leaving the context, allowing errors to propagate."""
         self.close()
 
     def close(self):

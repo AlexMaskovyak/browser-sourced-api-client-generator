@@ -77,6 +77,11 @@ class BrowserLoginTransport(httpx.BaseTransport):
         browser_path=None,
         session_headers=(),
     ):
+        """Validate endpoint/login origins and selected headers without launching a browser.
+
+        Initialize single-request state; normal construction owns the session created at
+        context entry, while for_session changes that ownership for an existing session.
+        """
         self._origin = origin(endpoint)
         self._login_url = login_url or endpoint
         self._login_origin = origin(self._login_url)
@@ -99,6 +104,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
         self._used = False
 
     def __repr__(self):
+        """Return a fixed description without exposing endpoint or observed credential values."""
         return "<BrowserLoginTransport temporary; credentials not exported>"
 
     @classmethod
@@ -277,8 +283,6 @@ class BrowserLoginTransport(httpx.BaseTransport):
         )
 
     def _request_headers(self, request, event):
-        # Preserve native cookies and browser identity. Typed methods supply
-        # content headers, but cannot replace browser-managed session headers.
         """Combine native browser headers with scoped session and typed request headers.
 
         Keep browser identity/cookies under browser control. Supply application origin
@@ -466,4 +470,5 @@ class BrowserLoginTransport(httpx.BaseTransport):
             self._headers.clear()
 
     def __exit__(self, *_args):
+        """Clear transport state and close its owned resources on context exit."""
         self.close()

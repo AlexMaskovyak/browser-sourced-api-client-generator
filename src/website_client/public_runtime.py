@@ -19,6 +19,7 @@ class OperationError(RuntimeError):
     """A bounded failure with no credentials or response body."""
 
     def __init__(self, code, status=None):
+        """Attach an optional HTTP status to a credential-free error code."""
         super().__init__(code + (f" (HTTP {status})" if status is not None else ""))
         self.http_status = status
 
@@ -27,10 +28,12 @@ class ProfileTransport(httpx.BaseTransport):
     """Let Playwright manage the cookie jar without starting a browser."""
 
     def __init__(self, context, endpoint):
+        """Use an existing Playwright request context for one validated HTTPS origin."""
         self.context = context
         self.origin = service_origin(endpoint)
 
     def handle_request(self, request):
+        """Forward one same-origin GET without redirects and return a size-bounded HTTPX response."""
         if request.method != "GET" or service_origin(str(request.url)) != self.origin:
             raise OperationError("request_outside_supported_scope")
         response = self.context.get(str(request.url), max_redirects=0, timeout=REQUEST_TIMEOUT_MILLISECONDS)
@@ -55,9 +58,11 @@ class PublicClient:
     """Use this package's recorded service and a private machine login profile."""
 
     def __init__(self, *, profile=None):
+        """Keep an optional private profile directory for later calls without reading credentials."""
         self._profile = profile
 
     def _execute(self, name, arguments):
+        """Call a recorded SDK read under the profile lock and save refreshed state on success."""
         metadata = json.loads(files(__package__).joinpath("_public.json").read_text())
         endpoint = metadata["website"]
         operation = metadata["operations"][name]

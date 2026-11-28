@@ -14,11 +14,13 @@ from .model import (
 
 @cache
 def manifest_schema():
+    """Load and cache the bundled version 1 JSON Schema."""
     return json.loads(SCHEMA_PATH.read_text())
 
 
 @cache
 def record_validator(pointer):
+    """Build a cached validator for a schema fragment with access to shared definitions."""
     schema = manifest_schema()
     definition = schema
     for part in pointer.removeprefix("#/").split("/"):
@@ -30,11 +32,13 @@ def record_validator(pointer):
 
 
 def validate_record(pointer, value):
+    """Reject a record that does not satisfy the selected version 1 schema fragment."""
     if next(record_validator(pointer).iter_errors(value), None):
         raise BrowserError("Invalid manifest record; check the version 1 format.")
 
 
 def validate_bundle(value):
+    """Validate format, size, hashes, canonical endpoints and acyclic evidence references."""
     if (
         not isinstance(value, dict)
         or type(value.get("version")) is not int
@@ -90,6 +94,7 @@ def validate_bundle(value):
     complete, active = set(), set()
 
     def visit(identifier):
+        """Walk source references once and reject an artifact reached again on the active path."""
         if identifier in active:
             raise BrowserError("Artifact provenance contains a cycle.")
         if identifier in complete:

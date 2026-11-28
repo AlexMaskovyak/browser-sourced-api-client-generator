@@ -15,6 +15,7 @@ MAX_REFERENCE_NESTING_DEPTH = 80
 
 
 def read_document(path):
+    """Read a UTF-8 definition within the file-size limit, hiding filesystem diagnostics."""
     try:
         path = Path(path)
         if path.stat().st_size > MAX_API_DOCUMENT_BYTES:
@@ -26,6 +27,7 @@ def read_document(path):
 
 
 def no_external_refs(value, depth=0):
+    """Reject nonlocal $ref values and excessive nesting before schema validation."""
     if depth > MAX_REFERENCE_NESTING_DEPTH:
         raise BrowserError("Definition exceeds the supported nesting limit.")
     if isinstance(value, dict):
@@ -37,6 +39,7 @@ def no_external_refs(value, depth=0):
 
 
 def openapi_document(value):
+    """Parse and validate OpenAPI 3.0/3.1 without permitting external reference resolution."""
     try:
         if isinstance(value, str): value = yaml.safe_load(value)
         if not isinstance(value, dict) or not str(value.get("openapi", "")).startswith(("3.0.", "3.1.")):
@@ -63,6 +66,7 @@ def openapi_operations(spec):
 
 
 def graphql_schema(value):
+    """Validate complete SDL or introspection JSON and return normalized schema text."""
     try:
         if isinstance(value, str):
             if value.lstrip().startswith("{"):

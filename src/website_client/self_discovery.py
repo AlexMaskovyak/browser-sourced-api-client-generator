@@ -42,6 +42,7 @@ SCHEMA_PATH = re.compile(
 
 
 def validate_settings(max_probes, observe_seconds, graphql_endpoints):
+    """Enforce probe/observation limits and reject GraphQL URLs with query values or auth paths."""
     if (
         not 1 <= max_probes <= MAX_PROBES
         or not 1 <= observe_seconds <= MAX_OBSERVE_SECONDS
@@ -102,6 +103,7 @@ class DiscoveryObserver:
     """Retain selected session headers by origin, never cookie or payload values."""
 
     def __init__(self, url):
+        """Initialize in-memory header observation and bounded definition-candidate collections."""
         self.url = url
         self.origin = origin(url)
         self.headers = {}
@@ -110,6 +112,11 @@ class DiscoveryObserver:
         self.discovering = False
 
     def event(self, method, params):
+        """Observe selected headers and, during discovery, query-free definition candidates.
+
+        Accept traffic only from the website document origin; bound observed API origins
+        and header sizes without retaining cookies or request payloads.
+        """
         if method != "Network.requestWillBeSent":
             return
         try:
@@ -159,6 +166,7 @@ class DiscoveryObserver:
             return
 
     def clear(self):
+        """Erase selected session header values while preserving discovered endpoint evidence."""
         self.headers.clear()
 
 
@@ -175,6 +183,7 @@ class SelfDiscovery:
         graphql_endpoints=(),
         explorer=None,
     ):
+        """Configure bounded observation and schema probes, optionally using guarded exploration."""
         validate_settings(max_probes, observe_seconds, graphql_endpoints)
         self.session = session
         self.observer = observer
@@ -188,12 +197,14 @@ class SelfDiscovery:
         self.explorer = explorer
 
     def _event(self, method, params):
+        """Fan each browser event out to header observation, capture and optional exploration."""
         self.observer.event(method, params)
         self.capture.event(method, params)
         if self.explorer is not None:
             self.explorer.event(method, params)
 
     def _candidates(self):
+        """Deduplicate explicit/observed GraphQL endpoints and bounded linked/common schema URLs."""
         candidates = [
             ("graphql", value)
             for value in self.explicit_endpoints + self.observer.graphql_endpoints
@@ -213,6 +224,7 @@ class SelfDiscovery:
         return list(dict.fromkeys(candidates))
 
     def _save_definition(self, response, kind, endpoint=None):
+        """Validate a probe response, retain normalized definition provenance and return its kind."""
         text = response.text
         if kind == "graphql":
             value = graphql_schema(text)
@@ -230,6 +242,11 @@ class SelfDiscovery:
         return definition_kind
 
     def _probe(self, kind, endpoint):
+        """Attempt one definition read or introspection request and record a sanitized outcome.
+
+        Borrow the authenticated session, forbid redirects and retries, and retain only
+        bounded response evidence rather than diagnostics or authentication values.
+        """
         base, path, _parameters = route(endpoint)
         attempt = {"endpoint": base + path, "kind": kind, "outcome": "request_failed"}
         self.attempts.append(attempt)
@@ -296,6 +313,11 @@ class SelfDiscovery:
             pass
 
     def run(self):
+        """Observe a reload or guarded exploration, then probe a bounded candidate prefix.
+
+        Return discovery and coverage limits; always restore the prior event listener,
+        stop exploration and erase observed session headers.
+        """
         connection = self.session._connection
         previous = connection.on_event
         self.observer.discovering = True

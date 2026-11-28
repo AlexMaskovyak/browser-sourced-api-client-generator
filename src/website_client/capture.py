@@ -16,6 +16,7 @@ CAPTURE_DRAIN_SECONDS = 1
 
 class NetworkCapture:
     def __init__(self, session, max_entries=DEFAULT_MAX_ENTRIES, defer_bodies=False):
+        """Initialize bounded pending-request storage and optionally defer body reads to drain."""
         self.session = session
         self.connection = session._connection
         self.discovery = Discovery(max_entries)
@@ -26,6 +27,11 @@ class NetworkCapture:
         self.defer_bodies = defer_bodies
 
     def event(self, method, params):
+        """Pair browser request, response and completion events without replaying traffic.
+
+        Track allowed resource types from the website document origin, enforce pending
+        budgets and record redirects before their request IDs are reused.
+        """
         identifier = params.get("requestId")
         if not isinstance(identifier, str): return
         if method == "Network.requestWillBeSent":
@@ -70,10 +76,16 @@ class NetworkCapture:
                 self._consume_finished()
 
     def drain(self):
+        """Dispatch queued browser events, then retrieve bodies for completed requests."""
         self.connection.pump()
         self._consume_finished()
 
     def _consume_finished(self):
+        """Remove completed requests, fetch bounded supported bodies and record sanitized entries.
+
+        Body retrieval failures retain response metadata and increment a separate failure
+        count; failed network loads are recorded without attempting body retrieval.
+        """
         completed, self.finished = self.finished, []
         for identifier, ended, failed in completed:
             entry = self.pending.pop(identifier, None)
@@ -94,6 +106,11 @@ class NetworkCapture:
             self.discovery.add(entry)
 
     def run(self, input_stream=None, output_stream=None):
+        """Capture until terminal confirmation, briefly drain pending work and return discovery.
+
+        Always remove the listener, clear in-flight storage and best-effort disable network
+        events, including when the user cancels.
+        """
         self.connection.on_event = self.event
         try:
             self.connection.call("Network.enable", {"maxTotalBufferSize": MAX_NETWORK_BUFFER_BYTES, "maxResourceBufferSize": MAX_CAPTURE_BODY_BYTES, "maxPostDataSize": MAX_CAPTURE_BODY_BYTES})

@@ -39,6 +39,10 @@ UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f-]{27,}$", re.I)
 
 
 def route(url):
+    """Validate a nonauthentication URL and replace likely identifier segments with parameters.
+
+    Return its HTTPS base, sanitized path and parameter names without query values.
+    """
     origin(url)
     parsed = urlsplit(url)
     if AUTH.search(parsed.path):
@@ -66,15 +70,18 @@ def route(url):
 
 
 def safe_query(url):
+    """Return unique valid query field names, excluding authentication-related names and values."""
     return sorted({key for key, _value in parse_qsl(urlsplit(url).query) if FIELD.fullmatch(key) and not AUTH.search(key)})
 
 
 def mime(value):
+    """Normalize a valid media type, falling back to application/octet-stream."""
     result = str(value or "").split(";", 1)[0].strip().lower()
     return result if re.fullmatch(r"[a-z0-9.+-]+/[a-z0-9.+-]+", result) else "application/octet-stream"
 
 
 def _sample_fields(value):
+    """Yield valid field names only within the bounded prefix of a sampled object."""
     return (
         (name, field_value)
         for name, field_value in list(value.items())[:MAX_SAMPLE_OBJECT_FIELDS]
@@ -83,6 +90,7 @@ def _sample_fields(value):
 
 
 def shape(value, depth=0):
+    """Infer bounded JSON type structure from samples without asserting field requirements."""
     if depth > MAX_SAMPLE_NESTING_DEPTH:
         return {}
     if value is None:
@@ -118,6 +126,7 @@ def shape(value, depth=0):
 
 
 def redact(value, depth=0):
+    """Replace scalar values with type-preserving placeholders within the sampling budget."""
     if depth > MAX_SAMPLE_NESTING_DEPTH:
         return None
     if isinstance(value, dict):
@@ -134,6 +143,7 @@ def redact(value, depth=0):
 
 
 def json_body(raw):
+    """Parse bounded JSON text, returning None for invalid, oversized or deeply nested input."""
     if not isinstance(raw, str) or len(raw.encode()) > MAX_CAPTURE_BODY_BYTES:
         return None
     try:
@@ -146,6 +156,7 @@ class LiteralCheck(Visitor):
     found = False
 
     def enter(self, node, *_args):
+        """Flag GraphQL scalar literals so documents containing values are not exported."""
         if node.kind in {
             "string_value",
             "int_value",
@@ -157,6 +168,11 @@ class LiteralCheck(Visitor):
 
 
 def operation(payload):
+    """Describe one selected named, nonauthentication GraphQL operation.
+
+    Reject ambiguous or invalid documents; preserve variable types but omit exported
+    document text whenever any definition contains a scalar literal.
+    """
     if not isinstance(payload, dict) or not isinstance(payload.get("query"), str):
         return None
     text = payload["query"]
@@ -202,12 +218,18 @@ def operation(payload):
 
 
 def _contains_graphql_query(payload):
+    """Detect a query key in a single payload or batched payload without validating its syntax."""
     if isinstance(payload, list):
         return any(isinstance(item, dict) and "query" in item for item in payload)
     return isinstance(payload, dict) and "query" in payload
 
 
 def _response_body(content, content_type):
+    """Decode bounded base64 content and parse JSON or YAML when supported.
+
+    Return parsed data and source text; an unreadable body can still contribute
+    response status and media-type evidence.
+    """
     raw_text = content.get("text", "")
     if content.get("encoding") == "base64" and isinstance(raw_text, str):
         if len(raw_text) <= MAX_CAPTURE_BODY_BYTES:
@@ -229,6 +251,7 @@ def _response_body(content, content_type):
 
 class Discovery:
     def __init__(self, max_entries=DEFAULT_MAX_ENTRIES):
+        """Validate the entry limit and initialize sanitized observations and definition provenance."""
         if not isinstance(max_entries, int) or not 1 <= max_entries <= MAX_CAPTURE_ENTRIES:
             raise BrowserError("--max-entries must be between 1 and 10000.")
         self.max_entries = max_entries
@@ -246,6 +269,11 @@ class Discovery:
         self.seen = 0
 
     def add(self, entry):
+        """Sanitize one observed exchange and accumulate inferred endpoint and schema evidence.
+
+        Strip headers, cookies and values before retaining HAR entries. Invalid or over-limit
+        observations count as omissions; successful responses may supply real definitions.
+        """
         self.seen += 1
         if len(self.entries) >= self.max_entries:
             self.omitted += 1
@@ -314,6 +342,7 @@ class Discovery:
             self.omitted += 1
 
     def _record_response_definition(self, url, content_type, parsed_body, raw_text):
+        """Inspect successful parsed documents or bounded GraphQL schema text for definitions."""
         if isinstance(parsed_body, dict):
             self._definition(parsed_body, url)
             return
@@ -333,12 +362,14 @@ class Discovery:
             self.failures += 1
 
     def record_definition(self, kind, text, location=None):
+        """Deduplicate normalized definition text by kind/hash and retain its source locations."""
         key = (kind, hashlib.sha256(text.encode()).hexdigest())
         self.definitions[key] = text
         if location:
             self.definition_sources.setdefault(key, set()).add(location)
 
     def _definition(self, body, location=None):
+        """Recognize and validate OpenAPI or GraphQL introspection objects, counting invalid definitions."""
         try:
             if "openapi" in body:
                 value = openapi_document(body)
@@ -368,6 +399,11 @@ class Discovery:
         ) + "\n"
 
     def files(self, source):
+        """Assemble sanitized HAR, inferred REST schemas, real definitions and coverage reporting.
+
+        Keep GraphQL documents individually and combine them only when named definitions
+        do not conflict; inferred shapes never claim complete or live-verified coverage.
+        """
         endpoints = list(self.endpoints.values())
         groups = {}
         for endpoint in endpoints:
@@ -412,6 +448,7 @@ class Discovery:
 
 
 def import_har(path, max_entries=DEFAULT_MAX_ENTRIES):
+    """Load a size-bounded HAR and pass each exchange through the discovery sanitizer."""
     try:
         from .discovery_manifest import read_text
         document = json.loads(read_text(path, MAX_HAR_BYTES))
@@ -425,6 +462,7 @@ def import_har(path, max_entries=DEFAULT_MAX_ENTRIES):
 
 
 def new_output(path):
+    """Resolve an unused output path whose parent exists, without creating any files."""
     path = Path(path).expanduser().absolute()
     if os.path.lexists(path): raise BrowserError("Output already exists. Choose a new directory.")
     if not path.parent.is_dir(): raise BrowserError("The output parent directory must already exist.")
@@ -432,6 +470,11 @@ def new_output(path):
 
 
 def publish(path, files):
+    """Create a private output directory and exclusive files without overwriting existing paths.
+
+    On a write failure leave partial output available for inspection and report a bounded
+    error rather than silently removing evidence.
+    """
     path = new_output(path)
     path.mkdir(mode=0o700)
     try:

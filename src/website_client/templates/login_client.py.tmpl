@@ -27,6 +27,7 @@ def login(url=WEBSITE, *, browser="chrome", browser_path=None):
 
 
 def main(args=None):
+    """Run explicit browser sign-in and report success, browser failure or cancellation."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["login"])
     parser.add_argument("--url", default=WEBSITE, help="Override the website's starting URL.")

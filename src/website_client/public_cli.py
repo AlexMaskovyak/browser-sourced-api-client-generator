@@ -17,6 +17,7 @@ def boolean(value):
 
 
 def main(args=None):
+    """Dispatch login, legacy or typed read commands and print JSON with an exit status."""
     arguments = list(sys.argv[1:] if args is None else args)
     if arguments and arguments[0] == "login":
         from ._login import main as login_main
@@ -80,4 +81,5 @@ def main(args=None):
 
 
 def entrypoint():
+    """Exit the installed command with the status returned by the CLI dispatcher."""
     raise SystemExit(main())

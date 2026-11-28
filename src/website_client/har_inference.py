@@ -28,6 +28,7 @@ CACHE_LOCK_HASH_CHARACTERS = 12
 
 
 def _require_node(*, installing=False) -> None:
+    """Require Node 20 or newer, and npm when installing the converter dependencies."""
     node_missing = not shutil.which("node")
     npm_required_but_missing = installing and not shutil.which("npm")
     if node_missing or npm_required_but_missing:
