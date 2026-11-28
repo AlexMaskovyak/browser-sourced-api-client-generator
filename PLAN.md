@@ -73,3 +73,8 @@ The page-link regressions from PR #15 also apply here. With no observed API read
 Exercise gzip JSON and an endpoint query argument named `operation` separately through the installed Python method and CLI. Start with a real dashboard fetch, change the backend record after sign-in, and verify the returned subject, wire argument and authenticated request count. Run these checks before changing either runtime component. The transport owns the headers for the decoded response body. The CLI owns command selection separately from the endpoint's arguments. Completion requires both interfaces to pass each case, the existing Docker suite to pass, and review of the tested revision.
 
 For a dashboard on a subdomain, verify the browser and installed clients can both use a session cookie issued for its parent domain. Keep host-only cookies limited to their exact host, exclude unrelated cookie domains, and keep every API request restricted to the recorded origin.
+
+## Apply contributor standards
+
+1. Publish the shared rules for contributors and coding assistants. Verify that the instruction files match, the documentation links resolve, and the Python example runs.
+2. Apply the rules to one pipeline stage in a separate PR. Identify the stage’s inputs and observable outputs first. Preserve public interfaces and generated behavior during a readability change. Run the stage tests and the full Docker suite before handoff.
