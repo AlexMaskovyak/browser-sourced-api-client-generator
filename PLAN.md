@@ -67,3 +67,7 @@ The page-link regressions from PR #15 also apply here. With no observed API read
 3. Apply the same review to test fixtures and generated source. Verify the affected tests first, then run the Docker message-client acceptance tests and the full regression suite.
 4. Document function contracts across the generator, generated Python clients, and reusable test drivers. State what each function accepts, returns, changes or rejects when that matters. Review the generated package as well as its templates, verify executable behavior is preserved, and rerun the Docker suite.
 5. Audit every test function against the contributor rules. Document the scenario and observable outcome, clarify setup and assertions, and enforce test docstrings in the normal test run. Verify that the full suite still collects the same behavioral cases and that the installed client passes the Docker scenarios.
+
+## Installed GET compatibility checks
+
+Exercise gzip JSON and an endpoint query argument named `operation` separately through the installed Python method and CLI. Start with a real dashboard fetch, change the backend record after sign-in, and verify the returned subject, wire argument and authenticated request count. Run these checks before changing either runtime component. The transport owns the headers for the decoded response body. The CLI owns command selection separately from the endpoint's arguments. Completion requires both interfaces to pass each case, the existing Docker suite to pass, and review of the tested revision.
