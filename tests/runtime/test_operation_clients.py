@@ -55,57 +55,30 @@ def manifest(tmp_path, text=DOC, *, observed=False):
     return path
 
 
-def test_generated_methods_send_exact_requests_and_guard_mutations(
-    tmp_path, monkeypatch
-):
-    output = tmp_path / "client"
-    report = generate_bundle(
-        manifest(tmp_path, observed=True), output, "captured-client"
-    )
-    assert report["generationMode"] == "operation-documents"
-    assert report["schemaValidated"] is False
-    assert report["lineage"]["schemaArtifact"] is None
-    monkeypatch.syspath_prepend(str(output))
-    module = importlib.import_module("captured_client.client")
-    calls = []
+def generated_files(directory):
+    """Read generated file bytes by relative path so output directories can be compared."""
+    return {
+        str(path.relative_to(directory)): path.read_bytes()
+        for path in directory.rglob("*")
+        if path.is_file()
+    }
 
-    def respond(request):
-        """Record the request and return a successful GraphQL result for the generated method."""
-        calls.append(request)
-        return httpx.Response(200, json={"data": {"result": {"id": "7"}}})
 
-    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
-        with module.Client(
-            "https://example.test/graphql", http_client=transport
-        ) as client:
-            assert client.find(id="7") == {"result": {"id": "7"}}
-            first = json.loads(calls[-1].content)
-            assert first["variables"] == {"id": "7"}
-            assert calls[-1].url.params["operationName"] == "Find"
-            client.find(id="7", label=None)
-            assert json.loads(calls[-1].content)["variables"]["label"] is None
-            with pytest.raises(ValueError, match="allow_writes"):
-                client.create(input={"name": "Example"})
-            assert len(calls) == 2
-            with pytest.raises(ValueError):
-                client.find(id="7", limit=None)
-            assert len(calls) == 2
-        with module.Client(
-            "https://example.test/graphql", http_client=transport, allow_writes=True
-        ) as client:
-            client.create(input={"name": "Example"})
-            assert json.loads(calls[-1].content)["operationName"] == "Create"
-    env = {**os.environ, "PYTHONPATH": str(output)}
-    result = subprocess.run(
+def assert_generated_cli_help_and_write_confirmation(output):
+    """Check generated CLI variable help and rejection of a mutation without confirmation."""
+    environment = {**os.environ, "PYTHONPATH": str(output)}
+    help_result = subprocess.run(
         [sys.executable, "-m", "captured_client._cli", "Find", "--help"],
-        env=env,
+        env=environment,
         capture_output=True,
         text=True,
     )
-    assert result.returncode == 0
-    assert "id: ID! (required)" in result.stdout
-    assert "limit: Int! (optional" in result.stdout
-    result = subprocess.run(
+
+    assert help_result.returncode == 0
+    assert "id: ID! (required)" in help_result.stdout
+    assert "limit: Int! (optional" in help_result.stdout
+
+    unconfirmed_write_result = subprocess.run(
         [
             sys.executable,
             "-m",
@@ -114,14 +87,78 @@ def test_generated_methods_send_exact_requests_and_guard_mutations(
             "--url",
             "https://example.test/graphql",
         ],
-        env=env,
+        env=environment,
         capture_output=True,
         text=True,
     )
-    assert result.returncode != 0 and "--confirm-write Create" in result.stderr
+
+    assert unconfirmed_write_result.returncode != 0
+    assert "--confirm-write Create" in unconfirmed_write_result.stderr
+
+
+def assert_read_variables_and_write_guards(client, captured_requests):
+    """Check omitted versus null variables and reject writes or invalid inputs before sending."""
+    find_result = client.find(id="7")
+    first_request_payload = json.loads(captured_requests[-1].content)
+
+    assert find_result == {"result": {"id": "7"}}
+    assert first_request_payload["variables"] == {"id": "7"}
+    assert captured_requests[-1].url.params["operationName"] == "Find"
+
+    client.find(id="7", label=None)
+
+    assert json.loads(captured_requests[-1].content)["variables"]["label"] is None
+
+    with pytest.raises(ValueError, match="allow_writes"):
+        client.create(input={"name": "Example"})
+
+    assert len(captured_requests) == 2
+
+    with pytest.raises(ValueError):
+        client.find(id="7", limit=None)
+
+    assert len(captured_requests) == 2
+
+
+def test_generated_methods_send_exact_requests_and_guard_mutations(
+    tmp_path, monkeypatch
+):
+    """Generated methods preserve variables, require write opt-in, and expose matching CLI help and confirmation."""
+    output = tmp_path / "client"
+    report = generate_bundle(
+        manifest(tmp_path, observed=True), output, "captured-client"
+    )
+
+    assert report["generationMode"] == "operation-documents"
+    assert report["schemaValidated"] is False
+    assert report["lineage"]["schemaArtifact"] is None
+
+    monkeypatch.syspath_prepend(str(output))
+    module = importlib.import_module("captured_client.client")
+    captured_requests = []
+
+    def respond(request):
+        """Record the request and return a successful GraphQL result for the generated method."""
+        captured_requests.append(request)
+        return httpx.Response(200, json={"data": {"result": {"id": "7"}}})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        with module.Client(
+            "https://example.test/graphql", http_client=transport
+        ) as client:
+            assert_read_variables_and_write_guards(client, captured_requests)
+        with module.Client(
+            "https://example.test/graphql", http_client=transport, allow_writes=True
+        ) as client:
+            client.create(input={"name": "Example"})
+
+            assert json.loads(captured_requests[-1].content)["operationName"] == "Create"
+
+    assert_generated_cli_help_and_write_confirmation(output)
 
 
 def test_operation_only_import_normalize_generate_pipe(tmp_path):
+    """Operation documents pass through import, normalization, and generation using standard-input pipes."""
     cli = [sys.executable, "-m", "website_client.cli"]
     imported = subprocess.run(
         cli
@@ -130,14 +167,18 @@ def test_operation_only_import_normalize_generate_pipe(tmp_path):
         text=True,
         capture_output=True,
     )
+
     assert imported.returncode == 0, imported.stderr
+
     normalized = subprocess.run(
         cli + ["normalize", "--input", "-"],
         input=imported.stdout,
         text=True,
         capture_output=True,
     )
+
     assert normalized.returncode == 0, normalized.stderr
+
     generated = subprocess.run(
         cli
         + [
@@ -153,6 +194,7 @@ def test_operation_only_import_normalize_generate_pipe(tmp_path):
         text=True,
         capture_output=True,
     )
+
     assert generated.returncode == 0, generated.stderr
     assert json.loads(generated.stdout)["generationMode"] == "operation-documents"
 
@@ -160,6 +202,7 @@ def test_operation_only_import_normalize_generate_pipe(tmp_path):
 def test_get_requests_preserve_variables_and_do_not_follow_redirects(
     tmp_path, monkeypatch
 ):
+    """An observed GET operation encodes its variables and reports a redirect after exactly one request."""
     source = manifest(tmp_path, observed=True)
     data = json.loads(source.read_text())
     report = next(
@@ -177,35 +220,37 @@ def test_get_requests_preserve_variables_and_do_not_follow_redirects(
     generate_bundle(source, output, "observed-get")
     monkeypatch.syspath_prepend(str(output))
     Client = importlib.import_module("observed_get.client").Client
-    calls = []
+    captured_requests = []
 
     def respond(request):
         """Return a cross-origin redirect so any follow-up request appears in the call log."""
-        calls.append(request)
+        captured_requests.append(request)
         return httpx.Response(302, headers={"location": "https://other.test/"})
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as http:
         with Client("https://example.test/graphql", http_client=http) as client:
             with pytest.raises(RuntimeError, match="non-success"):
                 client.find(id="7")
-    assert len(calls) == 1
-    assert calls[0].method == "GET"
-    assert json.loads(calls[0].url.params["variables"]) == {"id": "7"}
-    assert calls[0].url.params["operationName"] == "Find"
+
+    assert len(captured_requests) == 1
+    assert captured_requests[0].method == "GET"
+    assert json.loads(captured_requests[0].url.params["variables"]) == {"id": "7"}
+    assert captured_requests[0].url.params["operationName"] == "Find"
 
 
 def test_partial_graphql_errors_fail_without_retry_or_server_message_leaks(
     tmp_path, monkeypatch
 ):
+    """Partial GraphQL errors fail once without leaking server text, and CLI null inputs fail validation."""
     output = tmp_path / "error-client"
     generate_bundle(manifest(tmp_path), output, "failed-operation")
     monkeypatch.syspath_prepend(str(output))
     Client = importlib.import_module("failed_operation.client").Client
-    calls = []
+    captured_requests = []
 
     def respond(request):
         """Return partial data and a private error message to exercise GraphQL failure handling."""
-        calls.append(request)
+        captured_requests.append(request)
         return httpx.Response(
             200,
             json={
@@ -218,8 +263,10 @@ def test_partial_graphql_errors_fail_without_retry_or_server_message_leaks(
         with Client("https://example.test/graphql", http_client=http) as client:
             with pytest.raises(RuntimeError) as error:
                 client.find(id="7")
-    assert len(calls) == 1
+
+    assert len(captured_requests) == 1
     assert "do-not-print" not in str(error.value)
+
     bad = tmp_path / "bad.json"
     bad.write_text('{"id": null}')
     result = subprocess.run(
@@ -238,12 +285,14 @@ def test_partial_graphql_errors_fail_without_retry_or_server_message_leaks(
         text=True,
         timeout=10,
     )
+
     assert result.returncode != 0
     assert "Input must satisfy its non-null" in result.stderr
     assert "may have succeeded" not in result.stderr
 
 
 def test_cli_failure_reports_safe_http_status_and_browser_reason(capsys):
+    """CLI failures show the HTTP status or safe browser reason while suppressing private response text."""
     from website_client.client_cli import RequestState, show_failure
     from website_client.operation_runtime import OperationError
     from website_client.browser import BrowserError
@@ -252,32 +301,39 @@ def test_cli_failure_reports_safe_http_status_and_browser_reason(capsys):
     state.started = True
     show_failure(OperationError("private-response", http_status=403), state)
     output = capsys.readouterr().err
-    assert "403" in output and "private-response" not in output
+
+    assert "403" in output
+    assert "private-response" not in output
+
     show_failure(BrowserError("Browser request redirects are blocked."), state)
+
     assert "redirects are blocked" in capsys.readouterr().err
 
 
 def test_generation_documents_public_methods_and_repeats_exactly(tmp_path):
+    """Repeated generation yields identical files with documented client methods, inputs, and write behavior."""
     import ast
 
     source = manifest(tmp_path)
-    first, second = tmp_path / "first", tmp_path / "second"
-    generate_bundle(source, first, "documented-client")
-    generate_bundle(source, second, "documented-client")
-    files = lambda root: {
-        str(path.relative_to(root)): path.read_bytes()
-        for path in root.rglob("*")
-        if path.is_file()
-    }
-    assert files(first) == files(second)
-    tree = ast.parse((first / "documented_client/client.py").read_text())
+    first_output = tmp_path / "first"
+    second_output = tmp_path / "second"
+
+    generate_bundle(source, first_output, "documented-client")
+    generate_bundle(source, second_output, "documented-client")
+
+    assert generated_files(first_output) == generated_files(second_output)
+
+    tree = ast.parse((first_output / "documented_client/client.py").read_text())
     client = next(node for node in tree.body if isinstance(node, ast.ClassDef))
+
     assert "context manager" in ast.get_docstring(client)
+
     methods = {
         node.name: ast.get_docstring(node)
         for node in client.body
         if isinstance(node, ast.FunctionDef)
     }
+
     assert all(methods.values())
     assert "GraphQL $id: ID!. Required." in methods["find"]
     assert "Defaults to UNSET" in methods["find"]

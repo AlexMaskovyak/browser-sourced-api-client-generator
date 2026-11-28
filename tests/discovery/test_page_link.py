@@ -4,6 +4,7 @@ from website_client.page_link import PageLink, first_page_link
 
 
 def test_first_eligible_link_wins_in_document_order():
+    """Link selection skips unsafe or ineligible anchors and returns the first reproducible path."""
     website = "https://example.test"
     dashboard = website + "/app"
     anchors = [
@@ -21,5 +22,7 @@ def test_first_eligible_link_wins_in_document_order():
 
 
 def test_foreign_dashboard_cannot_supply_a_link_back_to_the_login_site():
+    """A foreign dashboard cannot provide a trusted link even when its anchor returns to the login site."""
     website = "https://example.test"
+
     assert first_page_link(website, "https://elsewhere.test/app", [website + "/guide"]) is None

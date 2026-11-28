@@ -31,10 +31,12 @@ from website_client.session_http import BrowserLoginTransport
     ],
 )
 def test_unrelated_or_credential_bearing_links_are_not_probed(href):
+    """Foreign, sensitive, insecure, or unrelated links are rejected as schema probe targets."""
     assert schema_url("https://example.test/app", href) is None
 
 
 def test_same_origin_schema_links_are_resolved():
+    """A relative schema link resolves against its same-origin documentation page."""
     assert (
         schema_url("https://example.test/docs/", "openapi.yaml")
         == "https://example.test/docs/openapi.yaml"
@@ -42,6 +44,7 @@ def test_same_origin_schema_links_are_resolved():
 
 
 def test_observer_keeps_headers_scoped_and_discovers_only_after_login():
+    """Discovery accepts only active same-site events, strips private URL data, and clears headers."""
     observer = DiscoveryObserver("https://example.test/app")
     event = {
         "documentURL": "https://example.test/app",
@@ -52,19 +55,26 @@ def test_observer_keeps_headers_scoped_and_discovers_only_after_login():
         },
     }
     observer.event("Network.requestWillBeSent", event)
+
     assert observer.graphql_endpoints == []
+
     observer.discovering = True
     observer.event(
         "Network.requestWillBeSent", {**event, "documentURL": "https://sso.test"}
     )
+
     assert observer.graphql_endpoints == []
+
     observer.event("Network.requestWillBeSent", event)
+
     assert observer.graphql_endpoints == ["https://api.example.test/graphql"]
     assert observer.headers == {
         ("api.example.test", 443): {"authorization": "private-token"}
     }
     assert "do-not-store" not in repr(vars(observer))
+
     observer.clear()
+
     assert observer.headers == {}
 
 
@@ -82,6 +92,7 @@ def session():
 
 
 def test_shared_transport_closes_only_its_own_request_resources():
+    """Closing a shared transport clears its headers and session reference without closing the browser."""
     browser = session()
     browser.close = Mock()
     transport = BrowserLoginTransport.for_session(
@@ -90,8 +101,11 @@ def test_shared_transport_closes_only_its_own_request_resources():
         "GET",
         {"Authorization": "private-token", "Cookie": "forbidden"},
     )
+
     assert transport._headers == {"authorization": "private-token"}
+
     transport.close()
+
     browser.close.assert_not_called()
     assert transport._session is None
     assert transport._headers == {}
@@ -109,6 +123,7 @@ def test_shared_transport_closes_only_its_own_request_resources():
 def test_unsuccessful_introspection_is_reported_without_inventing_schema(
     monkeypatch, status, outcome, body
 ):
+    """One read-only introspection probe reports its failure without schema or private error details."""
     requests = []
 
     def respond(request):
@@ -123,11 +138,14 @@ def test_unsuccessful_introspection_is_reported_without_inventing_schema(
     )
     engine = SelfDiscovery(session(), DiscoveryObserver("https://example.test/app"))
     engine._probe("graphql", "https://example.test/graphql")
+
     assert engine.attempts[0]["outcome"] == outcome
     assert not engine.capture.discovery.definitions
     assert "private service error" not in json.dumps(engine.attempts)
     assert len(requests) == 1
+
     payload = json.loads(requests[0].content)
+
     assert all(
         item.operation.value == "query"
         for item in parse(payload["query"]).definitions
@@ -137,7 +155,9 @@ def test_unsuccessful_introspection_is_reported_without_inventing_schema(
 
 
 def test_valid_download_uses_existing_openapi_validator(monkeypatch):
-    document = json.loads((Path(__file__).resolve().parents[1] / "fixtures/openapi.json").read_text())
+    """A valid downloaded OpenAPI fixture is accepted and recorded as a discovered definition."""
+    fixture_path = Path(__file__).resolve().parents[1] / "fixtures/openapi.json"
+    document = json.loads(fixture_path.read_text())
     monkeypatch.setattr(
         BrowserLoginTransport,
         "for_session",
@@ -147,6 +167,7 @@ def test_valid_download_uses_existing_openapi_validator(monkeypatch):
     )
     engine = SelfDiscovery(session(), DiscoveryObserver("https://example.test/app"))
     engine._probe("definition", "https://example.test/openapi.json")
+
     assert engine.attempts[0]["outcome"] == "found"
     assert any(
         kind == "openapi" for kind, _digest in engine.capture.discovery.definitions
@@ -154,9 +175,11 @@ def test_valid_download_uses_existing_openapi_validator(monkeypatch):
 
 
 def test_probe_limit_and_observer_cleanup(monkeypatch):
+    """Discovery respects its probe budget, reports incomplete coverage, and clears observer state."""
     browser = session()
     observer = DiscoveryObserver(browser._url)
-    observer.headers[origin_key := ("example.test", 443)] = {"authorization": "private"}
+    origin_key = ("example.test", 443)
+    observer.headers[origin_key] = {"authorization": "private"}
     engine = SelfDiscovery(browser, observer, max_probes=2, observe_seconds=1)
     monkeypatch.setattr(
         engine,
@@ -170,6 +193,7 @@ def test_probe_limit_and_observer_cleanup(monkeypatch):
         "website_client.self_discovery.time.monotonic", lambda: next(clock)
     )
     _result, report = engine.run()
+
     assert len(report["probes"]) == 2
     assert report["candidatesNotProbed"] > 0
     assert report["completeServiceCoverage"] is False
@@ -196,12 +220,16 @@ def test_probe_limit_and_observer_cleanup(monkeypatch):
 def test_invalid_cli_combinations_fail_before_browser_launch(
     monkeypatch, tmp_path, arguments
 ):
+    """Invalid automatic discovery arguments return failure without constructing a browser."""
     factory = Mock(side_effect=AssertionError("Must validate before login"))
     monkeypatch.setattr("website_client.cli.BrowserSession", factory)
-    assert main(["discover", "--output", str(tmp_path / "new"), *arguments]) == 1
+    exit_code = main(["discover", "--output", str(tmp_path / "new"), *arguments])
+
+    assert exit_code == 1
     factory.assert_not_called()
 
 
 def test_authentication_paths_cannot_be_explicit_introspection_targets():
+    """An explicit authentication endpoint is rejected as an introspection target."""
     with pytest.raises(BrowserError):
         validate_settings(12, 5, ["https://example.test/token"])

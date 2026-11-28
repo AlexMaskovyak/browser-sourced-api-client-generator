@@ -50,6 +50,7 @@ def request(
     ],
 )
 def test_navigation_excludes_actions_external_sites_and_downloads(href):
+    """Navigation rejects actions, foreign or insecure addresses, downloads, and fragment-only links."""
     assert (
         clean_navigation("https://example.test/app", href, ("example.test", 443))
         is None
@@ -57,6 +58,7 @@ def test_navigation_excludes_actions_external_sites_and_downloads(href):
 
 
 def test_spa_and_pagination_links_preserve_runtime_addresses():
+    """Navigation preserves SPA and pagination addresses while reported addresses hide search values."""
     assert (
         clean_navigation(
             "https://example.test/app", "/#/orders?page=2", ("example.test", 443)
@@ -86,6 +88,7 @@ def test_spa_and_pagination_links_preserve_runtime_addresses():
     ],
 )
 def test_only_selected_graphql_queries_are_readable(payload):
+    """Mutations, ambiguous selections, persisted operations, and malformed GraphQL are blocked."""
     assert graphql_read(payload) is False
     assert (
         request_allowed(request("POST", payload=payload), ("example.test", 443))
@@ -94,10 +97,12 @@ def test_only_selected_graphql_queries_are_readable(payload):
 
 
 def test_selected_query_may_share_document_with_an_unselected_mutation():
+    """An explicitly selected query remains allowed when its document also declares a mutation."""
     payload = {
         "query": "query Read { items } mutation Save { save }",
         "operationName": "Read",
     }
+
     assert graphql_read(payload)
     assert (
         request_allowed(request("POST", payload=payload), ("example.test", 443)) is None
@@ -106,12 +111,14 @@ def test_selected_query_may_share_document_with_an_unselected_mutation():
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
 def test_unknown_writes_are_blocked(method):
+    """Unrecognized state-changing HTTP methods receive a blocking reason."""
     assert request_allowed(
         request(method, payload={"amount": 12}), ("example.test", 443)
     )
 
 
 def test_get_graphql_mutation_and_off_site_redirect_are_blocked():
+    """GET mutations and foreign navigation are blocked while a CDN script remains allowed."""
     assert request_allowed(
         request(url="https://example.test/graphql?query=mutation%20Save%20%7Bsave%7D"),
         ("example.test", 443),
@@ -135,8 +142,10 @@ def test_get_graphql_mutation_and_off_site_redirect_are_blocked():
 
 
 def test_source_literals_include_writes_without_executing_source(tmp_path):
+    """Literal extraction finds declared operations without executing code and skips interpolation."""
     source = 'const value = {body: "mutation Add($name: String!) { add(name: $name) { id } }"}; throw Error("must not execute");'
     documents = extract_documents(source)
+
     assert len(documents) == 1
     assert "mutation Add" in documents[0]
     assert (
@@ -146,6 +155,7 @@ def test_source_literals_include_writes_without_executing_source(tmp_path):
 
 
 def test_frontend_declarations_are_separate_from_observed_endpoints():
+    """Deferred script inspection exports an unexecuted mutation without inventing observed endpoints."""
     connection = Mock()
     connection.call.return_value = {
         "body": 'const source={body: "mutation Save($name: String!) { save(name: $name) { id } }"};'
@@ -161,16 +171,22 @@ def test_frontend_declarations_are_separate_from_observed_endpoints():
         },
     )
     frontend.event("Network.loadingFinished", {"requestId": "1"})
+
     connection.call.assert_not_called()
+
     frontend.drain()
-    item = frontend.modules[0]["operations"][0]
-    assert item["kind"] == "mutation" and item["executed"] is False
-    assert item["variables"] == {"name": "String!"}
-    assert discovery.documents and not discovery.endpoints
+    declared_operation = frontend.modules[0]["operations"][0]
+
+    assert declared_operation["kind"] == "mutation"
+    assert declared_operation["executed"] is False
+    assert declared_operation["variables"] == {"name": "String!"}
+    assert discovery.documents
+    assert not discovery.endpoints
     assert "mutation Save" in discovery.files("browser")["operations.graphql"]
 
 
 def test_interception_records_write_shape_without_values():
+    """A write is aborted and reported with its field types while private values are discarded."""
     browser = SimpleNamespace(
         current_url=lambda: "https://example.test/app", _origin=("example.test", 443)
     )
@@ -180,17 +196,22 @@ def test_interception_records_write_shape_without_values():
         "POST", payload={"amount": 1234, "customer": "private-name"}
     )
     explorer._guard(intercepted)
+
     intercepted.abort.assert_called_once()
     intercepted.continue_.assert_not_called()
     assert (
         explorer.blocked[0]["requestSchema"]["properties"]["amount"]["type"]
         == "integer"
     )
-    assert "private-name" not in json.dumps(explorer.blocked)
-    assert "1234" not in json.dumps(explorer.blocked)
+
+    blocked_requests_json = json.dumps(explorer.blocked)
+
+    assert "private-name" not in blocked_requests_json
+    assert "1234" not in blocked_requests_json
 
 
 def test_exploration_refuses_a_session_with_active_service_workers():
+    """Exploration preparation rejects a session that allows service workers."""
     browser = SimpleNamespace(
         current_url=lambda: "https://example.test/app", _block_service_workers=False
     )
@@ -199,10 +220,12 @@ def test_exploration_refuses_a_session_with_active_service_workers():
 
 
 def test_websocket_guard_never_connects_to_the_server_or_waits_for_close():
+    """The WebSocket guard reports an unsent connection without connecting or awaiting closure."""
     browser = SimpleNamespace(current_url=lambda: "https://example.test/app")
     explorer = SiteExplorer(browser)
     socket = Mock()
     explorer._websocket(socket)
+
     socket.connect_to_server.assert_not_called()
     socket.close.assert_not_called()
     assert explorer.blocked[0]["sent"] is False
@@ -212,6 +235,7 @@ def test_websocket_guard_never_connects_to_the_server_or_waits_for_close():
 def test_pagination_uses_request_progress_without_reading_page_contents(
     monkeypatch, status, expected_clicks
 ):
+    """Pagination stops on failed progress and continues on successful responses without reading page HTML."""
     page = Mock()
     page.url = "https://example.test/app"
     browser = SimpleNamespace(current_url=lambda: page.url, _page=page)
@@ -228,6 +252,7 @@ def test_pagination_uses_request_progress_without_reading_page_contents(
     monkeypatch.setattr(explorer, "_inspect", Mock())
     monkeypatch.setattr(explorer, "_settle", Mock())
     explorer._walk_controls(capture, Mock(), 0)
+
     assert button.click.call_count == expected_clicks
     page.content.assert_not_called()
 
@@ -236,6 +261,7 @@ def test_pagination_uses_request_progress_without_reading_page_contents(
     "settings", [(0, 60, 3, 120), (20, 0, 3, 120), (20, 60, -1, 120), (20, 60, 3, 0)]
 )
 def test_exploration_budgets_are_validated(settings):
+    """Nonpositive exploration limits and negative depth raise BrowserError."""
     with pytest.raises(BrowserError):
         validate_exploration(*settings)
 
@@ -250,7 +276,10 @@ def test_exploration_budgets_are_validated(settings):
     ],
 )
 def test_exploration_cli_validation_precedes_login(monkeypatch, tmp_path, arguments):
+    """Invalid exploration arguments fail before the browser factory is called."""
     factory = Mock(side_effect=AssertionError("Must validate first"))
     monkeypatch.setattr("website_client.cli.BrowserSession", factory)
-    assert main(["discover", "--output", str(tmp_path / "new"), *arguments]) == 1
+    exit_code = main(["discover", "--output", str(tmp_path / "new"), *arguments])
+
+    assert exit_code == 1
     factory.assert_not_called()

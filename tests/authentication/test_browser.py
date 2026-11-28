@@ -28,17 +28,21 @@ from website_client.cli import main
     ],
 )
 def test_rejects_unsafe_url(url):
+    """Unsafe or malformed login URLs raise BrowserError before a browser can open."""
     with pytest.raises(BrowserError):
         origin(url)
 
 
 def test_origin_normalized():
-    assert origin("https://EXAMPLE.test/app") == origin(
-        "https://example.test:443/other"
-    )
+    """Host case, paths, and the default HTTPS port resolve to the same origin."""
+    uppercase_host_origin = origin("https://EXAMPLE.test/app")
+    explicit_port_origin = origin("https://example.test:443/other")
+
+    assert uppercase_host_origin == explicit_port_origin
 
 
 def test_missing_browser_is_clear(monkeypatch):
+    """Missing executables, unknown browser names, and relative paths raise BrowserError."""
     monkeypatch.setattr("website_client.browser.shutil.which", lambda _: None)
     with pytest.raises(BrowserError, match="Browser not found"):
         find_browser("chrome")
@@ -49,29 +53,41 @@ def test_missing_browser_is_clear(monkeypatch):
 
 
 def test_playwright_control_errors_do_not_echo_private_diagnostics():
-    page, protocol = Mock(), Mock()
+    """Protocol calls return successful results and hide private diagnostics on failure."""
+    page = Mock()
+    protocol = Mock()
     connection = Connection(page, protocol)
     protocol.send.return_value = {"ok": True}
+
     assert connection.call("Page.getFrameTree") == {"ok": True}
+
     protocol.send.side_effect = RuntimeError("private-token")
     with pytest.raises(BrowserError) as error:
         connection.call("DOM.getDocument")
+
     assert "private-token" not in str(error.value)
     assert "private-token" not in repr(connection)
 
 
 def test_playwright_events_are_forwarded_and_detached():
-    page, protocol = Mock(), Mock()
+    """Protocol events reach the listener, polling advances the page, and closing detaches it."""
+    page = Mock()
+    protocol = Mock()
     connection = Connection(page, protocol)
     connection.on_event = Mock()
     listener = protocol.on.call_args_list[0].args[1]
     listener({"requestId": "1"})
+
     connection.on_event.assert_called_once_with(
         "Network.requestWillBeSent", {"requestId": "1"}
     )
+
     connection.pump(timeout=0.2)
+
     page.wait_for_timeout.assert_called_once_with(200)
+
     connection.close()
+
     protocol.detach.assert_called_once()
     assert connection.on_event is None
 
@@ -108,7 +124,9 @@ def session(monkeypatch):
 
 
 def test_confirmation_reports_uncertainty(session):
+    """User confirmation marks the session ready without claiming API verification or exposing its host."""
     result = session.confirm_login(Terminal("\n"), io.StringIO())
+
     assert result == {
         "sessionReady": True,
         "authentication": "user-confirmed",
@@ -118,8 +136,11 @@ def test_confirmation_reports_uncertainty(session):
 
 
 def test_confirmation_reads_current_frame_when_cached_url_is_stale(session):
+    """Login confirmation checks the current frame and accepts a ready same-origin page."""
     session._page.url = "https://example.test/mfa"
-    assert session.confirm_login(Terminal("\n"), io.StringIO())["sessionReady"] is True
+    confirmation = session.confirm_login(Terminal("\n"), io.StringIO())
+
+    assert confirmation["sessionReady"] is True
     session._connection.call.assert_called_with("Page.getFrameTree")
 
 
@@ -127,6 +148,7 @@ def test_confirmation_reads_current_frame_when_cached_url_is_stale(session):
     "state", ["password", "login", "sso", "closed", "cancelled", "eof", "pipe"]
 )
 def test_incomplete_or_cancelled_login_fails(session, monkeypatch, state):
+    """Incomplete, closed, cancelled, or noninteractive login confirmation fails."""
     if state == "password":
         monkeypatch.setattr(session, "_password_visible", lambda: True)
     if state in {"login", "sso"}:
@@ -148,17 +170,21 @@ def test_incomplete_or_cancelled_login_fails(session, monkeypatch, state):
 
 
 def test_cleanup_runs_after_browser_failure(session):
-    context, driver = session._context, session._playwright
+    """Closing still stops the driver and removes the profile when context cleanup fails."""
+    context = session._context
+    driver = session._playwright
     context.close.side_effect = RuntimeError("private-value")
     session._profile = Mock()
     profile = session._profile
     session.close()
+
     context.close.assert_called_once()
     driver.stop.assert_called_once()
     profile.cleanup.assert_called_once()
 
 
 def test_failed_launch_cleans_profile_and_signals(monkeypatch):
+    """A failed launch hides private errors, restores SIGINT handling, and removes its profile."""
     monkeypatch.setattr("website_client.browser.find_browser", lambda *_a: "/browser")
     profile = Mock(name="profile")
     monkeypatch.setattr(
@@ -168,27 +194,33 @@ def test_failed_launch_cleans_profile_and_signals(monkeypatch):
         "website_client.browser.sync_playwright",
         Mock(side_effect=RuntimeError("private-value")),
     )
-    previous = signal.getsignal(signal.SIGINT)
+    previous_interrupt_handler = signal.getsignal(signal.SIGINT)
     with pytest.raises(BrowserError) as error:
         with BrowserSession("https://example.test/app"):
             pass
+
     assert "private-value" not in str(error.value)
-    assert signal.getsignal(signal.SIGINT) == previous
+    assert signal.getsignal(signal.SIGINT) == previous_interrupt_handler
     profile.cleanup.assert_called_once()
 
 
 def test_cli_rejects_pipe_before_opening_browser(monkeypatch):
+    """Piped login input exits unsuccessfully before the browser factory can run."""
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
     monkeypatch.setattr(
         "website_client.cli.BrowserSession",
         Mock(side_effect=AssertionError("Must not launch")),
     )
-    assert main(["login", "--url", "https://example.test"]) == 1
+    exit_code = main(["login", "--url", "https://example.test"])
+
+    assert exit_code == 1
 
 
 def test_help_is_installed_and_offline():
+    """Login help runs in a subprocess and explains verification and data retention."""
     result = subprocess.check_output(
         [sys.executable, "-m", "website_client.cli", "login", "--help"], text=True
     )
+
     assert "verification" in result
     assert "does not save" in result
