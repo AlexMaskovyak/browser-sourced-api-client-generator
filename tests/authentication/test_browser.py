@@ -6,13 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from website_client.browser import (
-    BrowserSession,
-    BrowserError,
-    Connection,
-    find_browser,
-    origin,
-)
+from website_client.browser import BrowserError, BrowserSession, Connection, find_browser, origin
 from website_client.cli import main
 
 
@@ -48,9 +42,7 @@ def test_missing_browser_is_clear(monkeypatch):
     with pytest.raises(BrowserError) as error:
         find_browser("chrome")
 
-    assert str(error.value) == (
-        "Browser not found. Install Chrome or Chromium, or supply --browser-path."
-    )
+    assert str(error.value) == ("Browser not found. Install Chrome or Chromium, or supply --browser-path.")
 
 
 def test_unknown_browser_is_rejected():
@@ -66,9 +58,7 @@ def test_relative_browser_path_is_rejected():
     with pytest.raises(BrowserError) as error:
         find_browser("chrome", "relative-browser")
 
-    assert str(error.value) == (
-        "The --browser-path must name an existing executable using its absolute path."
-    )
+    assert str(error.value) == ("The --browser-path must name an existing executable using its absolute path.")
 
 
 def test_playwright_control_request_returns_protocol_result():
@@ -106,9 +96,7 @@ def test_playwright_events_are_forwarded_and_detached():
     listener = protocol.on.call_args_list[0].args[1]
     listener({"requestId": "1"})
 
-    connection.on_event.assert_called_once_with(
-        "Network.requestWillBeSent", {"requestId": "1"}
-    )
+    connection.on_event.assert_called_once_with("Network.requestWillBeSent", {"requestId": "1"})
 
     connection.pump(timeout=0.2)
 
@@ -151,9 +139,7 @@ def session(monkeypatch, readable_terminal):
     browser_session._context = Mock()
     browser_session._playwright = Mock()
     browser_session._connection = Mock()
-    browser_session._connection.call.return_value = {
-        "frameTree": {"frame": {"url": "https://example.test/app"}}
-    }
+    browser_session._connection.call.return_value = {"frameTree": {"frame": {"url": "https://example.test/app"}}}
     monkeypatch.setattr(browser_session, "_password_visible", lambda: False)
     return browser_session
 
@@ -186,9 +172,7 @@ def test_confirmation_rejects_visible_password(session, monkeypatch):
     with pytest.raises(BrowserError) as error:
         session.confirm_login(Terminal("\n"), io.StringIO())
 
-    assert str(error.value) == (
-        "Login is not complete. Sign in and return to the requested website before confirming."
-    )
+    assert str(error.value) == ("Login is not complete. Sign in and return to the requested website before confirming.")
 
 
 @pytest.mark.parametrize(
@@ -204,16 +188,12 @@ def test_confirmation_rejects_visible_password(session, monkeypatch):
 )
 def test_confirmation_rejects_unfinished_navigation(session, current_url):
     """A login route or another origin cannot confirm login to the requested site."""
-    session._connection.call.return_value = {
-        "frameTree": {"frame": {"url": current_url}}
-    }
+    session._connection.call.return_value = {"frameTree": {"frame": {"url": current_url}}}
 
     with pytest.raises(BrowserError) as error:
         session.confirm_login(Terminal("\n"), io.StringIO())
 
-    assert str(error.value) == (
-        "Login is not complete. Sign in and return to the requested website before confirming."
-    )
+    assert str(error.value) == ("Login is not complete. Sign in and return to the requested website before confirming.")
 
 
 def test_confirmation_rejects_closed_browser(session):
@@ -223,9 +203,7 @@ def test_confirmation_rejects_closed_browser(session):
     with pytest.raises(BrowserError) as error:
         session.confirm_login(Terminal("\n"), io.StringIO())
 
-    assert str(error.value) == (
-        "The login browser closed. Start a fresh command to retry."
-    )
+    assert str(error.value) == ("The login browser closed. Start a fresh command to retry.")
 
 
 def test_confirmation_preserves_cancellation(session):
@@ -243,9 +221,7 @@ def test_confirmation_rejects_terminal_closure(session):
     with pytest.raises(BrowserError) as error:
         session.confirm_login(Terminal(""), io.StringIO())
 
-    assert str(error.value) == (
-        "Terminal input closed. Start a fresh command to retry."
-    )
+    assert str(error.value) == ("Terminal input closed. Start a fresh command to retry.")
 
 
 def test_confirmation_rejects_piped_input(session):
@@ -253,9 +229,7 @@ def test_confirmation_rejects_piped_input(session):
     with pytest.raises(BrowserError) as error:
         session.confirm_login(io.StringIO("\n"), io.StringIO())
 
-    assert str(error.value) == (
-        "Login requires an interactive terminal, without piped input."
-    )
+    assert str(error.value) == ("Login requires an interactive terminal, without piped input.")
     session._connection.call.assert_not_called()
 
 
@@ -314,9 +288,7 @@ def test_failed_launch_cleans_profile_and_signals(monkeypatch):
     """A failed launch hides private errors, restores SIGINT handling, and removes its profile."""
     monkeypatch.setattr("website_client.browser.find_browser", lambda *_a: "/browser")
     profile = Mock(name="profile")
-    monkeypatch.setattr(
-        "website_client.browser.tempfile.TemporaryDirectory", lambda **_k: profile
-    )
+    monkeypatch.setattr("website_client.browser.tempfile.TemporaryDirectory", lambda **_k: profile)
     monkeypatch.setattr(
         "website_client.browser.sync_playwright",
         Mock(side_effect=RuntimeError("private-value")),
@@ -344,9 +316,7 @@ def test_cli_rejects_pipe_before_opening_browser(monkeypatch):
 
 def test_login_help_explains_verification_and_data_retention():
     """Login help runs in a subprocess and explains verification and data retention."""
-    result = subprocess.check_output(
-        [sys.executable, "-m", "website_client.cli", "login", "--help"], text=True
-    )
+    result = subprocess.check_output([sys.executable, "-m", "website_client.cli", "login", "--help"], text=True)
 
     assert "verification" in result
     assert "does not save" in result

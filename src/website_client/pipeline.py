@@ -1,19 +1,15 @@
 """Offline command orchestration for interoperable discovery producers."""
 
-from pathlib import Path
 import sys
 import tempfile
+from pathlib import Path
 
 from .browser import BrowserError
-from .discovery_manifest import (
-    digest, encoded, endpoint_url, merge_manifests, read_manifest, read_text, write_manifest,
-)
-from .discovery_manifest.records import (
-    Artifact, Kind, Manifest, Producer, Protocol, Service, Source,
-)
 from .definitions import MAX_API_DOCUMENT_BYTES, graphql_schema, openapi_document
-from .discovery_manifest.model import MAX_BUNDLE_BYTES
+from .discovery_manifest import digest, encoded, endpoint_url, merge_manifests, read_manifest, read_text, write_manifest
 from .discovery_manifest.merging import MAX_MERGE_BUNDLES
+from .discovery_manifest.model import MAX_BUNDLE_BYTES
+from .discovery_manifest.records import Artifact, Kind, Manifest, Producer, Protocol, Service, Source
 from .normalization import normalize_manifest, select_service
 
 
@@ -25,9 +21,7 @@ def add_commands(commands, generate_command, definition):
         dest="bundle",
         help="Discovery manifest JSON file, directory containing manifest.json, or '-' for stdin. --bundle is an alias.",
     )
-    generate_command.add_argument(
-        "--service", help="Service ID when more than one API is generation-ready."
-    )
+    generate_command.add_argument("--service", help="Service ID when more than one API is generation-ready.")
     generate_command.add_argument(
         "--allow-inferred",
         action="store_true",
@@ -43,9 +37,7 @@ def add_commands(commands, generate_command, definition):
         action="append",
         help="Manifest file/directory or '-'; repeat to combine inputs. Default stdin.",
     )
-    normalize.add_argument(
-        "--output", default="-", help="New normalized JSON file; default stdout."
-    )
+    normalize.add_argument("--output", default="-", help="New normalized JSON file; default stdout.")
     normalize.add_argument(
         "--bind-schema",
         action="append",
@@ -64,9 +56,7 @@ def add_commands(commands, generate_command, definition):
         description="Read OpenAPI, GraphQL operations, or an optional GraphQL schema and write manifest JSON. Sends no API requests. Use --endpoint for GraphQL or OpenAPI without absolute server URLs.",
     )
     source = imported.add_mutually_exclusive_group()
-    source.add_argument(
-        "--openapi", help="Local OpenAPI JSON/YAML file, or '-' for stdin."
-    )
+    source.add_argument("--openapi", help="Local OpenAPI JSON/YAML file, or '-' for stdin.")
     source.add_argument(
         "--graphql-schema",
         help="GraphQL SDL/introspection JSON file, or '-' for stdin.",
@@ -93,9 +83,7 @@ def add_commands(commands, generate_command, definition):
         default="unspecified",
         help="Upstream producer version or release identifier.",
     )
-    imported.add_argument(
-        "--output", default="-", help="New manifest JSON file; default stdout."
-    )
+    imported.add_argument("--output", default="-", help="New manifest JSON file; default stdout.")
 
 
 def import_definition(options) -> Manifest:
@@ -118,11 +106,16 @@ def import_definition(options) -> Manifest:
         producer = Producer(options.producer, options.producer_version)
         endpoint = endpoint_url(options.endpoint)
         document = Artifact.create(
-            "imported-operations.graphql", Kind.GRAPHQL_OPERATIONS, text,
-            Source.EXTERNAL, locations=(endpoint,), producer=producer,
+            "imported-operations.graphql",
+            Kind.GRAPHQL_OPERATIONS,
+            text,
+            Source.EXTERNAL,
+            locations=(endpoint,),
+            producer=producer,
         )
         return Manifest.create(
-            (document,), (Service.create(Protocol.GRAPHQL, endpoint, operations=(document.id,)),),
+            (document,),
+            (Service.create(Protocol.GRAPHQL, endpoint, operations=(document.id,)),),
             producer,
         )
     source_path = options.openapi or options.graphql_schema
@@ -134,15 +127,9 @@ def import_definition(options) -> Manifest:
     producer = Producer(options.producer, options.producer_version)
     if options.openapi:
         spec = openapi_document(source)
-        endpoints = (
-            [options.endpoint]
-            if options.endpoint
-            else [item["url"] for item in spec.get("servers", [])]
-        )
+        endpoints = [options.endpoint] if options.endpoint else [item["url"] for item in spec.get("servers", [])]
         if not endpoints:
-            raise BrowserError(
-                "Supply --endpoint when the OpenAPI document has no absolute server URL."
-            )
+            raise BrowserError("Supply --endpoint when the OpenAPI document has no absolute server URL.")
         if options.service_id and len(endpoints) != 1:
             raise BrowserError("Use --endpoint to select one server with --service-id.")
         endpoints = [endpoint_url(value) for value in endpoints]
@@ -156,14 +143,11 @@ def import_definition(options) -> Manifest:
         )
         return Manifest.create(
             (item,),
-            tuple(Service.create(Protocol.OPENAPI, endpoint, item.id, identifier=options.service_id)
-                  for endpoint in endpoints),
+            tuple(Service.create(Protocol.OPENAPI, endpoint, item.id, identifier=options.service_id) for endpoint in endpoints),
             producer,
         )
     if not options.endpoint:
-        raise BrowserError(
-            "GraphQL import requires --endpoint for schema/operation association."
-        )
+        raise BrowserError("GraphQL import requires --endpoint for schema/operation association.")
     endpoint = endpoint_url(options.endpoint)
     graphql_schema(source)
     schema = Artifact.create(
@@ -216,10 +200,7 @@ def run_offline(options):
             bind_schema=options.bind_schema,
             bind_operations=options.bind_operations,
         )
-        summary = "; ".join(
-            f"{item.id} [{item.protocol.value} {item.endpoint}]:{item.status.value}"
-            for item in value.services
-        )
+        summary = "; ".join(f"{item.id} [{item.protocol.value} {item.endpoint}]:{item.status.value}" for item in value.services)
         print("Normalized services: " + (summary or "none"), file=sys.stderr)
     write_manifest(value, options.output)
 
@@ -227,7 +208,8 @@ def run_offline(options):
 def artifact_reference(document: Artifact):
     """Serialize selected source metadata into the generation report."""
     return {
-        "id": document.id, "sha256": document.sha256,
+        "id": document.id,
+        "sha256": document.sha256,
         "provenance": document.provenance.to_dict(),
     }
 
@@ -255,25 +237,20 @@ def generate_bundle(source, output, name, identifier=None, allow_inferred=False)
         "sourceBundles": [item.to_dict() for item in normalized.source_bundles or ()],
         "bundleHashFormat": "website-client-canonical-json-v1",
         "service": {
-            "id": target.id, "protocol": target.protocol.value,
-            "endpoint": target.endpoint, "confidence": target.confidence.value,
+            "id": target.id,
+            "protocol": target.protocol.value,
+            "endpoint": target.endpoint,
+            "confidence": target.confidence.value,
             "status": target.status.value,
         },
         "schemaArtifact": artifact_reference(schema) if schema else None,
-        "sourceSchemaArtifact": (
-            artifact_reference(artifacts[target.source_schema_artifact])
-            if target.source_schema_artifact else None
-        ),
+        "sourceSchemaArtifact": (artifact_reference(artifacts[target.source_schema_artifact]) if target.source_schema_artifact else None),
         "operationArtifacts": [artifact_reference(artifacts[ref]) for ref in target.operation_artifacts],
         "unassignedArtifacts": list(normalized.normalization.unassigned_artifacts),
-        "otherServices": [
-            {"id": item.id, "status": item.status.value}
-            for item in normalized.services if item.id != target.id
-        ],
+        "otherServices": [{"id": item.id, "status": item.status.value} for item in normalized.services if item.id != target.id],
     }
     print(
-        "Generating service " + target.id + "; unassigned contract artifacts: "
-        + str(len(normalized.normalization.unassigned_artifacts)),
+        "Generating service " + target.id + "; unassigned contract artifacts: " + str(len(normalized.normalization.unassigned_artifacts)),
         file=sys.stderr,
     )
     if target.protocol is Protocol.GRAPHQL and schema is None:
@@ -293,5 +270,9 @@ def generate_bundle(source, output, name, identifier=None, allow_inferred=False)
         operations_path = root / "operations.graphql"
         operations_path.write_text(operations.content, encoding="utf-8")
         return generate(
-            output, name, schema=schema_path, operations=operations_path, lineage=lineage,
+            output,
+            name,
+            schema=schema_path,
+            operations=operations_path,
+            lineage=lineage,
         )

@@ -21,9 +21,7 @@ PAGINATION = re.compile(
     r"^(?:next|previous|prev|older|newer|load more|show more)(?:\s+(?:page|results|items))?$",
     re.I,
 )
-DOWNLOAD_PATH = re.compile(
-    r"\.(?:pdf|zip|csv|xlsx?|docx?|png|jpe?g|gif|mp4|exe|dmg)(?:$|[?#])", re.I
-)
+DOWNLOAD_PATH = re.compile(r"\.(?:pdf|zip|csv|xlsx?|docx?|png|jpe?g|gif|mp4|exe|dmg)(?:$|[?#])", re.I)
 OPEN_FORM = re.compile(r"^(?:add|new|edit|create|upload)(?:\s|$)", re.I)
 
 
@@ -35,11 +33,7 @@ def clean_navigation(base_url, href, allowed_origin):
         without_fragment = urlunsplit(parsed._replace(fragment=""))
         if origin(without_fragment) != allowed_origin:
             return None
-        if (
-            AUTH.search(parsed.path)
-            or WRITE_WORDS.search(unquote(parsed.path + "?" + parsed.query))
-            or DOWNLOAD_PATH.search(parsed.path)
-        ):
+        if AUTH.search(parsed.path) or WRITE_WORDS.search(unquote(parsed.path + "?" + parsed.query)) or DOWNLOAD_PATH.search(parsed.path):
             return None
         if any(AUTH.search(key) for key in parse_qs(parsed.query)):
             return None
@@ -78,11 +72,7 @@ def label(value):
 def graphql_read(payload):
     """A parsed selected query is readable; unknown persisted operations are not."""
     if isinstance(payload, list):
-        return (
-            bool(payload)
-            and len(payload) <= MAX_GRAPHQL_BATCH_OPERATIONS
-            and all(graphql_read(item) for item in payload)
-        )
+        return bool(payload) and len(payload) <= MAX_GRAPHQL_BATCH_OPERATIONS and all(graphql_read(item) for item in payload)
     if not isinstance(payload, dict) or not isinstance(payload.get("query"), str):
         return False
     try:
@@ -107,9 +97,7 @@ def request_allowed(request, allowed_origin):
             "font",
             "media",
         }
-        if not static_asset and (
-            AUTH.search(parsed.path) or WRITE_WORDS.search(unquote(parsed.path))
-        ):
+        if not static_asset and (AUTH.search(parsed.path) or WRITE_WORDS.search(unquote(parsed.path))):
             return "authentication_or_action_path"
         if request.method in {"GET", "HEAD"}:
             fields = parse_qs(parsed.query)
@@ -120,12 +108,7 @@ def request_allowed(request, allowed_origin):
                 }
             ):
                 return "graphql_write_or_unknown_operation"
-            if any(
-                WRITE_WORDS.search(value)
-                for key, values in fields.items()
-                if key.lower() in {"action", "method", "command"}
-                for value in values
-            ):
+            if any(WRITE_WORDS.search(value) for key, values in fields.items() if key.lower() in {"action", "method", "command"} for value in values):
                 return "action_query"
             return None
         if request.method == "OPTIONS":

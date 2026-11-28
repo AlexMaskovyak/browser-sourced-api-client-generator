@@ -3,14 +3,12 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import shlex
 import shutil
 import subprocess
 import sys
 
 from terminal_command import Command, eventually
-
 
 # Include process startup and both installed pipeline consumers in this budget.
 EXTERNAL_PIPELINE_TIMEOUT_SECONDS = 60
@@ -76,9 +74,7 @@ def verify_browser_pipeline(site, root, complete_login, assert_no_credentials):
     executable = shutil.which("website-client")
     output, capture = root / "browser-pipe-client", root / "browser-pipe-capture"
     endpoint = site.url.rsplit("/", 1)[0] + "/graphql"
-    identifier = (
-        "service-" + hashlib.sha256(("graphql\0" + endpoint).encode()).hexdigest()[:16]
-    )
+    identifier = "service-" + hashlib.sha256(("graphql\0" + endpoint).encode()).hexdigest()[:16]
     script = pipeline(
         [
             [
@@ -121,9 +117,7 @@ def verify_browser_pipeline(site, root, complete_login, assert_no_credentials):
     site.exploration = True
     site.introspection_disabled = True
     writes_before = site.api_writes
-    command = Command(
-        site, executable="/bin/bash", args=["-o", "pipefail", "-c", script]
-    )
+    command = Command(site, executable="/bin/bash", args=["-o", "pipefail", "-c", script])
     try:
         eventually(command.ready)
         command.connect()

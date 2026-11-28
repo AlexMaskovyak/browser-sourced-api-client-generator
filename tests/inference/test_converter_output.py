@@ -29,9 +29,7 @@ def test_converter_result_size_limit_is_inclusive(tmp_path, monkeypatch):
 def test_converter_result_requires_structured_diagnostics(tmp_path):
     """Converter output with string diagnostics is rejected as an invalid result."""
     result_path = tmp_path / "result.json"
-    result_path.write_text(
-        json.dumps({"openapi": {}, "warnings": "invalid", "leaks": []})
-    )
+    result_path.write_text(json.dumps({"openapi": {}, "warnings": "invalid", "leaks": []}))
 
     with pytest.raises(BrowserError, match="har_inference_invalid_result"):
         har_inference._read_converter_result(result_path)

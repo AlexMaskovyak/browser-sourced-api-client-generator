@@ -1,14 +1,13 @@
 """Exercise generated login and page reads against the protected HTTPS fixture."""
 
 import json
-from pathlib import Path
-import ssl
 import os
+import ssl
 import sys
+from pathlib import Path
 
 import httpx
 import pytest
-
 
 pytestmark = pytest.mark.skipif(
     not Path("/work/docker/test-chromium.sh").is_file(),

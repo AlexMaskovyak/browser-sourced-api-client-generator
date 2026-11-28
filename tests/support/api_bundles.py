@@ -3,19 +3,12 @@
 import json
 from pathlib import Path
 
-from website_client.discovery_manifest import (
-    artifact,
-    encoded,
-    new_bundle,
-    service,
-)
+from website_client.discovery_manifest import artifact, encoded, new_bundle, service
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 
-def graphql_bundle(
-    endpoint="https://example.test/graphql", *, schema=True, operations=True
-):
+def graphql_bundle(endpoint="https://example.test/graphql", *, schema=True, operations=True):
     """Build a service bundle from the sample schema, operations, or both."""
     artifacts = []
     definition = (
@@ -59,9 +52,7 @@ def openapi_bundle(*, inferred=False, paths=None):
         spec["paths"] = paths
     if inferred:
         spec["x-discovery-inferred"] = True
-    item = artifact(
-        "openapi.json", "openapi", encoded(spec), "inferred" if inferred else "external"
-    )
+    item = artifact("openapi.json", "openapi", encoded(spec), "inferred" if inferred else "external")
     return new_bundle(
         [item],
         [

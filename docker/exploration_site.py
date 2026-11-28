@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-
 SITE_ASSETS = Path(__file__).with_name("exploration_app")
 ROUTES = {
     "/create-expense.js": "create-expense.js",
@@ -21,7 +20,5 @@ def response(path):
     asset_name = ROUTES.get(path)
     if asset_name is None:
         return None
-    content_type = (
-        "application/javascript" if asset_name.endswith(".js") else "text/html"
-    )
+    content_type = "application/javascript" if asset_name.endswith(".js") else "text/html"
     return content_type, (SITE_ASSETS / asset_name).read_text()

@@ -71,15 +71,17 @@ class MessageRequestHandler(SiteRequestHandler):
         if self.site.gzip_json:
             wire_body = gzip.compress(wire_body)
             content_encoding = "gzip"
-        self.site.message_requests.append({
-            "method": "GET",
-            "path": self.path,
-            "authenticated": self.authenticated,
-            "status": status,
-            "body": body.copy(),
-            "content_encoding": content_encoding,
-            "wire_body": wire_body,
-        })
+        self.site.message_requests.append(
+            {
+                "method": "GET",
+                "path": self.path,
+                "authenticated": self.authenticated,
+                "status": status,
+                "body": body.copy(),
+                "content_encoding": content_encoding,
+                "wire_body": wire_body,
+            }
+        )
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(wire_body)))

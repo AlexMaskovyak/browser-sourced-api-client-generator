@@ -1,8 +1,8 @@
 """Interpret captured request metadata without retaining query values or headers."""
 
+import json
 from dataclasses import dataclass
 from enum import StrEnum
-import json
 
 from .browser import BrowserError
 from .discovery_manifest.model import observed_endpoint
@@ -11,6 +11,7 @@ from .discovery_manifest.records import Kind, Manifest
 
 class RequestMethod(StrEnum):
     """HTTP verbs supported by captured GraphQL queries; mutations must use POST."""
+
     GET = "GET"
     POST = "POST"
 
@@ -21,17 +22,14 @@ class RequestStyle:
 
     Without capture evidence, use POST with operationName in the JSON body only.
     observed distinguishes that default from a convention seen on the wire."""
+
     method: RequestMethod = RequestMethod.POST
     operation_name_in_url: bool = False
     observed: bool = False
 
     def __post_init__(self):
         """Keep raw JSON strings and truthy substitutes outside the typed contract."""
-        if (
-            type(self.method) is not RequestMethod
-            or type(self.operation_name_in_url) is not bool
-            or type(self.observed) is not bool
-        ):
+        if type(self.method) is not RequestMethod or type(self.operation_name_in_url) is not bool or type(self.observed) is not bool:
             raise BrowserError("Invalid operation request style.")
 
 
@@ -50,9 +48,7 @@ def request_styles(manifest: Manifest, endpoint: str) -> dict[str, RequestStyle]
         except Exception:
             raise BrowserError("Captured request report is not valid JSON.") from None
         # This is a JSON-format adapter. Business logic consumes RequestStyle.
-        if not isinstance(report, dict) or not isinstance(
-            report.get("endpoints", []), list
-        ):
+        if not isinstance(report, dict) or not isinstance(report.get("endpoints", []), list):
             raise BrowserError("Captured request report has invalid endpoints.")
         for item in report.get("endpoints", []):
             if not isinstance(item, dict):
@@ -70,9 +66,7 @@ def request_styles(manifest: Manifest, endpoint: str) -> dict[str, RequestStyle]
             if address != endpoint:
                 continue
             parameters = item.get("queryParameters", [])
-            if not isinstance(parameters, list) or any(
-                type(key) is not str for key in parameters
-            ):
+            if not isinstance(parameters, list) or any(type(key) is not str for key in parameters):
                 raise BrowserError("Captured query parameter names must be strings.")
             candidate = RequestStyle(
                 RequestMethod(item["method"]),

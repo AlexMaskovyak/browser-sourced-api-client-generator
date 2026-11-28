@@ -2,9 +2,9 @@
 
 import argparse
 import importlib
-from importlib.resources import files
 import json
 import sys
+from importlib.resources import files
 
 from ._cli import serialize
 
@@ -33,9 +33,7 @@ def add_query_argument(command, parameter):
 
 def build_parser(operations, legacy):
     """Describe the available commands and parse only endpoint keywords into the namespace."""
-    parser = argparse.ArgumentParser(
-        description="Read the recorded website using your private login profile."
-    )
+    parser = argparse.ArgumentParser(description="Read the recorded website using your private login profile.")
     commands = parser.add_subparsers(required=True)
     for name, operation in operations.items():
         command = commands.add_parser(name.replace("_", "-"), help="Reads remote data.")
@@ -79,14 +77,10 @@ def main(args=None):
         print(json.dumps(serialize(result)))
         return 0
     except Exception as error:
-        from .runtime_profile import ProfileError
         from .public_runtime import OperationError
+        from .runtime_profile import ProfileError
 
-        message = (
-            str(error)
-            if isinstance(error, (ProfileError, OperationError))
-            else "request_failed"
-        )
+        message = str(error) if isinstance(error, (ProfileError, OperationError)) else "request_failed"
         print(json.dumps({"error": message}), file=sys.stderr)
         return 1
 

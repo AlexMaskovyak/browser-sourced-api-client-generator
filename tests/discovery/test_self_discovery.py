@@ -3,18 +3,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from graphql import parse
 import httpx
 import pytest
+from graphql import parse
 
 from website_client.browser import BrowserError
 from website_client.cli import main
-from website_client.self_discovery import (
-    DiscoveryObserver,
-    SelfDiscovery,
-    schema_url,
-    validate_settings,
-)
+from website_client.self_discovery import DiscoveryObserver, SelfDiscovery, schema_url, validate_settings
 from website_client.session_http import BrowserLoginTransport
 
 
@@ -37,10 +32,7 @@ def test_unrelated_or_credential_bearing_links_are_not_probed(href):
 
 def test_same_origin_schema_links_are_resolved():
     """A relative schema link resolves against its same-origin documentation page."""
-    assert (
-        schema_url("https://example.test/docs/", "openapi.yaml")
-        == "https://example.test/docs/openapi.yaml"
-    )
+    assert schema_url("https://example.test/docs/", "openapi.yaml") == "https://example.test/docs/openapi.yaml"
 
 
 def test_observer_keeps_headers_scoped_and_discovers_only_after_login():
@@ -59,18 +51,14 @@ def test_observer_keeps_headers_scoped_and_discovers_only_after_login():
     assert observer.graphql_endpoints == []
 
     observer.discovering = True
-    observer.event(
-        "Network.requestWillBeSent", {**event, "documentURL": "https://sso.test"}
-    )
+    observer.event("Network.requestWillBeSent", {**event, "documentURL": "https://sso.test"})
 
     assert observer.graphql_endpoints == []
 
     observer.event("Network.requestWillBeSent", event)
 
     assert observer.graphql_endpoints == ["https://api.example.test/graphql"]
-    assert observer.headers == {
-        ("api.example.test", 443): {"authorization": "private-token"}
-    }
+    assert observer.headers == {("api.example.test", 443): {"authorization": "private-token"}}
     assert "do-not-store" not in repr(vars(observer))
 
     observer.clear()
@@ -120,9 +108,7 @@ def test_shared_transport_closes_only_its_own_request_resources():
         (200, "schema_unavailable", {"errors": [{"message": "private service error"}]}),
     ],
 )
-def test_unsuccessful_introspection_is_reported_without_inventing_schema(
-    monkeypatch, status, outcome, body
-):
+def test_unsuccessful_introspection_is_reported_without_inventing_schema(monkeypatch, status, outcome, body):
     """One read-only introspection probe reports its failure without schema or private error details."""
     requests = []
 
@@ -146,11 +132,7 @@ def test_unsuccessful_introspection_is_reported_without_inventing_schema(
 
     payload = json.loads(requests[0].content)
 
-    assert all(
-        item.operation.value == "query"
-        for item in parse(payload["query"]).definitions
-        if item.kind == "operation_definition"
-    )
+    assert all(item.operation.value == "query" for item in parse(payload["query"]).definitions if item.kind == "operation_definition")
     assert "__schema" in payload["query"]
 
 
@@ -161,17 +143,13 @@ def test_valid_download_uses_existing_openapi_validator(monkeypatch):
     monkeypatch.setattr(
         BrowserLoginTransport,
         "for_session",
-        lambda *_args: httpx.MockTransport(
-            lambda request: httpx.Response(200, json=document)
-        ),
+        lambda *_args: httpx.MockTransport(lambda request: httpx.Response(200, json=document)),
     )
     engine = SelfDiscovery(session(), DiscoveryObserver("https://example.test/app"))
     engine._probe("definition", "https://example.test/openapi.json")
 
     assert engine.attempts[0]["outcome"] == "found"
-    assert any(
-        kind == "openapi" for kind, _digest in engine.capture.discovery.definitions
-    )
+    assert any(kind == "openapi" for kind, _digest in engine.capture.discovery.definitions)
 
 
 def test_probe_limit_and_observer_cleanup(monkeypatch):
@@ -184,14 +162,10 @@ def test_probe_limit_and_observer_cleanup(monkeypatch):
     monkeypatch.setattr(
         engine,
         "_probe",
-        lambda kind, endpoint: engine.attempts.append(
-            {"kind": kind, "endpoint": endpoint}
-        ),
+        lambda kind, endpoint: engine.attempts.append({"kind": kind, "endpoint": endpoint}),
     )
     clock = iter([0, 2])
-    monkeypatch.setattr(
-        "website_client.self_discovery.time.monotonic", lambda: next(clock)
-    )
+    monkeypatch.setattr("website_client.self_discovery.time.monotonic", lambda: next(clock))
     _result, report = engine.run()
 
     assert len(report["probes"]) == 2
@@ -217,9 +191,7 @@ def test_probe_limit_and_observer_cleanup(monkeypatch):
         ],
     ],
 )
-def test_invalid_cli_combinations_fail_before_browser_launch(
-    monkeypatch, tmp_path, arguments
-):
+def test_invalid_cli_combinations_fail_before_browser_launch(monkeypatch, tmp_path, arguments):
     """Invalid automatic discovery arguments return failure without constructing a browser."""
     factory = Mock(side_effect=AssertionError("Must validate before login"))
     monkeypatch.setattr("website_client.cli.BrowserSession", factory)

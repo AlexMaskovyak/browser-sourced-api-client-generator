@@ -3,18 +3,17 @@ import importlib
 import io
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import threading
+from pathlib import Path
 from unittest.mock import Mock
 
-from graphql import build_schema, graphql_sync
 import pytest
+from graphql import build_schema, graphql_sync
 
 from website_client.browser import BrowserError
 from website_client.generation import generate
-
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -113,10 +112,7 @@ def test_real_upstream_generators_emit_standalone_packages(generated):
         bundled_snapshot = project / package_name / "dashboard_links.js"
         assert list(project.rglob("*.js")) == [bundled_snapshot]
         assert bundled_snapshot.read_bytes() == snapshot_source.read_bytes()
-        assert all(
-            "import website_client" not in path.read_text()
-            for path in project.rglob("*.py")
-        )
+        assert all("import website_client" not in path.read_text() for path in project.rglob("*.py"))
         assert "playwright" in (project / "pyproject.toml").read_text()
     assert (graphql_project / "sample_graphql/client.py").exists()
     assert (rest_project / "sample_rest/api/default/get_item.py").exists()
@@ -140,24 +136,18 @@ def test_generated_help_has_actual_inputs_and_write_labels(generated):
     assert "WRITES remote data" in command_result.stdout
 
 
-def test_generated_openapi_cli_calls_typed_methods_and_guards_writes(
-    generated, service, tmp_path
-):
+def test_generated_openapi_cli_calls_typed_methods_and_guards_writes(generated, service, tmp_path):
     """The REST CLI reads a typed item and sends a create request only after explicit confirmation."""
     rest_project = generated[0]
     service_url, counts = service
     input_path = tmp_path / "input.json"
     input_path.write_text('{"item_id": 7}')
-    command_result = command(
-        rest_project, "sample_rest", ["get_item", "--url", service_url, "--input", str(input_path)]
-    )
+    command_result = command(rest_project, "sample_rest", ["get_item", "--url", service_url, "--input", str(input_path)])
     assert command_result.returncode == 0, command_result.stderr
     assert json.loads(command_result.stdout) == {"id": 7, "name": "Example"}
     assert counts == {"reads": 1, "writes": 0}
     input_path.write_text('{"body": {"name": "Created"}}')
-    unconfirmed_write_result = command(
-        rest_project, "sample_rest", ["create_item", "--url", service_url, "--input", str(input_path)]
-    )
+    unconfirmed_write_result = command(rest_project, "sample_rest", ["create_item", "--url", service_url, "--input", str(input_path)])
     assert unconfirmed_write_result.returncode != 0
     assert counts["writes"] == 0
     command_result = command(
@@ -177,9 +167,7 @@ def test_generated_openapi_cli_calls_typed_methods_and_guards_writes(
     assert counts["writes"] == 1
 
 
-def test_generated_graphql_cli_calls_typed_methods_and_guards_writes(
-    generated, service, tmp_path
-):
+def test_generated_graphql_cli_calls_typed_methods_and_guards_writes(generated, service, tmp_path):
     """The GraphQL CLI reads an item and sends a mutation only after explicit confirmation."""
     graphql_project = generated[1]
     service_url, counts = service
@@ -238,9 +226,7 @@ def test_generation_rejects_existing_output_and_invalid_graphql(tmp_path):
     assert not (tmp_path / "invalid").exists()
 
 
-def test_generated_login_rejects_pipes_and_unconfirmed_writes_before_launch(
-    generated, service, tmp_path, monkeypatch, capsys
-):
+def test_generated_login_rejects_pipes_and_unconfirmed_writes_before_launch(generated, service, tmp_path, monkeypatch, capsys):
     """Invalid login options report the specific error without opening a browser or calling the backend."""
     rest_project = generated[0]
     service_url, request_counts = service
@@ -267,9 +253,7 @@ def test_generated_login_rejects_pipes_and_unconfirmed_writes_before_launch(
         assert request_counts == {"reads": 0, "writes": 0}
 
 
-def test_generated_cli_rejects_oversized_json_before_request(
-    generated, service, tmp_path
-):
+def test_generated_cli_rejects_oversized_json_before_request(generated, service, tmp_path):
     """JSON input exceeding one MiB fails with a size error before a backend request."""
     service_url, counts = service
     input_path = tmp_path / "oversized.json"
@@ -285,17 +269,13 @@ def test_generated_cli_rejects_oversized_json_before_request(
 
 
 @pytest.mark.parametrize("header_value", ["x" * 65536, "\u20ac" * 24000])
-def test_generated_cli_bounds_header_bytes_without_echoing_credentials(
-    generated, service, tmp_path, header_value
-):
+def test_generated_cli_bounds_header_bytes_without_echoing_credentials(generated, service, tmp_path, header_value):
     """Oversized ASCII or Unicode headers fail without exposing credentials or contacting the backend."""
     service_url, counts = service
     input_path = tmp_path / "input.json"
     input_path.write_text('{"item_id": 7}')
     credential_marker = "private-header-value"
-    headers = json.dumps(
-        {"Authorization": credential_marker + header_value}, ensure_ascii=False
-    )
+    headers = json.dumps({"Authorization": credential_marker + header_value}, ensure_ascii=False)
     command_result = command(
         generated[0],
         "sample_rest",

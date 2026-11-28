@@ -1,12 +1,12 @@
 """Validate captured operation contracts independently of a server schema."""
 
 from pathlib import Path
+
 import pytest
+
 from website_client.operation_contracts import compile_operations, validate_variables
 
-DOC = (
-    Path(__file__).resolve().parents[1] / "fixtures/captured-operations.graphql"
-).read_text()
+DOC = (Path(__file__).resolve().parents[1] / "fixtures/captured-operations.graphql").read_text()
 
 
 @pytest.mark.parametrize(
@@ -73,11 +73,7 @@ def test_fragment_names_are_scoped_to_each_captured_request():
 
 def test_reserved_python_names_get_safe_parameters():
     """Reserved Python parameter names map back to their original GraphQL variable names."""
-    operation = compile_operations(
-        (
-            "query Close($class: ID!, $self: ID!, $__private: ID!) { a(a:$class,b:$self,c:$__private) }",
-        )
-    )[0]
+    operation = compile_operations(("query Close($class: ID!, $self: ID!, $__private: ID!) { a(a:$class,b:$self,c:$__private) }",))[0]
 
     assert operation.method == "operation_close"
     values = {item.parameter: "7" for item in operation.variables}
@@ -92,6 +88,7 @@ def test_reserved_python_names_get_safe_parameters():
 def test_zero_input_operation_supports_absent_variable_definitions(monkeypatch):
     """An absent variable-definition list compiles to an operation accepting no inputs."""
     from graphql import parse
+
     import website_client.operation_contracts as contracts
 
     document = parse("query Ping { __typename }")

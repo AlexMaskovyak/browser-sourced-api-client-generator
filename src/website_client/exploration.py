@@ -1,24 +1,16 @@
 """Deterministic navigation, UI inspection and contract collection."""
 
-from collections import deque
 import hashlib
 import time
+from collections import deque
 from types import SimpleNamespace
 from urllib.parse import urljoin
 
-from .browser import BrowserError, NAVIGATION_TIMEOUT_MILLISECONDS
-from .contracts import inspect_forms, FrontendContracts
+from .browser import NAVIGATION_TIMEOUT_MILLISECONDS, BrowserError
 from .capture import MAX_NETWORK_BUFFER_BYTES
-from .discovery import MAX_CAPTURE_BODY_BYTES, json_body, shape, operation
-from .exploration_policy import (
-    clean_navigation,
-    label,
-    PAGINATION,
-    OPEN_FORM,
-    request_allowed,
-    safe_address,
-    WRITE_WORDS,
-)
+from .contracts import FrontendContracts, inspect_forms
+from .discovery import MAX_CAPTURE_BODY_BYTES, json_body, operation, shape
+from .exploration_policy import OPEN_FORM, PAGINATION, WRITE_WORDS, clean_navigation, label, request_allowed, safe_address
 from .self_discovery import schema_url
 
 DEFAULT_MAX_PAGES = 20
@@ -45,9 +37,7 @@ def validate_exploration(max_pages, max_actions, max_depth, duration_seconds):
         or not 0 <= max_depth <= MAX_EXPLORATION_DEPTH
         or not 1 <= duration_seconds <= MAX_EXPLORATION_SECONDS
     ):
-        raise BrowserError(
-            "Exploration requires 1 to 100 pages, 1 to 500 actions, depth 0 to 10 and 1 to 1800 seconds."
-        )
+        raise BrowserError("Exploration requires 1 to 100 pages, 1 to 500 actions, depth 0 to 10 and 1 to 1800 seconds.")
 
 
 class SiteExplorer:
@@ -98,12 +88,7 @@ class SiteExplorer:
         evidence; blocked operations are never treated as verified API contracts.
         """
         reason = request_allowed(route.request, self.session._origin)
-        if (
-            reason is None
-            and self._control_phase
-            and route.request.is_navigation_request()
-            and route.request.frame == self.session._page.main_frame
-        ):
+        if reason is None and self._control_phase and route.request.is_navigation_request() and route.request.frame == self.session._page.main_frame:
             if self.current_depth >= self.max_depth:
                 reason = "depth_limit"
             elif len(self.pages) >= self.max_pages:
@@ -119,11 +104,7 @@ class SiteExplorer:
                     "reason": reason,
                     "sent": False,
                     "requestSchema": shape(body),
-                    "graphql": {
-                        key: declaration[key] for key in ("name", "kind", "variables")
-                    }
-                    if declaration
-                    else None,
+                    "graphql": {key: declaration[key] for key in ("name", "kind", "variables")} if declaration else None,
                     "source": "blocked_request",
                     "apiContractVerified": False,
                 },
@@ -154,9 +135,7 @@ class SiteExplorer:
         preexisting connections and reject subsequently opened popup tabs.
         """
         if not self.session._block_service_workers:
-            raise BrowserError(
-                "Exploration needs a fresh session with service workers blocked."
-            )
+            raise BrowserError("Exploration needs a fresh session with service workers blocked.")
         context = self.session._context
         context.route("**/*", self._http_guard)
         self._context_guard_installed = True
@@ -181,10 +160,7 @@ class SiteExplorer:
         redirect destination before sending it.
         """
         try:
-            document_in_tab = (
-                route.request.is_navigation_request()
-                and route.request.frame.page == self.session._page
-            )
+            document_in_tab = route.request.is_navigation_request() and route.request.frame.page == self.session._page
         except Exception:
             document_in_tab = False
         if document_in_tab:
@@ -210,9 +186,7 @@ class SiteExplorer:
             post_data=raw.get("postData"),
             resource_type=event.get("resourceType", "").lower(),
             is_navigation_request=lambda: event.get("resourceType") == "Document",
-            frame=self.session._page.main_frame
-            if event.get("frameId") == self.main_frame_id
-            else None,
+            frame=self.session._page.main_frame if event.get("frameId") == self.main_frame_id else None,
         )
         identifier = event["requestId"]
         connection = self.session._connection
@@ -223,9 +197,7 @@ class SiteExplorer:
                 "Fetch.failRequest",
                 {"requestId": identifier, "errorReason": "BlockedByClient"},
             ),
-            continue_=lambda: connection.call(
-                "Fetch.continueRequest", {"requestId": identifier}
-            ),
+            continue_=lambda: connection.call("Fetch.continueRequest", {"requestId": identifier}),
         )
         self._guard(paused)
 
@@ -275,9 +247,7 @@ class SiteExplorer:
     def _enable_interception(self):
         """Capture the main frame ID and pause document requests before each navigation send."""
         connection = self.session._connection
-        self.main_frame_id = connection.call("Page.getFrameTree")["frameTree"]["frame"][
-            "id"
-        ]
+        self.main_frame_id = connection.call("Page.getFrameTree")["frameTree"]["frame"]["id"]
         connection.call(
             "Fetch.enable",
             {
@@ -325,11 +295,7 @@ class SiteExplorer:
             element = links.nth(index)
             href = element.get_attribute("href")
             definition = schema_url(page.url, href)
-            if (
-                definition
-                and definition not in observer.schema_links
-                and len(observer.schema_links) < MAX_ELEMENTS
-            ):
+            if definition and definition not in observer.schema_links and len(observer.schema_links) < MAX_ELEMENTS:
                 observer.schema_links.append(definition)
             if not element.is_visible():
                 continue
@@ -361,9 +327,7 @@ class SiteExplorer:
         and form-opening dialogs for guarded exploration.
         """
         page = self.session._page
-        controls = page.locator(
-            'summary, [role="tab"], button[aria-expanded], button[aria-haspopup], button, [role="button"]'
-        )
+        controls = page.locator('summary, [role="tab"], button[aria-expanded], button[aria-haspopup], button, [role="button"]')
         if controls.count() > MAX_ELEMENTS:
             self.omitted += controls.count() - MAX_ELEMENTS
         for index in range(min(controls.count(), MAX_ELEMENTS)):
@@ -372,10 +336,7 @@ class SiteExplorer:
                 continue
             # Even a menu-labelled button can be a submitter. Never click it
             # inside a form; the form inventory supplies its declaration.
-            if (
-                control.locator('xpath=ancestor::*[self::form or @role="form"]').count()
-                or control.get_attribute("form") is not None
-            ):
+            if control.locator('xpath=ancestor::*[self::form or @role="form"]').count() or control.get_attribute("form") is not None:
                 continue
             text = control.inner_text(timeout=ACTION_TIMEOUT_MILLISECONDS)
             text = control.get_attribute("aria-label") or text
@@ -383,9 +344,7 @@ class SiteExplorer:
             href = control.get_attribute("href")
             if href and not clean_navigation(page.url, href, self.session._origin):
                 continue
-            if (WRITE_WORDS.search(text) and not opens_form) or control.get_attribute(
-                "type"
-            ) in {
+            if (WRITE_WORDS.search(text) and not opens_form) or control.get_attribute("type") in {
                 "submit",
                 "reset",
             }:
@@ -418,13 +377,7 @@ class SiteExplorer:
             yield (
                 control,
                 text,
-                "form_dialog"
-                if opens_form
-                else "tab"
-                if role == "tab"
-                else "menu"
-                if is_summary or expanded is not None
-                else "pagination",
+                "form_dialog" if opens_form else "tab" if role == "tab" else "menu" if is_summary or expanded is not None else "pagination",
                 index,
             )
 
@@ -434,18 +387,12 @@ class SiteExplorer:
         Deduplicate actions by page/control, permitting pagination again after successful
         network progress; stop when a control navigates to another page.
         """
-        while (
-            len(self.actions) < self.max_actions
-            and time.monotonic() < self.deadline_seconds
-        ):
+        while len(self.actions) < self.max_actions and time.monotonic() < self.deadline_seconds:
             self._inspect(observer, depth)
             selected = None
             # Successful request progress permits repeated pagination without
             # reading page text or input values. Blocked writes are not progress.
-            state = sum(
-                200 <= entry["response"]["status"] < 300
-                for entry in capture.discovery.entries
-            )
+            state = sum(200 <= entry["response"]["status"] < 300 for entry in capture.discovery.entries)
             for control, text, role, index in self._controls():
                 key = (
                     self.session._page.url,
@@ -474,11 +421,7 @@ class SiteExplorer:
                 self._control_phase = True
                 control.click(timeout=ACTION_TIMEOUT_MILLISECONDS)
                 self._settle(capture)
-                action["outcome"] = (
-                    "request_blocked"
-                    if len(self.blocked) > blocked_before
-                    else "opened"
-                )
+                action["outcome"] = "request_blocked" if len(self.blocked) > blocked_before else "opened"
                 if self.session._page.url != before_url:
                     target = self.session._page.url
                     if target not in self.visited and len(self.pages) < self.max_pages:
@@ -505,16 +448,10 @@ class SiteExplorer:
         unverified declarations alongside page, action and duration limits.
         """
         self.deadline_seconds = time.monotonic() + self.duration_seconds
-        self.frontend = FrontendContracts(
-            self.session._connection, capture.discovery, self.session._origin
-        )
+        self.frontend = FrontendContracts(self.session._connection, capture.discovery, self.session._origin)
         self._capture = capture
         self._enable_interception()
-        while (
-            self.queue
-            and len(self.pages) < self.max_pages
-            and time.monotonic() < self.deadline_seconds
-        ):
+        while self.queue and len(self.pages) < self.max_pages and time.monotonic() < self.deadline_seconds:
             url, depth = self.queue.popleft()
             if url in self.visited:
                 continue
@@ -523,9 +460,7 @@ class SiteExplorer:
             record = {"url": safe_address(url), "depth": depth, "outcome": "failed"}
             self.pages.append(record)
             try:
-                remaining_ms = max(
-                    1, int((self.deadline_seconds - time.monotonic()) * 1000)
-                )
+                remaining_ms = max(1, int((self.deadline_seconds - time.monotonic()) * 1000))
                 self.session._page.goto(
                     url,
                     wait_until="domcontentloaded",
@@ -538,11 +473,7 @@ class SiteExplorer:
                 raise
             except Exception as error:
                 record["failureType"] = type(error).__name__
-                record["outcome"] = (
-                    "inspection_failed"
-                    if record["outcome"] == "visited"
-                    else "navigation_failed"
-                )
+                record["outcome"] = "inspection_failed" if record["outcome"] == "visited" else "navigation_failed"
                 self._replace_tab(exploring=True)
             if len(self.actions) >= self.max_actions:
                 break
@@ -555,9 +486,7 @@ class SiteExplorer:
             "blockedRequests": self.blocked,
             "skippedControls": self.skipped,
             "queuedPagesNotVisited": len(self.queue),
-            "omitted": self.omitted
-            + self.frontend.omitted
-            + len(self.frontend.pending),
+            "omitted": self.omitted + self.frontend.omitted + len(self.frontend.pending),
             "limits": {
                 "pages": self.max_pages,
                 "actions": self.max_actions,

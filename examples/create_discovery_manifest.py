@@ -7,12 +7,11 @@ Run with --help for inputs; use python -S to disable third-party site packages.
 """
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
-
 
 SERVICE_ID_HEX_CHARACTERS = 16
 
@@ -31,23 +30,14 @@ def main():
     parser.add_argument("--endpoint", required=True)
     options = parser.parse_args()
     parsed = urlsplit(options.endpoint)
-    if (
-        parsed.scheme != "https"
-        or not parsed.hostname
-        or parsed.username
-        or parsed.password
-        or parsed.query
-        or parsed.fragment
-    ):
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
         parser.error("Use an HTTPS endpoint without credentials, query or fragment.")
     authority = parsed.hostname.lower()
     if ":" in authority:
         authority = "[" + authority + "]"
     if parsed.port and parsed.port != 443:
         authority += ":" + str(parsed.port)
-    endpoint = urlunsplit(
-        ("https", authority, parsed.path or "/", "", "")
-    )
+    endpoint = urlunsplit(("https", authority, parsed.path or "/", "", ""))
     producer = {"name": "standalone-example-producer", "version": "1"}
 
     def artifact(name, kind, path):
@@ -75,9 +65,7 @@ def main():
     artifacts = [schema]
     operations = []
     if options.operations:
-        item = artifact(
-            "producer-operations.graphql", "graphql-operations", options.operations
-        )
+        item = artifact("producer-operations.graphql", "graphql-operations", options.operations)
         artifacts.append(item)
         operations.append(item["id"])
     bundle = {

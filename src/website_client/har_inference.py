@@ -3,10 +3,10 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 from typing import Any
 
 from filelock import FileLock
@@ -32,9 +32,7 @@ def _require_node(*, installing=False) -> None:
     node_missing = not shutil.which("node")
     npm_required_but_missing = installing and not shutil.which("npm")
     if node_missing or npm_required_but_missing:
-        raise BrowserError(
-            "har_dependency_required: Node >=20 and npm are required for HAR inference."
-        )
+        raise BrowserError("har_dependency_required: Node >=20 and npm are required for HAR inference.")
     version = subprocess.run(
         ["node", "--version"],
         capture_output=True,
@@ -46,9 +44,7 @@ def _require_node(*, installing=False) -> None:
     except ValueError:
         major = 0
     if version.returncode or major < MIN_NODE_MAJOR_VERSION:
-        raise BrowserError(
-            "har_dependency_required: Node >=20 is required for HAR inference."
-        )
+        raise BrowserError("har_dependency_required: Node >=20 is required for HAR inference.")
 
 
 def backend_module() -> Path:
@@ -61,19 +57,12 @@ def backend_module() -> Path:
         try:
             package = json.loads((module.parents[1] / "package.json").read_text())
         except (OSError, ValueError):
-            raise BrowserError(
-                "har_dependency_required: configured har2sdk is unavailable."
-            ) from None
+            raise BrowserError("har_dependency_required: configured har2sdk is unavailable.") from None
         if package.get("version") != VERSION or not module.is_file():
-            raise BrowserError(
-                "har_dependency_required: configured har2sdk version is incorrect."
-            )
+            raise BrowserError("har_dependency_required: configured har2sdk version is incorrect.")
         return module
     lock = (BACKEND / "package-lock.json").read_bytes()
-    cache = user_cache_path("website-client") / (
-        "har2sdk-" + VERSION + "-"
-        + hashlib.sha256(lock).hexdigest()[:CACHE_LOCK_HASH_CHARACTERS]
-    )
+    cache = user_cache_path("website-client") / ("har2sdk-" + VERSION + "-" + hashlib.sha256(lock).hexdigest()[:CACHE_LOCK_HASH_CHARACTERS])
     cache.mkdir(parents=True, exist_ok=True)
     with FileLock(cache / "install.lock", timeout=INSTALL_LOCK_TIMEOUT_SECONDS):
         module = cache / "node_modules" / "har2sdk" / "dist" / "index.js"
@@ -119,9 +108,7 @@ def infer_har(safe_har: str) -> tuple[dict[str, Any], dict[str, Any]]:
         return conversion["openapi"], {
             "backend": "har2sdk",
             "version": VERSION,
-            "warnings": [
-                {"reason": "upstream_inference_warning"} for _ in conversion["warnings"]
-            ],
+            "warnings": [{"reason": "upstream_inference_warning"} for _ in conversion["warnings"]],
             "leaks": [{"reason": "upstream_leak_detected"} for _ in conversion["leaks"]],
         }
 
@@ -139,9 +126,7 @@ def _read_converter_result(result_path: Path) -> dict[str, Any]:
     if not isinstance(conversion, dict):
         raise BrowserError("har_inference_invalid_result")
     has_contract = isinstance(conversion.get("openapi"), dict)
-    has_diagnostics = isinstance(conversion.get("warnings"), list) and isinstance(
-        conversion.get("leaks"), list
-    )
+    has_diagnostics = isinstance(conversion.get("warnings"), list) and isinstance(conversion.get("leaks"), list)
     if not (has_contract and has_diagnostics):
         raise BrowserError("har_inference_invalid_result")
     return conversion

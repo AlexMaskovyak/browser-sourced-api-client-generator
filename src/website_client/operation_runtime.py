@@ -1,21 +1,16 @@
 """Standalone HTTPX client runtime for captured operation documents."""
 
+import json
 from dataclasses import dataclass
 from functools import cache
 from importlib.resources import files
 from types import MappingProxyType
-import json
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
-from .operation_contracts import (
-    MAX_DOCUMENT_BYTES,
-    Operation,
-    compile_operations,
-    validate_variables,
-)
+from .operation_contracts import MAX_DOCUMENT_BYTES, Operation, compile_operations, validate_variables
 
 REQUEST_TIMEOUT_SECONDS = 30
 
@@ -61,9 +56,7 @@ def contracts(package):
         operations = compile_operations((item["document"],))
         if len(operations) != 1 or operations[0].name != name:
             raise ValueError("Operation metadata does not match its document.")
-        result[name] = BoundOperation(
-            operations[0], item["httpMethod"], item["operationNameInUrl"]
-        )
+        result[name] = BoundOperation(operations[0], item["httpMethod"], item["operationNameInUrl"])
     return MappingProxyType(result)
 
 
@@ -98,20 +91,12 @@ class OperationClient:
             "127.0.0.1",
             "::1",
         }
-        if (
-            not parsed.hostname
-            or parsed.username
-            or parsed.password
-            or parsed.fragment
-            or (parsed.scheme != "https" and not local)
-        ):
+        if not parsed.hostname or parsed.username or parsed.password or parsed.fragment or (parsed.scheme != "https" and not local):
             raise ValueError("Use HTTPS without URL credentials or a fragment.")
         self.url = url
         self.headers = dict(headers or {})
         self.allow_writes = allow_writes
-        self.http_client = http_client or httpx.Client(
-            headers=self.headers, follow_redirects=False, timeout=REQUEST_TIMEOUT_SECONDS
-        )
+        self.http_client = http_client or httpx.Client(headers=self.headers, follow_redirects=False, timeout=REQUEST_TIMEOUT_SECONDS)
         self._owns_client = http_client is None
         self._operations = contracts(type(self).__module__.rpartition(".")[0])
 
@@ -136,9 +121,7 @@ class OperationClient:
         # Validate before any transport or browser activity. Missing values have
         # already been omitted by generated methods; explicit None stays null.
         if operation.write and not self.allow_writes:
-            raise ValueError(
-                "This write requires allow_writes=True on the Python client."
-            )
+            raise ValueError("This write requires allow_writes=True on the Python client.")
         payload = {
             "operationName": name,
             "query": operation.document,
@@ -147,11 +130,7 @@ class OperationClient:
         url = self.url
         if bound.operation_name_in_url:
             parts = urlsplit(url)
-            params = [
-                (key, value)
-                for key, value in parse_qsl(parts.query, keep_blank_values=True)
-                if key != "operationName"
-            ]
+            params = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "operationName"]
             params.append(("operationName", name))
             url = urlunsplit(parts._replace(query=urlencode(params)))
         options = {"headers": self.headers, "follow_redirects": False}
@@ -178,12 +157,6 @@ class OperationClient:
                 result = json.loads(b"".join(chunks))
             except Exception:
                 raise RuntimeError("Endpoint returned invalid JSON.") from None
-        if (
-            not isinstance(result, dict)
-            or result.get("errors")
-            or not isinstance(result.get("data"), dict)
-        ):
-            raise RuntimeError(
-                "GraphQL response failed; partial results were not marked successful."
-            )
+        if not isinstance(result, dict) or result.get("errors") or not isinstance(result.get("data"), dict):
+            raise RuntimeError("GraphQL response failed; partial results were not marked successful.")
         return result["data"]

@@ -20,12 +20,21 @@ from website_client.runtime_profile import ProfileStore
     ],
 )
 def test_saved_profile_preserves_only_matching_cookie_domains(
-    tmp_path, service_host, cookie_domain, retained,
+    tmp_path,
+    service_host,
+    cookie_domain,
+    retained,
 ):
     """A saved profile keeps only cookies whose domain applies to the service hostname or IP address."""
     cookie = {
-        "name": "session", "value": "synthetic-session", "domain": cookie_domain,
-        "path": "/", "expires": -1, "httpOnly": True, "secure": True, "sameSite": "Lax",
+        "name": "session",
+        "value": "synthetic-session",
+        "domain": cookie_domain,
+        "path": "/",
+        "expires": -1,
+        "httpOnly": True,
+        "secure": True,
+        "sameSite": "Lax",
     }
     with ProfileStore(f"https://{service_host}/app", tmp_path / "profile").locked() as store:
         store.save({"cookies": [cookie], "origins": []})

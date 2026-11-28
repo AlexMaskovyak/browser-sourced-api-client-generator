@@ -1,8 +1,8 @@
 """Describe supported public reads using verified upstream argument names."""
 
 import ast
-from dataclasses import asdict, dataclass
 import json
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from string import Template
 
@@ -55,32 +55,18 @@ def query_mapping(function):
 def describe_operation(project, path, operation, parameters):
     """Map a supported scalar-query operation to verified SDK names, or return None."""
     identifier = operation.get("operationId", "")
-    if (
-        identifier not in project.operations
-        or not identifier.isidentifier()
-        or identifier.startswith("_")
-        or identifier in {"login", "close"}
-    ):
+    if identifier not in project.operations or not identifier.isidentifier() or identifier.startswith("_") or identifier in {"login", "close"}:
         return None
-    if any(
-        parameter.get("in") != "query"
-        or parameter.get("schema", {}).get("type") not in SCALAR_TYPES
-        for parameter in parameters
-    ):
+    if any(parameter.get("in") != "query" or parameter.get("schema", {}).get("type") not in SCALAR_TYPES for parameter in parameters):
         return None
     module = project.operations[identifier]["module"]
     module_path = (project.directory / Path(*module.split("."))).with_suffix(".py")
     tree = ast.parse(module_path.read_text())
-    functions = {
-        node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)
-    }
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
     mapping = query_mapping(functions["_get_kwargs"])
     function = functions["sync_detailed"]
     names = {argument.arg for argument in function.args.kwonlyargs} - {"client"}
-    if (
-        set(mapping) != {parameter["name"] for parameter in parameters}
-        or set(mapping.values()) != names
-    ):
+    if set(mapping) != {parameter["name"] for parameter in parameters} or set(mapping.values()) != names:
         return None
     mapped = tuple(
         Parameter(
@@ -92,14 +78,8 @@ def describe_operation(project, path, operation, parameters):
         for parameter in parameters
     )
     response_type = function.returns.slice
-    imports = tuple(
-        sorted(
-            {node.id for node in ast.walk(response_type) if isinstance(node, ast.Name)}
-        )
-    )
-    return PublicOperation(
-        identifier, path, module, mapped, ast.unparse(response_type), imports
-    )
+    imports = tuple(sorted({node.id for node in ast.walk(response_type) if isinstance(node, ast.Name)}))
+    return PublicOperation(identifier, path, module, mapped, ast.unparse(response_type), imports)
 
 
 def public_operations(project, spec):
@@ -108,9 +88,7 @@ def public_operations(project, spec):
     for path, item in sorted(spec.get("paths", {}).items()):
         operation = item.get("get", {})
         response = operation.get("responses", {}).get("200", {})
-        schema = (
-            response.get("content", {}).get("application/json", {}).get("schema", {})
-        )
+        schema = response.get("content", {}).get("application/json", {}).get("schema", {})
         if schema.get("type") != "object" and not schema.get("$ref"):
             continue
         described = describe_operation(
@@ -127,18 +105,9 @@ def public_operations(project, spec):
 def render_method(operation):
     """Render a typed keyword-only read method that omits unsupplied optional arguments."""
     ordered = sorted(operation.parameters, key=lambda parameter: not parameter.required)
-    declarations = [
-        parameter.python
-        + ": "
-        + SCALAR_TYPES[parameter.type]
-        + ("" if parameter.required else " = _OMITTED")
-        for parameter in ordered
-    ]
+    declarations = [parameter.python + ": " + SCALAR_TYPES[parameter.type] + ("" if parameter.required else " = _OMITTED") for parameter in ordered]
     signature = ", *, " + ", ".join(declarations) if declarations else ""
-    arguments = ", ".join(
-        repr(parameter.python) + ": " + parameter.python
-        for parameter in operation.parameters
-    )
+    arguments = ", ".join(repr(parameter.python) + ": " + parameter.python for parameter in operation.parameters)
     return template(
         "public_method.py.tmpl",
         name=operation.name,
@@ -165,14 +134,8 @@ def write_public_sources(project, website, operations):
         }
         for operation in operations
     }
-    (target / "_public.json").write_text(
-        json.dumps({"website": website, "operations": inventory}, indent=2) + "\n"
-    )
-    imports = "\n".join(
-        "from " + operation.module + " import " + ", ".join(operation.imports)
-        for operation in operations
-        if operation.imports
-    )
+    (target / "_public.json").write_text(json.dumps({"website": website, "operations": inventory}, indent=2) + "\n")
+    imports = "\n".join("from " + operation.module + " import " + ", ".join(operation.imports) for operation in operations if operation.imports)
     (target / "_public.py").write_text(
         template(
             "public_client.py.tmpl",
@@ -188,21 +151,10 @@ def write_public_readme(project, name, website, operations):
     python_examples = []
     cli_examples = []
     for operation in operations:
-        arguments = ", ".join(
-            parameter.python + "=" + EXAMPLES[parameter.type]
-            for parameter in operation.parameters
-        )
+        arguments = ", ".join(parameter.python + "=" + EXAMPLES[parameter.type] for parameter in operation.parameters)
         python_examples.append(f"result = client.{operation.name}({arguments})")
-        flags = " ".join(
-            "--"
-            + parameter.python.replace("_", "-")
-            + " "
-            + EXAMPLES[parameter.type].strip("'").lower()
-            for parameter in operation.parameters
-        )
-        cli_examples.append(
-            f"{name} {operation.name.replace('_', '-')} {flags}".rstrip()
-        )
+        flags = " ".join("--" + parameter.python.replace("_", "-") + " " + EXAMPLES[parameter.type].strip("'").lower() for parameter in operation.parameters)
+        cli_examples.append(f"{name} {operation.name.replace('_', '-')} {flags}".rstrip())
     readme = project.directory / "README.md"
     previous = readme.read_text()
     readme.write_text(
@@ -216,6 +168,4 @@ def write_public_readme(project, name, website, operations):
         )
     )
     if set(project.operations) - {operation.name for operation in operations}:
-        readme.write_text(
-            readme.read_text() + "\n# Other upstream endpoint commands\n\n" + previous
-        )
+        readme.write_text(readme.read_text() + "\n# Other upstream endpoint commands\n\n" + previous)

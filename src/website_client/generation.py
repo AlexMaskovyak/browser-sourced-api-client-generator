@@ -1,21 +1,21 @@
 """Generate typed source with upstream tools and package a standalone client."""
 
 import ast
-from dataclasses import dataclass
 import hashlib
 import importlib.metadata
 import json
 import os
-from pathlib import Path
 import re
 import shlex
-from string import Template
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from string import Template
 
-from graphql import build_schema, parse, print_ast, validate
 import tomlkit
+from graphql import build_schema, parse, print_ast, validate
 
 from .browser import BrowserError
 from .definitions import graphql_schema, openapi_document, openapi_operations, read_document
@@ -42,6 +42,7 @@ class GeneratedProject:
 
     Backends own generated request code; shared packaging adds browser transport,
     CLI entry points and reports after backend generation succeeds."""
+
     directory: Path
     package_name: str
     operations: dict
@@ -62,10 +63,7 @@ def render_template(filename, **values):
 def package_name_for(name):
     """Validate a distribution name and derive its importable Python package name."""
     if not re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", name):
-        raise BrowserError(
-            "--name must use lowercase letters, numbers and single hyphens, "
-            "starting with a letter."
-        )
+        raise BrowserError("--name must use lowercase letters, numbers and single hyphens, " "starting with a letter.")
     package = name.replace("-", "_")
     if not package.isidentifier():
         raise BrowserError("Invalid generated Python package name.")
@@ -81,10 +79,7 @@ def run_generator(module, arguments, cwd):
         timeout=GENERATOR_TIMEOUT_SECONDS,
     )
     if result.returncode:
-        raise BrowserError(
-            "Upstream generation failed. Check the validated definition and "
-            "supported upstream features; no client was published."
-        )
+        raise BrowserError("Upstream generation failed. Check the validated definition and " "supported upstream features; no client was published.")
 
 
 def generated_http_method(tree):
@@ -94,11 +89,7 @@ def generated_http_method(tree):
         if not isinstance(node, ast.Dict):
             continue
         for key, value in zip(node.keys, node.values):
-            if (
-                isinstance(key, ast.Constant)
-                and key.value == "method"
-                and isinstance(value, ast.Constant)
-            ):
+            if isinstance(key, ast.Constant) and key.value == "method" and isinstance(value, ast.Constant):
                 method = value.value
     return method
 
@@ -111,19 +102,13 @@ def operation_metadata(project, package):
     operations = {}
     for path in sorted((project / package / "api").rglob("*.py")):
         tree = ast.parse(path.read_text())
-        has_endpoint = any(
-            isinstance(item, ast.FunctionDef) and item.name == "sync_detailed"
-            for item in tree.body
-        )
+        has_endpoint = any(isinstance(item, ast.FunctionDef) and item.name == "sync_detailed" for item in tree.body)
         if not has_endpoint:
             continue
 
         method = generated_http_method(tree)
         if method is None or path.stem in operations:
-            raise BrowserError(
-                "Generated operation names or methods are ambiguous. "
-                "Review the OpenAPI operation identifiers."
-            )
+            raise BrowserError("Generated operation names or methods are ambiguous. " "Review the OpenAPI operation identifiers.")
         method = method.upper()
         module = ".".join(path.relative_to(project).with_suffix("").parts)
         operations[path.stem] = {
@@ -204,9 +189,7 @@ def generate_openapi_project(stage, name, package, source):
     return GeneratedProject(project, package, operations, "openapi-python-client")
 
 
-def generate_openapi_client(
-    output, name, source, *, website=None, lineage=None, linked_page=None
-):
+def generate_openapi_client(output, name, source, *, website=None, lineage=None, linked_page=None):
     """Generate and publish one SDK for an OpenAPI document of any endpoint count."""
     output = new_output(output)
     package = package_name_for(name)
@@ -221,15 +204,16 @@ def generate_openapi_client(
             # upstream README's competing generic API examples.
             (project.directory / "README.md").write_text(
                 render_template(
-                    "linked_page_readme.md.tmpl", website=website,
-                    shell_website=shlex.quote(website), path=linked_page, name=name,
+                    "linked_page_readme.md.tmpl",
+                    website=website,
+                    shell_website=shlex.quote(website),
+                    path=linked_page,
+                    name=name,
                     operation=next(iter(project.operations)),
                 )
             )
         public_client = add_public_client(project, name, source, website)
-        configure_openapi_package(
-            project.directory, name, package, public_client=public_client
-        )
+        configure_openapi_package(project.directory, name, package, public_client=public_client)
         report = write_generation_report(project, source, lineage=lineage)
         publish_tree(project.directory, output)
         return report
@@ -259,17 +243,12 @@ def add_browser_login(project, website, name):
     # Install the SDK and its declared dependencies using the existing setup command.
     (root / "requirements.txt").write_text(".\n")
     distribution = importlib.metadata.distribution("browser-sourced-api-client-generator")
-    license_file = next(
-        entry for entry in distribution.files or ()
-        if entry.name == "LICENSE" and ".dist-info/" in str(entry)
-    )
+    license_file = next(entry for entry in distribution.files or () if entry.name == "LICENSE" and ".dist-info/" in str(entry))
     (root / "LICENSE").write_text(license_file.read_text())
     readme = root / "README.md"
     login_command = "python3 client.py login" if "login" in project.operations else f"{name} login"
     instructions = render_template("login_readme.md.tmpl", login_command=login_command)
-    endpoint_guide = readme.read_text() if project.operations else (
-        "This OpenAPI definition contains zero endpoints. Browser login is available.\n"
-    )
+    endpoint_guide = readme.read_text() if project.operations else ("This OpenAPI definition contains zero endpoints. Browser login is available.\n")
     readme.write_text(instructions + "\n" + endpoint_guide)
 
 
@@ -279,30 +258,20 @@ def validated_graphql_operations(schema_sdl, operations_path):
     This is the schema-backed path. It rejects anonymous operations, subscriptions
     and invalid selections before invoking the external SDK generator."""
     if not operations_path:
-        raise BrowserError(
-            "GraphQL generation requires --operations as well as --graphql-schema."
-        )
+        raise BrowserError("GraphQL generation requires --operations as well as --graphql-schema.")
     query_text = read_document(operations_path)
     try:
         document = parse(query_text)
         if validate(build_schema(schema_sdl), document):
             raise ValueError()
 
-        selected = [
-            item for item in document.definitions if item.kind == "operation_definition"
-        ]
-        unsupported = any(
-            item.name is None or item.operation.value == "subscription"
-            for item in selected
-        )
+        selected = [item for item in document.definitions if item.kind == "operation_definition"]
+        unsupported = any(item.name is None or item.operation.value == "subscription" for item in selected)
         if not selected or unsupported:
             raise ValueError()
         return document, selected
     except Exception:
-        raise BrowserError(
-            "GraphQL operations must be named, valid against the schema, "
-            "and queries or mutations."
-        ) from None
+        raise BrowserError("GraphQL operations must be named, valid against the schema, " "and queries or mutations.") from None
 
 
 def graphql_operation_metadata(selected):
@@ -351,16 +320,12 @@ def generate_graphql_project(stage, name, package, source, operations_path):
     supplies the response model types. Subscriptions cannot run through this synchronous CLI.
     """
     if not operations_path:
-        raise BrowserError(
-            "GraphQL generation requires --operations as well as --graphql-schema."
-        )
+        raise BrowserError("GraphQL generation requires --operations as well as --graphql-schema.")
     schema_sdl = graphql_schema(source)
     document, selected = validated_graphql_operations(schema_sdl, operations_path)
     project = stage / "project"
     project.mkdir()
-    configuration_path = write_graphql_configuration(
-        stage, project, package, schema_sdl, document
-    )
+    configuration_path = write_graphql_configuration(stage, project, package, schema_sdl, document)
     run_generator(
         "ariadne_codegen",
         ["--config", str(configuration_path)],
@@ -368,9 +333,7 @@ def generate_graphql_project(stage, name, package, source, operations_path):
     )
 
     operations = graphql_operation_metadata(selected)
-    (project / "pyproject.toml").write_text(
-        render_template("graphql_pyproject.toml.tmpl", name=name, package=package)
-    )
+    (project / "pyproject.toml").write_text(render_template("graphql_pyproject.toml.tmpl", name=name, package=package))
     (project / "schema.graphql").write_text(schema_sdl)
     (project / "operations.graphql").write_text(print_ast(document) + "\n")
     return GeneratedProject(project, package, operations, "ariadne-codegen")
@@ -380,9 +343,7 @@ def write_runtime_files(project):
     """Copy only the standalone runtime, never the generator implementation."""
     target = project.directory / project.package_name
     for output_name, source_name in RUNTIME_SOURCES.items():
-        target.joinpath(output_name).write_text(
-            Path(__file__).with_name(source_name).read_text()
-        )
+        target.joinpath(output_name).write_text(Path(__file__).with_name(source_name).read_text())
     write_json(target / "_operations.json", project.operations)
 
 
@@ -390,9 +351,7 @@ def write_project_readme(project, name):
     """Prepend shared install and command instructions to the backend README."""
     readme = project.directory / "README.md"
     upstream_readme = readme.read_text() if readme.exists() else ""
-    introduction = render_template(
-        "client_readme.md.tmpl", name=name, package=project.package_name
-    )
+    introduction = render_template("client_readme.md.tmpl", name=name, package=project.package_name)
     readme.write_text(introduction + upstream_readme)
 
 
@@ -410,12 +369,8 @@ def write_generation_report(project, source, operations_source=None, lineage=Non
     else:
         report.update(generationMode="openapi", definitionValidated=True)
     if operations_source is not None:
-        report["operationsSha256"] = hashlib.sha256(
-            operations_source.encode()
-        ).hexdigest()
-        report["generatedOperationsSha256"] = hashlib.sha256(
-            (project.directory / "operations.graphql").read_bytes()
-        ).hexdigest()
+        report["operationsSha256"] = hashlib.sha256(operations_source.encode()).hexdigest()
+        report["generatedOperationsSha256"] = hashlib.sha256((project.directory / "operations.graphql").read_bytes()).hexdigest()
     if lineage is not None:
         report["lineage"] = lineage
     write_json(project.directory / "generation.json", report)
@@ -434,16 +389,11 @@ def publish_tree(source, output):
             if path.is_dir():
                 target.mkdir(mode=PRIVATE_DIRECTORY_MODE)
             else:
-                descriptor = os.open(
-                    target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE_MODE
-                )
+                descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE_MODE)
                 with os.fdopen(descriptor, "wb") as stream:
                     stream.write(path.read_bytes())
     except Exception:
-        raise BrowserError(
-            "Client publication was incomplete. "
-            "Inspect the new output directory before retrying."
-        ) from None
+        raise BrowserError("Client publication was incomplete. " "Inspect the new output directory before retrying.") from None
 
 
 def generate(

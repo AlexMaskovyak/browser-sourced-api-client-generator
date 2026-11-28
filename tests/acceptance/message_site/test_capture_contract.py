@@ -8,10 +8,7 @@ def test_capture_pairs_the_natural_exchange_without_private_values(site, generat
     """The captured dashboard exchange preserves request and response structure while redacting private values."""
     capture_text = (generated_application.project_directory / "capture.har").read_text()
     capture = json.loads(capture_text)
-    message_entries = [
-        entry for entry in capture["log"]["entries"]
-        if urlsplit(entry["request"]["url"]).path == "/message"
-    ]
+    message_entries = [entry for entry in capture["log"]["entries"] if urlsplit(entry["request"]["url"]).path == "/message"]
     assert len(message_entries) == 1, "Capture must retain the one natural message exchange."
     request = message_entries[0]["request"]
     response = message_entries[0]["response"]

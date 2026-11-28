@@ -1,13 +1,13 @@
 """Own a temporary login browser through Playwright's Python API."""
 
 import os
-from pathlib import Path
 import selectors
 import shutil
 import signal
 import sys
 import tempfile
 import threading
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
@@ -30,26 +30,14 @@ def origin(value):
     inputs before they can define a browser or request security boundary.
     """
     try:
-        if (
-            not isinstance(value, str)
-            or len(value) > MAX_ORIGIN_URL_CHARACTERS
-            or any(ord(c) <= ASCII_SPACE_CODEPOINT for c in value)
-        ):
+        if not isinstance(value, str) or len(value) > MAX_ORIGIN_URL_CHARACTERS or any(ord(c) <= ASCII_SPACE_CODEPOINT for c in value):
             raise ValueError()
         parsed = urlsplit(value)
-        if (
-            parsed.scheme != "https"
-            or not parsed.hostname
-            or parsed.username
-            or parsed.password
-            or parsed.fragment
-        ):
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
             raise ValueError()
         return parsed.hostname.lower(), parsed.port or 443
     except (ValueError, TypeError):
-        raise BrowserError(
-            "Use an HTTPS URL without embedded credentials or a fragment."
-        ) from None
+        raise BrowserError("Use an HTTPS URL without embedded credentials or a fragment.") from None
 
 
 class Connection:
@@ -86,9 +74,7 @@ class Connection:
         except KeyboardInterrupt:
             raise
         except Exception:
-            raise BrowserError(
-                "The browser could not complete a control request."
-            ) from None
+            raise BrowserError("The browser could not complete a control request.") from None
 
     def pump(self, timeout=EVENT_POLL_SECONDS):
         """Wait through Playwright so browser events continue dispatching during terminal waits."""
@@ -110,15 +96,12 @@ def find_browser(name, explicit=None):
         path = Path(explicit).expanduser()
         if path.is_absolute() and path.is_file() and os.access(path, os.X_OK):
             return str(path)
-        raise BrowserError(
-            "The --browser-path must name an existing executable using its absolute path."
-        )
+        raise BrowserError("The --browser-path must name an existing executable using its absolute path.")
     if name not in {"chrome", "chromium"}:
         raise BrowserError("Choose chrome or chromium.")
     if sys.platform == "win32" and name == "chrome":
         candidates = [
-            str(Path(os.environ.get(root, "")) / "Google/Chrome/Application/chrome.exe")
-            for root in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")
+            str(Path(os.environ.get(root, "")) / "Google/Chrome/Application/chrome.exe") for root in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")
         ]
     elif name == "chrome":
         candidates = [
@@ -136,9 +119,7 @@ def find_browser(name, explicit=None):
         found = shutil.which(candidate)
         if found:
             return found
-    raise BrowserError(
-        "Browser not found. Install Chrome or Chromium, or supply --browser-path."
-    )
+    raise BrowserError("Browser not found. Install Chrome or Chromium, or supply --browser-path.")
 
 
 class BrowserSession:
@@ -200,11 +181,7 @@ class BrowserSession:
                 handle_sighup=False,
             )
 
-            self._page = (
-                self._context.pages[0]
-                if self._context.pages
-                else self._context.new_page()
-            )
+            self._page = self._context.pages[0] if self._context.pages else self._context.new_page()
 
             self._connection = self.connection_for(self._page)
             self._connection.call("Browser.setDownloadBehavior", {"behavior": "deny"})
@@ -223,9 +200,7 @@ class BrowserSession:
             raise
         except Exception:
             self.close()
-            raise BrowserError(
-                "Could not start the browser session. Check the browser installation and retry."
-            ) from None
+            raise BrowserError("Could not start the browser session. Check the browser installation and retry.") from None
 
     def _cancel(self, *_args):
         """Defer signal cancellation to the next browser liveness check."""
@@ -247,9 +222,7 @@ class BrowserSession:
         if self._cancelled:
             raise KeyboardInterrupt()
         if self._page is None or self._page.is_closed():
-            raise BrowserError(
-                "The login browser closed. Start a fresh command to retry."
-            )
+            raise BrowserError("The login browser closed. Start a fresh command to retry.")
 
     def dashboard_links(self):
         """Snapshot the document address and resolved anchor URLs without following them."""
@@ -278,9 +251,7 @@ class BrowserSession:
         incoming = sys.stdin if input_stream is None else input_stream
         outgoing = sys.stderr if output_stream is None else output_stream
         if not incoming.isatty():
-            raise BrowserError(
-                "Login requires an interactive terminal, without piped input."
-            )
+            raise BrowserError("Login requires an interactive terminal, without piped input.")
 
         print(prompt, file=outgoing, flush=True)
         try:
@@ -314,16 +285,12 @@ class BrowserSession:
                         if not terminal.select(timeout=EVENT_POLL_SECONDS):
                             continue
                         if not incoming.readline():
-                            raise BrowserError(
-                                "Terminal input closed. Start a fresh command to retry."
-                            )
+                            raise BrowserError("Terminal input closed. Start a fresh command to retry.")
                         return
         except (BrowserError, KeyboardInterrupt):
             raise
         except Exception:
-            raise BrowserError(
-                "The browser session ended unexpectedly. Start a fresh command to retry."
-            ) from None
+            raise BrowserError("The browser session ended unexpectedly. Start a fresh command to retry.") from None
 
     def confirm_login(self, input_stream=None, output_stream=None, prompt=None):
         """Accept user confirmation only on the website origin outside recognizable login UI.
@@ -332,30 +299,19 @@ class BrowserSession:
         """
         self.wait_for_enter(
             prompt
-            or "Log in in the browser, including verification codes. Return to the requested website, "
-            "then press Enter here to finish. Ctrl+C cancels.",
+            or "Log in in the browser, including verification codes. Return to the requested website, " "then press Enter here to finish. Ctrl+C cancels.",
             input_stream,
             output_stream,
         )
         try:
             current_frame_url = self.current_url()
-            final_path_segment = (
-                urlsplit(current_frame_url).path.rstrip("/").split("/")[-1].lower()
-            )
-            if (
-                origin(current_frame_url) != self._origin
-                or final_path_segment in {"login", "signin", "sign-in", "sign_in", "mfa"}
-                or self._password_visible()
-            ):
-                raise BrowserError(
-                    "Login is not complete. Sign in and return to the requested website before confirming."
-                )
+            final_path_segment = urlsplit(current_frame_url).path.rstrip("/").split("/")[-1].lower()
+            if origin(current_frame_url) != self._origin or final_path_segment in {"login", "signin", "sign-in", "sign_in", "mfa"} or self._password_visible():
+                raise BrowserError("Login is not complete. Sign in and return to the requested website before confirming.")
         except (BrowserError, KeyboardInterrupt):
             raise
         except Exception:
-            raise BrowserError(
-                "The browser session ended unexpectedly. Start a fresh command to retry."
-            ) from None
+            raise BrowserError("The browser session ended unexpectedly. Start a fresh command to retry.") from None
         return {
             "sessionReady": True,
             "authentication": "user-confirmed",

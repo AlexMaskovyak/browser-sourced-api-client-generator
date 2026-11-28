@@ -17,10 +17,7 @@ SCHEMA_PATH = Path(__file__).parent.parent / "schemas" / "discovery-bundle-v1.sc
 
 def encoded(value):
     """Serialize JSON with stable key order and a trailing newline, rejecting non-finite numbers."""
-    return (
-        json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False)
-        + "\n"
-    )
+    return json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
 
 
 def sha256(text):
@@ -56,9 +53,7 @@ def observed_endpoint(url):
     return endpoint_url(base + path)
 
 
-def artifact(
-    name, kind, content, source, *, locations=(), derived_from=(), producer=None
-):
+def artifact(name, kind, content, source, *, locations=(), derived_from=(), producer=None):
     """Legacy JSON factory; internal code constructs typed records directly."""
     from .records import Artifact, Kind, Producer, Source
 
@@ -67,15 +62,17 @@ def artifact(
     except (ValueError, TypeError):
         raise BrowserError("Unknown artifact kind or source.") from None
     return Artifact.create(
-        name, kind, content, source, locations=tuple(locations),
+        name,
+        kind,
+        content,
+        source,
+        locations=tuple(locations),
         derived_from=tuple(derived_from),
         producer=Producer.from_dict(producer) if producer is not None else None,
     ).to_dict()
 
 
-def service(
-    protocol, endpoint, schema=None, operations=(), confidence="external", identifier=None
-):
+def service(protocol, endpoint, schema=None, operations=(), confidence="external", identifier=None):
     """Legacy JSON factory for a validated service record."""
     from .records import Confidence, Protocol, Service
 
@@ -84,7 +81,12 @@ def service(
     except (ValueError, TypeError):
         raise BrowserError("Unknown service protocol or confidence.") from None
     return Service.create(
-        protocol, endpoint, schema, tuple(operations), confidence, identifier,
+        protocol,
+        endpoint,
+        schema,
+        tuple(operations),
+        confidence,
+        identifier,
     ).to_dict()
 
 

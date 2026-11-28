@@ -12,7 +12,4 @@ def pytest_collection_modifyitems(items):
 
     if undocumented_tests:
         cases = "\n".join(sorted(undocumented_tests))
-        raise pytest.UsageError(
-            "Add a docstring describing the scenario and expected outcome for each test below.\n"
-            + cases
-        )
+        raise pytest.UsageError("Add a docstring describing the scenario and expected outcome for each test below.\n" + cases)

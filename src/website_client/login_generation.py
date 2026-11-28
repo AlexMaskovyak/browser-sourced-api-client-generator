@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import shutil
 import tempfile
+from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -55,10 +55,7 @@ def generate_login_client(
     if link is not None:
         for path, methods in link.openapi_paths().items():
             definition["paths"].setdefault(path, methods)
-        if (
-            definition["paths"][link.path]["get"].get("operationId")
-            != "read_linked_page"
-        ):
+        if definition["paths"][link.path]["get"].get("operationId") != "read_linked_page":
             link = None
     report = generate_openapi_client(
         output,
@@ -103,17 +100,11 @@ def upgrade_login_client(
     evidence: dict | None = None,
 ) -> dict:
     """Build the linked client in full before replacing this run's initial package."""
-    with tempfile.TemporaryDirectory(
-        dir=output.parent, prefix=".linked-client-"
-    ) as stage:
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".linked-client-") as stage:
         linked = Path(stage) / "client"
-        report = generate_login_client(
-            url, linked, link=link, definition=definition, evidence=evidence
-        )
+        report = generate_login_client(url, linked, link=link, definition=definition, evidence=evidence)
         if project_snapshot(output) != initial:
-            raise BrowserError(
-                "The login client changed during sign-in. Retry in a new directory."
-            )
+            raise BrowserError("The login client changed during sign-in. Retry in a new directory.")
 
         # Keep the original outside staging so even a failed restoration leaves it recoverable.
         previous = output.with_name(f".login-backup-{uuid4().hex}")

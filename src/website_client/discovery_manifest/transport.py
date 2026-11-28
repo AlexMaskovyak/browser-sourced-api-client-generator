@@ -2,8 +2,8 @@
 
 import json
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
 from ..browser import BrowserError
 from .model import MAX_BUNDLE_BYTES, encoded
@@ -29,9 +29,7 @@ def read_text(source, limit=MAX_BUNDLE_BYTES):
     except BrowserError:
         raise
     except Exception:
-        raise BrowserError(
-            "Input could not be read. Supply a UTF-8 file, a manifest directory, or '-'."
-        ) from None
+        raise BrowserError("Input could not be read. Supply a UTF-8 file, a manifest directory, or '-'.") from None
 
 
 def read_manifest(source, limit=MAX_BUNDLE_BYTES) -> Manifest:
@@ -83,13 +81,8 @@ def write_manifest(manifest: Manifest, output="-"):
         sys.stdout.write(text)
         return
     try:
-        descriptor = os.open(
-            Path(output).expanduser(), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
-        )
+        descriptor = os.open(Path(output).expanduser(), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             stream.write(text)
     except Exception:
-        raise BrowserError(
-            "Bundle output must be a new file in an existing directory."
-        ) from None
-
+        raise BrowserError("Bundle output must be a new file in an existing directory.") from None

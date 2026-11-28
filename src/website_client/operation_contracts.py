@@ -4,23 +4,13 @@ This module is also copied into operation-document clients. It uses graphql-core
 for parsing and scalar checks; unknown input types remain JSON values.
 """
 
-from dataclasses import dataclass
 import json
 import keyword
 import re
+from dataclasses import dataclass
 from typing import Any
 
-from graphql import (
-    GraphQLBoolean,
-    GraphQLFloat,
-    GraphQLID,
-    GraphQLInt,
-    GraphQLString,
-    parse,
-    parse_type,
-    print_ast,
-    value_from_ast_untyped,
-)
+from graphql import GraphQLBoolean, GraphQLFloat, GraphQLID, GraphQLInt, GraphQLString, parse, parse_type, print_ast, value_from_ast_untyped
 from graphql.language.ast import Node
 
 MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
@@ -158,25 +148,16 @@ def compile_operations(sources: tuple[str, ...]) -> tuple[Operation, ...]:
             raise ValueError("Invalid GraphQL operation document.") from None
         fragments, selected = {}, []
         for definition in document.definitions:
-            if (
-                definition.kind not in {"operation_definition", "fragment_definition"}
-                or definition.name is None
-            ):
-                raise ValueError(
-                    "Only named GraphQL operations and fragments are supported."
-                )
+            if definition.kind not in {"operation_definition", "fragment_definition"} or definition.name is None:
+                raise ValueError("Only named GraphQL operations and fragments are supported.")
             name = definition.name.value
             if definition.kind == "fragment_definition":
-                if name in fragments and print_ast(fragments[name]) != print_ast(
-                    definition
-                ):
+                if name in fragments and print_ast(fragments[name]) != print_ast(definition):
                     raise ValueError("Conflicting GraphQL fragment definitions.")
                 fragments[name] = definition
             else:
                 if definition.operation.value not in {"query", "mutation"}:
-                    raise ValueError(
-                        "Subscriptions are not supported by this client backend."
-                    )
+                    raise ValueError("Subscriptions are not supported by this client backend.")
                 selected.append(definition)
         for definition in selected:
             # Resolve fragments within their original request document. Combining
@@ -203,12 +184,7 @@ def compile_operations(sources: tuple[str, ...]) -> tuple[Operation, ...]:
                 if item.kind == "fragment_spread":
                     visit(item.name.value)
             parts = [definition] + [fragments[name] for name in sorted(reached)]
-            used = {
-                item.name.value
-                for part in parts
-                for item in nodes(part)
-                if item.kind == "variable"
-            }
+            used = {item.name.value for part in parts for item in nodes(part) if item.kind == "variable"}
             variables, names, parameters = [], set(), set()
             # graphql-core 3.2 uses an empty tuple for absent variables; 3.3 can
             # return None. Both represent a valid zero-input operation.
@@ -220,25 +196,17 @@ def compile_operations(sources: tuple[str, ...]) -> tuple[Operation, ...]:
                 parameter = name
                 # Preserve the server name separately while avoiding Python
                 # keywords, reserved client names and collisions among aliases.
-                while (
-                    keyword.iskeyword(parameter)
-                    or parameter.startswith("__")
-                    or parameter in _RESERVED
-                    or parameter in parameters
-                ):
+                while keyword.iskeyword(parameter) or parameter.startswith("__") or parameter in _RESERVED or parameter in parameters:
                     parameter = "argument_" + parameter
                 parameters.add(parameter)
                 if variable.default_value is not None:
-                    validate_value(
-                        value_from_ast_untyped(variable.default_value), variable.type
-                    )
+                    validate_value(value_from_ast_untyped(variable.default_value), variable.type)
                 variables.append(
                     Variable(
                         name,
                         parameter,
                         print_ast(variable.type),
-                        variable.type.kind == "non_null_type"
-                        and variable.default_value is None,
+                        variable.type.kind == "non_null_type" and variable.default_value is None,
                     )
                 )
             if used - names:
@@ -288,14 +256,10 @@ def validate_value(value: Any, type_node):
                 raise ValueError()
             scalar.parse_value(value)
         except Exception:
-            raise ValueError(
-                "Input must match its declared GraphQL scalar type."
-            ) from None
+            raise ValueError("Input must match its declared GraphQL scalar type.") from None
 
 
-def validate_variables(
-    operation: Operation, arguments: dict[str, Any]
-) -> dict[str, Any]:
+def validate_variables(operation: Operation, arguments: dict[str, Any]) -> dict[str, Any]:
     """Validate Python arguments and translate aliases back to GraphQL variable names.
 
     Missing optional variables stay omitted so server defaults apply. Explicit None

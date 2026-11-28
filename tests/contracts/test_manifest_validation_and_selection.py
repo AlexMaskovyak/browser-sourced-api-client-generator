@@ -7,17 +7,7 @@ import pytest
 
 from tests.support.api_bundles import FIXTURES, graphql_bundle, openapi_bundle
 from website_client.browser import BrowserError
-from website_client.discovery_manifest import (
-    artifact,
-    digest,
-    encoded,
-    merge_bundles,
-    new_bundle,
-    read_bundle,
-    service,
-    validate_bundle,
-    write_bundle,
-)
+from website_client.discovery_manifest import artifact, digest, encoded, merge_bundles, new_bundle, read_bundle, service, validate_bundle, write_bundle
 from website_client.normalization import choose_service, normalize_bundle
 
 
@@ -207,9 +197,7 @@ def test_operations_are_not_bound_by_schema_similarity():
     """A similar service without associated operations remains blocked."""
     bundle = graphql_bundle()
     other = copy.deepcopy(bundle["services"][0])
-    other.update(
-        id="other-api", endpoint="https://other.test/graphql", operationArtifacts=[]
-    )
+    other.update(id="other-api", endpoint="https://other.test/graphql", operationArtifacts=[])
     bundle["services"].append(other)
 
     normalized = normalize_bundle(bundle)
@@ -277,9 +265,7 @@ def test_unbound_frontend_write_can_be_explicitly_associated():
 
     assert document["id"] in incomplete["normalization"]["unassignedArtifacts"]
 
-    complete = normalize_bundle(
-        bundle, bind_operations=[bundle["services"][0]["id"] + "=declared.graphql"]
-    )
+    complete = normalize_bundle(bundle, bind_operations=[bundle["services"][0]["id"] + "=declared.graphql"])
 
     assert complete["services"][0]["status"] == "ready"
     assert complete["artifacts"][1]["provenance"]["source"] == "frontend"
