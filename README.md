@@ -514,23 +514,23 @@ cmp AGENTS.md CLAUDE.md
 
 ### Run the contributor standards check
 
-From the repository root, use a Python 3.12 environment and Git with access to the PR’s base commit.
-These commands install the check tools in a local environment and fetch the latest base branch.
+From the repository root, use Python 3.12, Poetry 2.5.1 and a Git checkout with an `origin` remote.
+These commands install the locked development tools in your project environment and fetch the latest base branch.
 
 ```sh
-python3.12 -m venv .venv
-. .venv/bin/activate
-python -m pip install -r scripts/standards-requirements.txt
+poetry env use python3.12
+poetry sync --with dev
 git fetch origin main
 ```
 
 Run the same read-only check that GitHub runs on a PR to `main`:
 
 ```sh
-python scripts/check-standards.py origin/main
+poetry run python scripts/check-standards.py origin/main
 ```
 
 Exit status zero means the check passed. Darker runs Black, isort and Flake8 against edited Python code.
+Black and isort wrap at a target of 160 columns. Flake8 allows long lines such as URLs.
 The script also checks new and changed Python functions for a nonempty docstring, including methods,
 private functions and async functions. It checks the three contributor instruction files on every run.
 Fix the reported file and line, then rerun the command. Use another base ref as the argument when reviewing a stacked change.

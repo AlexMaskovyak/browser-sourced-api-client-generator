@@ -111,10 +111,7 @@ def undocumented_functions(node, lines, scope=()):
         child_scope = scope
         if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             child_scope = (*scope, child.name)
-            if (
-                not isinstance(child, ast.ClassDef)
-                and not (ast.get_docstring(child) or "").strip()
-            ):
+            if not isinstance(child, ast.ClassDef) and not (ast.get_docstring(child) or "").strip():
                 definition = function_source(child, lines)
                 yield (".".join(child_scope), definition), child.lineno
         yield from undocumented_functions(child, lines, child_scope)
@@ -122,11 +119,7 @@ def undocumented_functions(node, lines, scope=()):
 
 def function_source(function, lines):
     """Include decorators and trailing body comments when comparing function edits."""
-    start = (
-        function.decorator_list[0].lineno
-        if function.decorator_list
-        else function.lineno
-    )
+    start = function.decorator_list[0].lineno if function.decorator_list else function.lineno
     end = function.end_lineno
     header = lines[function.lineno - 1].expandtabs()
     header_indent = len(header) - len(header.lstrip())
