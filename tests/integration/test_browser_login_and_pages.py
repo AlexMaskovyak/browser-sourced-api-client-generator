@@ -97,7 +97,9 @@ def test_installed_client_reads_the_discovered_protected_page(tmp_path, site):
 
 
 def test_dashboard_without_links_generates_a_working_login_client(tmp_path, site):
-    """A dashboard without links produces no operations and a client that can sign in again."""
+    """A zero-operation package installs and confirms a fresh browser sign-in before closing it."""
+    from test_login import install_generated_wheel
+
     project = tmp_path / "no-links"
     paths = login_and_read_paths(site, project)
 
@@ -106,7 +108,18 @@ def test_dashboard_without_links_generates_a_working_login_client(tmp_path, site
     assert report["operations"] == []
     assert (project / "README.md").is_file()
 
-    sign_in(site, [str(project / "client.py"), "login", *BROWSER], executable=sys.executable)
+    installed = tmp_path / "installed-zero-operation-client"
+    install_generated_wheel(project, installed)
+
+    console = sign_in(
+        site,
+        ["-I", str(project / "client.py"), "login", *BROWSER],
+        executable=str(installed / "bin/python"),
+    )
+
+    sign_in_result = json.loads(console.splitlines()[-1])
+    assert sign_in_result["authentication"] == "user-confirmed"
+    assert sign_in_result["sessionClosed"] is True
     assert site.counts == {"password": 2, "mfa": 2, "app": 2}
     assert site.guide_reads == 0
 
