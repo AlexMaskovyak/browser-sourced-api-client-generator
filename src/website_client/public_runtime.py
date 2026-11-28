@@ -8,6 +8,7 @@ import json
 import httpx
 from playwright.sync_api import sync_playwright
 
+from .http_response import decoded_response
 from .runtime_profile import ProfileStore, service_origin
 
 
@@ -44,12 +45,7 @@ class ProfileTransport(httpx.BaseTransport):
             content = response.body()
             if len(content) > MAX_RESPONSE_BYTES:
                 raise OperationError("response_too_large")
-            return httpx.Response(
-                response.status,
-                headers=response.headers,
-                content=content,
-                request=request,
-            )
+            return decoded_response(request, response.status, response.headers_array, content)
         finally:
             response.dispose()
 

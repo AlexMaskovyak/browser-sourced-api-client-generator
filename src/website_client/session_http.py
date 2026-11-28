@@ -8,6 +8,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from .browser import BrowserError, BrowserSession, origin
+from .http_response import decoded_response
 
 BYTES_PER_MEBIBYTE = 1024 * 1024
 # Bound the memory used by one endpoint call, independently in each direction.
@@ -42,11 +43,6 @@ MANAGED_HEADERS = {
     "user-agent",
     "origin",
     "referer",
-    "transfer-encoding",
-}
-DECODED_RESPONSE_HEADERS = {
-    "content-encoding",
-    "content-length",
     "transfer-encoding",
 }
 
@@ -373,18 +369,8 @@ class BrowserLoginTransport(httpx.BaseTransport):
             {"requestId": event["requestId"], "errorReason": "Aborted"},
         )
 
-        # Chrome already decoded the body. Removing these headers prevents
-        # HTTPX from decompressing it again or using the original wire length.
-        headers = [
-            (item["name"], item["value"])
-            for item in event.get("responseHeaders", [])
-            if item["name"].lower() not in DECODED_RESPONSE_HEADERS
-        ]
-        return httpx.Response(
-            int(event["responseStatusCode"]),
-            headers=headers,
-            content=response_body_bytes,
-            request=request,
+        return decoded_response(
+            request, int(event["responseStatusCode"]), event.get("responseHeaders", []), response_body_bytes
         )
 
     def _wait_for_response(self):
