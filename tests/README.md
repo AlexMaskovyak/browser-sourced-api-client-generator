@@ -22,6 +22,7 @@ Assign a different agent to each of the five roles below. The coordinator suppli
    acceptance expectations still match those the test author established.
 4. **Generator runner.** Give the runner the tested revision and the fixture's public dashboard URL.
    Have them run the normal generator entry point and record a SHA-256 digest of the wheel or delivered package archive.
+   Give each fixture run its own output directory, profile and request log so a retry cannot overwrite another run's evidence.
 5. **Client user.** Send the [user's brief](../.agents/skills/client-consumer/SKILL.md), the generated distribution
    with its README, a clean working directory, the task and ordinary caller inputs. Include all files needed for the
    documented installation. Supply the runtime, dependency source, test certificate and private profile location as needed.
