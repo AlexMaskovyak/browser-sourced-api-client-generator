@@ -1,11 +1,13 @@
 import http.server
 import importlib
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import threading
+from unittest.mock import Mock
 
 from graphql import build_schema, graphql_sync
 import pytest
@@ -237,30 +239,32 @@ def test_generation_rejects_existing_output_and_invalid_graphql(tmp_path):
 
 
 def test_generated_login_rejects_pipes_and_unconfirmed_writes_before_launch(
-    generated, service, tmp_path
+    generated, service, tmp_path, monkeypatch, capsys
 ):
-    """Invalid login invocations fail before browser startup or any backend request."""
-    service_url, counts = service
+    """Invalid login options report the specific error without opening a browser or calling the backend."""
+    rest_project = generated[0]
+    service_url, request_counts = service
     input_path = tmp_path / "input.json"
     input_path.write_text('{"item_id": 7}')
-    command_result = command(
-        generated[0],
-        "sample_rest",
-        ["get_item", "--url", service_url, "--input", str(input_path), "--login"],
-    )
-    assert command_result.returncode != 0
-    assert "interactive terminal" in command_result.stderr
-    command_result = command(
-        generated[0], "sample_rest", ["create_item", "--url", service_url, "--login"]
-    )
-    assert command_result.returncode != 0
-    assert "requires --confirm-write" in command_result.stderr
-    command_result = command(
-        generated[0], "sample_rest", ["get_item", "--url", service_url, "--browser", "chrome"]
-    )
-    assert command_result.returncode != 0
-    assert "Browser options require --login" in command_result.stderr
-    assert counts == {"reads": 0, "writes": 0}
+    monkeypatch.syspath_prepend(str(rest_project))
+    generated_cli = importlib.import_module("sample_rest._cli")
+    browser_session = Mock(side_effect=AssertionError("Unexpected browser startup"))
+    monkeypatch.setattr("sample_rest.session_http.BrowserSession", browser_session)
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+
+    invalid_invocations = [
+        (["get_item", "--input", str(input_path), "--login"], "interactive terminal"),
+        (["create_item", "--login"], "requires --confirm-write"),
+        (["get_item", "--browser", "chrome"], "Browser options require --login"),
+    ]
+    for arguments, expected_error in invalid_invocations:
+        exit_code = generated_cli.main([*arguments, "--url", service_url])
+        error_output = capsys.readouterr().err
+
+        assert exit_code != 0, arguments
+        assert expected_error in error_output
+        browser_session.assert_not_called()
+        assert request_counts == {"reads": 0, "writes": 0}
 
 
 def test_generated_cli_rejects_oversized_json_before_request(

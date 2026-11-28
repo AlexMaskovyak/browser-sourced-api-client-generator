@@ -68,7 +68,7 @@ def test_duplicate_json_keys_are_rejected(tmp_path):
 
 
 def test_read_limit_counts_bytes(tmp_path):
-    """Multibyte text exceeding the byte limit is rejected before parsing."""
+    """Ten two-byte characters exceed the 15-byte read limit and raise a size error."""
     path = tmp_path / "large.json"
     path.write_bytes("é".encode() * 10)
 

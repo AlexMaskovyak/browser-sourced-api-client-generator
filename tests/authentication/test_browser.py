@@ -28,7 +28,7 @@ from website_client.cli import main
     ],
 )
 def test_rejects_unsafe_url(url):
-    """Unsafe or malformed login URLs raise BrowserError before a browser can open."""
+    """The origin parser rejects insecure schemes, embedded credentials and malformed addresses."""
     with pytest.raises(BrowserError):
         origin(url)
 
@@ -207,16 +207,15 @@ def test_failed_launch_cleans_profile_and_signals(monkeypatch):
 def test_cli_rejects_pipe_before_opening_browser(monkeypatch):
     """Piped login input exits unsuccessfully before the browser factory can run."""
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
-    monkeypatch.setattr(
-        "website_client.cli.BrowserSession",
-        Mock(side_effect=AssertionError("Must not launch")),
-    )
+    browser_session = Mock(side_effect=AssertionError("Must not launch"))
+    monkeypatch.setattr("website_client.cli.BrowserSession", browser_session)
     exit_code = main(["login", "--url", "https://example.test"])
 
     assert exit_code == 1
+    browser_session.assert_not_called()
 
 
-def test_help_is_installed_and_offline():
+def test_login_help_explains_verification_and_data_retention():
     """Login help runs in a subprocess and explains verification and data retention."""
     result = subprocess.check_output(
         [sys.executable, "-m", "website_client.cli", "login", "--help"], text=True
