@@ -2,6 +2,12 @@
 
 For the message-client milestone, start Docker and run `./scripts/test-message-site.sh` from the repository root. Docker builds the generator, starts a private test website and backend, and runs the independent acceptance suite. It uses disposable accounts and performs no external website operations. The first image build needs network access. The test run uses only container loopback.
 
+## Writing a test
+
+Give every test function a docstring that explains the scenario and the result a reader should expect. For example, a missing-record test should say that the installed client reports HTTP 404 after exactly one backend request. Name the expected value and where the actual value comes from. Keep setup, the call under test, and assertions easy to distinguish.
+
+Pytest checks for a nonempty docstring during collection and lists any test that needs one. A reviewer checks that the explanation matches the assertions. See the [contributor rules](../ARCHITECTURE.md#rules-for-readable-code-and-tests).
+
 ## Acceptance tests
 
 Read the result for the stage you are changing. A failed setup means later assertions in that test did not run. A skipped browser test outside Docker provides no sign-in evidence.
