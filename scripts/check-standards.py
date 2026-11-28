@@ -57,7 +57,7 @@ def instruction_errors():
     return [
         f"{copy}: copy AGENTS.md here to keep the contributor instructions in sync."
         for copy in copies
-        if not copy.is_file() or copy.read_bytes() != canonical
+        if copy.is_symlink() or not copy.is_file() or copy.read_bytes() != canonical
     ]
 
 
@@ -87,9 +87,17 @@ def changed_python_files(base):
 
 def docstring_errors(path, previous):
     """Report missing docstrings on new or edited definitions, including body-only edits."""
-    baseline = Counter(key for key, _ in undocumented_functions(ast.parse(previous)))
-    current = ast.parse(path.read_bytes(), filename=str(path))
-    for key, line in undocumented_functions(current):
+    try:
+        baseline_tree = ast.parse(previous)
+    except SyntaxError:
+        # A change that fixes invalid Python has no usable baseline definitions.
+        baseline_tree = ast.Module(body=[], type_ignores=[])
+    baseline_definitions = undocumented_functions(baseline_tree, previous.splitlines())
+    baseline = Counter(key for key, _ in baseline_definitions)
+
+    source = path.read_bytes()
+    current = ast.parse(source, filename=str(path))
+    for key, line in undocumented_functions(current, source.splitlines()):
         if baseline[key]:
             baseline[key] -= 1
             continue
@@ -97,8 +105,8 @@ def docstring_errors(path, previous):
         yield f"{path}:{line}: add a docstring to {qualified_name}."
 
 
-def undocumented_functions(node, scope=()):
-    """Yield each undocumented function's qualified name, syntax and source line."""
+def undocumented_functions(node, lines, scope=()):
+    """Yield each undocumented function's qualified name, source text and line number."""
     for child in ast.iter_child_nodes(node):
         child_scope = scope
         if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -107,8 +115,14 @@ def undocumented_functions(node, scope=()):
                 not isinstance(child, ast.ClassDef)
                 and not (ast.get_docstring(child) or "").strip()
             ):
-                yield (".".join(child_scope), ast.dump(child)), child.lineno
-        yield from undocumented_functions(child, child_scope)
+                start = (
+                    child.decorator_list[0].lineno
+                    if child.decorator_list
+                    else child.lineno
+                )
+                definition = tuple(lines[start - 1 : child.end_lineno])
+                yield (".".join(child_scope), definition), child.lineno
+        yield from undocumented_functions(child, lines, child_scope)
 
 
 if __name__ == "__main__":
