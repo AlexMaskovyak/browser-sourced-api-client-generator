@@ -1,9 +1,40 @@
 """Consumer stage: installed public Python and CLI interfaces call the server."""
 
-import json
-from uuid import uuid4
+import pytest
 
-from .support import install_application, run_installed_consumer, assert_single_message_request
+from .support import (
+    assert_installed_read_returns_fresh_subject,
+    assert_single_message_request,
+    install_application,
+    run_installed_consumer,
+)
+
+
+@pytest.mark.parametrize("interface", ["python", "cli"])
+@pytest.mark.parametrize("site", ["gzip"], indirect=True)
+def test_installed_read_returns_changed_gzip_json(
+    site, tmp_path, generated_application, interface,
+):
+    """Each installed interface decodes real gzip JSON and returns a fresh subject after one authenticated read."""
+    assert site.gzip_json is True
+    application = install_application(generated_application, tmp_path)
+    assert_installed_read_returns_fresh_subject(application, site, interface)
+
+
+@pytest.mark.parametrize("interface", ["python", "cli"])
+@pytest.mark.parametrize("site", ["operation"], indirect=True)
+def test_installed_read_preserves_operation_query_argument(
+    site, tmp_path, generated_application, interface,
+):
+    """Each installed interface sends the captured operation query name and returns fresh data from one authenticated read."""
+    assert site.query_parameter == "operation"
+    assert site.gzip_json is False
+    application = install_application(
+        generated_application, tmp_path, consumer_filename="consume_operation_message.py",
+    )
+    assert_installed_read_returns_fresh_subject(
+        application, site, interface, query_parameter="operation",
+    )
 
 
 def test_installed_python_and_cli_each_return_independently_changed_server_data(
@@ -11,25 +42,8 @@ def test_installed_python_and_cli_each_return_independently_changed_server_data(
 ):
     """Both installed interfaces return newly changed subjects through one authenticated request per call."""
     application = install_application(generated_application, tmp_path)
-    login_counts = site.counts.copy()
     for interface in ("python", "cli"):
-        # A new unpredictable value for EACH call rejects canned or cached output.
-        expected_subject = f"Fresh {interface} subject {uuid4()}"
-        site.messages["m2"]["subject"] = expected_subject
-        requests_before = len(site.message_requests)
-
-        result = run_installed_consumer(application, interface, "m2")
-
-        assert result.returncode == 0, result.stdout + result.stderr
-        actual_subject = (
-            result.stdout.strip() if interface == "python" else
-            json.loads(result.stdout)["subject"]
-        )
-        assert actual_subject == expected_subject
-        backend_body = assert_single_message_request(site, requests_before, "m2", 200, True)
-        assert backend_body == site.messages["m2"]
-        assert backend_body["subject"] == expected_subject
-        assert site.counts == login_counts, "Installed read repeated browser login or dashboard navigation."
+        assert_installed_read_returns_fresh_subject(application, site, interface)
 
 
 def test_installed_python_and_cli_report_missing_message_without_retry(

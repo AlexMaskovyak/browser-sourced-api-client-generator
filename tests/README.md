@@ -20,6 +20,10 @@ Read the result for the stage you are changing. A failed setup means later asser
 | Inference | `acceptance/message_site/test_inference_contract.py` | The generator’s OpenAPI describes the GET, its string query argument and the JSON fields the backend returned. |
 | Installed application | `acceptance/message_site/test_installed_client.py` | Python and CLI each request a different record from the one observed. The server log identifies the argument and each caller receives the subject set immediately before its call. Missing records and expired authorization fail with the expected errors. |
 
+The installed-read regressions collect Python and CLI separately for two independent website variants: gzip-compressed JSON with the ordinary `message_id` argument, and uncompressed JSON with a query argument named `operation`. Each variant completes real dashboard capture, builds and installs a wheel, changes the backend subject after generation, and checks one authenticated request using the exact query name. The gzip fixture also checks raw response bytes, and browser capture checks the actual `Content-Encoding` header. These assertions prevent a test labeled gzip from silently exercising plain JSON. The ordinary baseline, missing-message and expired-session tests remain separate.
+
+The dashboard is normal HTML and JavaScript. Its own fetch supplies the only message endpoint evidence to the generator. The acceptance driver supplies the dashboard URL, output directory and session directory, but no API path, argument name, schema, response sample or generated method name. Expected interface names are used only by the independently installed consumers after generation.
+
 The [product plan](../PLAN.md) defines the public interface before implementation. For a new capability, an independent author writes the acceptance test and records the failure against the preceding revision. Implementers may add unit tests to narrow the cause. During review, name the first failing stage and the evidence used to identify it.
 
 ## Component and integration tests

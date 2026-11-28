@@ -1,5 +1,8 @@
 """Local HTTPS message backend with password and verification-code sign-in."""
 
+import gzip
+import json
+from string import Template
 from urllib.parse import parse_qs, urlsplit
 
 from fixture_site import SITE_PAGES, Site, SiteRequestHandler
@@ -22,7 +25,7 @@ class MessageRequestHandler(SiteRequestHandler):
         """Dispatch message reads, dashboard assets and sign-in pages for the fixture."""
         target = urlsplit(self.path)
         if target.path == "/message":
-            message_id = parse_qs(target.query).get("message_id", [None])[0]
+            message_id = parse_qs(target.query).get(self.site.query_parameter, [None])[0]
             self.serve_message(message_id)
         elif target.path == "/app":
             self.serve_dashboard()
@@ -43,7 +46,8 @@ class MessageRequestHandler(SiteRequestHandler):
         """Serve and count an authenticated dashboard view, or redirect to sign-in."""
         if self.authenticated:
             self.site.counts["app"] += 1
-            self.send_html((SITE_PAGES / "dashboard.html").read_text())
+            dashboard = Template((SITE_PAGES / "dashboard.html").read_text())
+            self.send_html(dashboard.substitute(query_parameter=self.site.query_parameter))
         else:
             self.redirect("/login")
 
@@ -56,25 +60,40 @@ class MessageRequestHandler(SiteRequestHandler):
         else:
             status, body = 200, dict(self.site.messages[message_id])
 
+        wire_body = json.dumps(body).encode()
+        content_encoding = "identity"
+        if self.site.gzip_json:
+            wire_body = gzip.compress(wire_body)
+            content_encoding = "gzip"
         self.site.message_requests.append({
             "method": "GET",
             "path": self.path,
             "authenticated": self.authenticated,
             "status": status,
             "body": body.copy(),
+            "content_encoding": content_encoding,
+            "wire_body": wire_body,
         })
-        self.send_json(body, status)
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(wire_body)))
+        if self.site.gzip_json:
+            self.send_header("Content-Encoding", content_encoding)
+        self.end_headers()
+        self.wfile.write(wire_body)
 
 
 class MessageSite(Site):
     """Provide fresh message records and revocable sessions for each test."""
 
-    def __init__(self, root):
+    def __init__(self, root, *, query_parameter="message_id", gzip_json=False):
         """Seed two messages and a request log before starting the revocable-session fixture."""
         self.messages = {
             "m1": {"id": "m1", "subject": "First fixture message"},
             "m2": {"id": "m2", "subject": "Second fixture message"},
         }
         self.sessions_active = True
+        self.query_parameter = query_parameter
+        self.gzip_json = gzip_json
         self.message_requests = []
         super().__init__(root, handler=MessageRequestHandler)

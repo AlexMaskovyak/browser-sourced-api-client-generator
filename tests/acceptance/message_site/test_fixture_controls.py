@@ -1,5 +1,35 @@
 """Fixture checks establish backend behavior, not generator capabilities."""
 
+import gzip
+import json
+
+import pytest
+
+
+@pytest.mark.parametrize("site", ["gzip"], indirect=True)
+def test_fixture_gzip_response_contains_compressed_json_bytes(site, signed_in_client):
+    """The gzip fixture sends a gzip header and actual compressed bytes that decode to the backend record."""
+    with signed_in_client.stream("GET", "/message?message_id=m1") as response:
+        assert response.status_code == 200
+        assert response.headers["content-encoding"] == "gzip"
+        wire_body = b"".join(response.iter_raw())
+
+    assert wire_body.startswith(b"\x1f\x8b")
+    assert json.loads(gzip.decompress(wire_body)) == site.messages["m1"]
+    assert site.message_requests[-1]["wire_body"] == wire_body
+
+
+@pytest.mark.parametrize("site", ["operation"], indirect=True)
+def test_fixture_operation_argument_is_required_on_the_wire(site, signed_in_client):
+    """The operation fixture accepts only its real query name and rejects the baseline message_id argument."""
+    response = signed_in_client.get("/message?operation=m2")
+    wrong_name_response = signed_in_client.get("/message?message_id=m2")
+
+    assert response.status_code == 200
+    assert response.json() == site.messages["m2"]
+    assert wrong_name_response.status_code == 404
+    assert wrong_name_response.json() == {"error": "Unknown message"}
+
 
 def test_fixture_denies_messages_before_login_after_password_and_after_wrong_mfa(site, http_client):
     """Message reads remain unauthorized before login, after password entry and after an incorrect MFA code."""

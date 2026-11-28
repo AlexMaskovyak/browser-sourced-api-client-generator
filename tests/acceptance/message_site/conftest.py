@@ -11,7 +11,7 @@ from .support import BROWSER_PATH, GeneratedApplication, run_browser_sign_in
 
 
 @pytest.fixture
-def site(tmp_path, monkeypatch):
+def site(tmp_path, monkeypatch, request):
     """Serve an isolated HTTPS dashboard with a unique message subject for leak checks."""
     if not Path("/work/docker/test-chromium.sh").is_file():
         pytest.skip("Requires the installed-wheel Chromium test container")
@@ -21,7 +21,13 @@ def site(tmp_path, monkeypatch):
 
     assert_container_environment()
     monkeypatch.setenv("HOME", str(tmp_path))
-    message_site = MessageSite(tmp_path)
+    scenario = getattr(request, "param", "baseline")
+    assert scenario in {"baseline", "gzip", "operation"}
+    message_site = MessageSite(
+        tmp_path,
+        query_parameter="operation" if scenario == "operation" else "message_id",
+        gzip_json=scenario == "gzip",
+    )
     message_site.messages["m1"]["subject"] = f"Private subject canary {uuid4()}"
     try:
         yield message_site
