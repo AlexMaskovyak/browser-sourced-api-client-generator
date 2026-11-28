@@ -12,6 +12,9 @@ from .model import FORMAT, VERSION, PRODUCER, MAX_ARTIFACT_BYTES, endpoint_url, 
 from .validation import validate_bundle, validate_record
 
 
+SERVICE_ID_HEX_CHARACTERS = 16
+
+
 class Protocol(StrEnum):
     OPENAPI = "openapi"
     GRAPHQL = "graphql"
@@ -232,7 +235,7 @@ class Service(Record):
             raise BrowserError("Service protocol must be a Protocol value.")
         endpoint = endpoint_url(endpoint)
         target = cls(
-            identifier if identifier is not None else "service-" + sha256(protocol.value + "\0" + endpoint)[:16],
+            identifier if identifier is not None else "service-" + sha256(protocol.value + "\0" + endpoint)[:SERVICE_ID_HEX_CHARACTERS],
             protocol, endpoint, schema, operations, confidence,
         )
         return replace(target, operation_artifacts=tuple(dict.fromkeys(operations)))

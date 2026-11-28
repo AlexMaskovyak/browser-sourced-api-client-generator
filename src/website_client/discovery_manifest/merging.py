@@ -10,6 +10,9 @@ from .records import (
 )
 
 
+MAX_MERGE_BUNDLES = 20
+
+
 def unique(values):
     return tuple(dict.fromkeys(values))
 
@@ -73,7 +76,7 @@ def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:
     if type(manifests) is not tuple or any(type(item) is not Manifest for item in manifests):
         raise BrowserError("Merge requires validated Manifest records.")
     if (
-        not manifests or len(manifests) > 20
+        not manifests or len(manifests) > MAX_MERGE_BUNDLES
         or sum(len(encoded(item.to_dict()).encode()) for item in manifests) > MAX_BUNDLE_BYTES
     ):
         raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
@@ -108,6 +111,6 @@ def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:
 
 def merge_bundles(bundles):
     """Compatibility adapter for callers supplying version 1 JSON dictionaries."""
-    if not bundles or len(bundles) > 20:
+    if not bundles or len(bundles) > MAX_MERGE_BUNDLES:
         raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
     return merge_manifests(tuple(Manifest.from_dict(value) for value in bundles)).to_dict()

@@ -8,15 +8,17 @@ from urllib.parse import urljoin
 
 from graphql import parse, print_ast
 
-from .discovery import FIELD, MAX_BODY, operation
+from .discovery import FIELD, MAX_CAPTURE_BODY_BYTES, operation
 from .exploration_policy import safe_address
+from .operation_contracts import MAX_DOCUMENT_TOKENS
 
 MAX_FORMS = 30
 MAX_FIELDS = 100
 MAX_MODULES = 30
-MAX_MODULE_BYTES = MAX_BODY
-MAX_SOURCE_BYTES = 8 * MAX_BODY
+MAX_MODULE_BYTES = MAX_CAPTURE_BODY_BYTES
+MAX_SOURCE_BYTES = 8 * MAX_CAPTURE_BODY_BYTES
 MAX_DOCUMENTS_PER_MODULE = 100
+MAX_VALIDATION_ATTRIBUTE_CHARACTERS = 200
 # Only literal source strings are decoded. Interpolated templates and executable
 # expressions are not evaluated or guessed.
 LITERAL = r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`)'
@@ -97,7 +99,7 @@ def inspect_forms(page):
                         else "[field name omitted]",
                         "element": element,
                         **{
-                            key: value[:200]
+                            key: value[:MAX_VALIDATION_ATTRIBUTE_CHARACTERS]
                             for key, value in attributes.items()
                             if value is not None
                         },
@@ -126,7 +128,7 @@ def extract_documents(source):
                 value = json.loads(raw)
             else:
                 value = ast.literal_eval(raw)
-            document = parse(value, max_tokens=20_000)
+            document = parse(value, max_tokens=MAX_DOCUMENT_TOKENS)
             result.append(print_ast(document))
         except Exception:
             continue

@@ -13,6 +13,13 @@ from filelock import FileLock
 from platformdirs import user_state_path
 
 
+# A profile contains browser credentials; limit reads and serialize renewals so
+# concurrent calls cannot replace each other's refreshed state.
+MAX_PROFILE_BYTES = 8 * 1024 * 1024
+PROFILE_LOCK_TIMEOUT_SECONDS = 30
+ASCII_SPACE_CODEPOINT = 32
+
+
 class ProfileError(ValueError):
     """A bounded profile diagnostic safe to display."""
 
@@ -26,7 +33,7 @@ def service_origin(url):
             or parsed.username
             or parsed.password
             or parsed.fragment
-            or any(ord(c) <= 32 for c in url)
+            or any(ord(c) <= ASCII_SPACE_CODEPOINT for c in url)
         ):
             raise ValueError()
         host = parsed.hostname.lower()
@@ -83,14 +90,14 @@ class ProfileStore:
             private_path(lock)
         else:
             os.close(descriptor)
-        with FileLock(lock, timeout=30, mode=0o600):
+        with FileLock(lock, timeout=PROFILE_LOCK_TIMEOUT_SECONDS, mode=0o600):
             private_path(lock)
             yield self
 
     def load(self):
         try:
             private_path(self.path)
-            if self.path.stat().st_size > 8 * 1024 * 1024:
+            if self.path.stat().st_size > MAX_PROFILE_BYTES:
                 raise ProfileError("invalid_profile")
             value = json.loads(self.path.read_text())
             if value["origin"] != self.origin:

@@ -4,11 +4,18 @@ from datetime import datetime, timezone
 import time
 
 from .browser import BrowserError, origin
-from .discovery import Discovery, MAX_BODY
+from .discovery import DEFAULT_MAX_ENTRIES, Discovery, MAX_CAPTURE_BODY_BYTES
+
+# Bound both the request count and retained body bytes while responses are in
+# flight. The browser buffer is separate from Python's pending request storage.
+MAX_PENDING_REQUESTS = 100
+MAX_PENDING_BODY_BYTES = 8 * MAX_CAPTURE_BODY_BYTES
+MAX_NETWORK_BUFFER_BYTES = 8 * MAX_CAPTURE_BODY_BYTES
+CAPTURE_DRAIN_SECONDS = 1
 
 
 class NetworkCapture:
-    def __init__(self, session, max_entries=1000, defer_bodies=False):
+    def __init__(self, session, max_entries=DEFAULT_MAX_ENTRIES, defer_bodies=False):
         self.session = session
         self.connection = session._connection
         self.discovery = Discovery(max_entries)
@@ -35,8 +42,13 @@ class NetworkCapture:
                 self.discovery.add(previous)
             post = request.get("postData", "")
             size = len(post.encode()) if isinstance(post, str) else 0
-            if (len(self.pending) >= 100 or size > MAX_BODY or self.pending_bytes + size > 8 * MAX_BODY
-                    or len(self.discovery.entries) >= self.discovery.max_entries):
+            request_limit_reached = len(self.pending) >= MAX_PENDING_REQUESTS
+            body_limit_exceeded = (
+                size > MAX_CAPTURE_BODY_BYTES
+                or self.pending_bytes + size > MAX_PENDING_BODY_BYTES
+            )
+            capture_limit_reached = len(self.discovery.entries) >= self.discovery.max_entries
+            if request_limit_reached or body_limit_exceeded or capture_limit_reached:
                 self.discovery.omitted += 1
                 return
             self.pending_bytes += size
@@ -74,7 +86,7 @@ class NetworkCapture:
                 try:
                     body = self.connection.call("Network.getResponseBody", {"requestId": identifier})
                     text = body.get("body", "")
-                    if not isinstance(text, str) or len(text.encode()) > MAX_BODY: raise ValueError()
+                    if not isinstance(text, str) or len(text.encode()) > MAX_CAPTURE_BODY_BYTES: raise ValueError()
                     content["text"] = text
                     if body.get("base64Encoded"): content["encoding"] = "base64"
                 except Exception: self.body_failures += 1
@@ -84,12 +96,12 @@ class NetworkCapture:
     def run(self, input_stream=None, output_stream=None):
         self.connection.on_event = self.event
         try:
-            self.connection.call("Network.enable", {"maxTotalBufferSize": 8 * MAX_BODY, "maxResourceBufferSize": MAX_BODY, "maxPostDataSize": MAX_BODY})
+            self.connection.call("Network.enable", {"maxTotalBufferSize": MAX_NETWORK_BUFFER_BYTES, "maxResourceBufferSize": MAX_CAPTURE_BODY_BYTES, "maxPostDataSize": MAX_CAPTURE_BODY_BYTES})
             self.session.wait_for_enter(
                 "Capture started. Reload the page and browse the workflows to cover. "
                 "Press Enter here to save the HAR and definitions. Ctrl+C cancels.",
                 input_stream, output_stream, self.drain)
-            deadline = time.monotonic() + 1
+            deadline = time.monotonic() + CAPTURE_DRAIN_SECONDS
             while time.monotonic() < deadline:
                 self.drain()
                 if not self.pending: break

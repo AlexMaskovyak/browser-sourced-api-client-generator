@@ -11,8 +11,9 @@ from .discovery_manifest import (
 from .discovery_manifest.records import (
     Artifact, Kind, Manifest, Producer, Protocol, Service, Source,
 )
-from .definitions import MAX_DOCUMENT, graphql_schema, openapi_document
+from .definitions import MAX_API_DOCUMENT_BYTES, graphql_schema, openapi_document
 from .discovery_manifest.model import MAX_BUNDLE_BYTES
+from .discovery_manifest.merging import MAX_MERGE_BUNDLES
 from .normalization import normalize_manifest, select_service
 
 
@@ -109,7 +110,7 @@ def import_definition(options) -> Manifest:
 
         if not options.endpoint:
             raise BrowserError("Operation import requires --endpoint.")
-        text = read_text(options.operations, MAX_DOCUMENT)
+        text = read_text(options.operations, MAX_API_DOCUMENT_BYTES)
         try:
             compile_operations((text,))
         except ValueError as error:
@@ -129,7 +130,7 @@ def import_definition(options) -> Manifest:
         raise BrowserError("--operations is only used with GraphQL.")
     if source_path == "-" and options.operations == "-":
         raise BrowserError("Only one imported document can use stdin.")
-    source = read_text(source_path, MAX_DOCUMENT)
+    source = read_text(source_path, MAX_API_DOCUMENT_BYTES)
     producer = Producer(options.producer, options.producer_version)
     if options.openapi:
         spec = openapi_document(source)
@@ -178,7 +179,7 @@ def import_definition(options) -> Manifest:
         document = Artifact.create(
             "imported-operations.graphql",
             Kind.GRAPHQL_OPERATIONS,
-            read_text(options.operations, MAX_DOCUMENT),
+            read_text(options.operations, MAX_API_DOCUMENT_BYTES),
             Source.EXTERNAL,
             locations=(endpoint,),
             producer=producer,
@@ -201,7 +202,7 @@ def run_offline(options):
         value = import_definition(options)
     else:
         sources = options.input or ["-"]
-        if len(sources) > 20:
+        if len(sources) > MAX_MERGE_BUNDLES:
             raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
         if sources.count("-") > 1:
             raise BrowserError("Only one bundle input can use stdin.")

@@ -16,6 +16,9 @@ from .har_inference import infer_har
 from .operation_contracts import method_name
 
 
+OPERATION_SUFFIX_HEX_CHARACTERS = 8
+
+
 @dataclass(frozen=True)
 class LoginCaptureResult:
     """One upstream-inferred definition and its sanitized supporting files."""
@@ -117,7 +120,7 @@ def _public_definition(definition):
         base = method_name("get_" + re.sub(r"[^a-zA-Z0-9_]+", "_", path).strip("_"))
         name = base
         if name in names:
-            name += "_" + hashlib.sha256(("GET " + path).encode()).hexdigest()[:8]
+            name += "_" + hashlib.sha256(("GET " + path).encode()).hexdigest()[:OPERATION_SUFFIX_HEX_CHARACTERS]
         names[name] = path
         operation["operationId"] = name
         for parameter in item.get("parameters", []) + operation.get("parameters", []):

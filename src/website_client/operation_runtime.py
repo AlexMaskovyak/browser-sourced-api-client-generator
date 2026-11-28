@@ -17,6 +17,8 @@ from .operation_contracts import (
     validate_variables,
 )
 
+REQUEST_TIMEOUT_SECONDS = 30
+
 UNSET = object()
 
 
@@ -106,7 +108,7 @@ class OperationClient:
         self.headers = dict(headers or {})
         self.allow_writes = allow_writes
         self.http_client = http_client or httpx.Client(
-            headers=self.headers, follow_redirects=False, timeout=30
+            headers=self.headers, follow_redirects=False, timeout=REQUEST_TIMEOUT_SECONDS
         )
         self._owns_client = http_client is None
         self._operations = contracts(type(self).__module__.rpartition(".")[0])

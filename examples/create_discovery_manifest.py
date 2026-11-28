@@ -14,6 +14,9 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 
+SERVICE_ID_HEX_CHARACTERS = 16
+
+
 def digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
@@ -83,7 +86,7 @@ def main():
         "artifacts": artifacts,
         "services": [
             {
-                "id": "service-" + digest(options.protocol + "\0" + endpoint)[:16],
+                "id": "service-" + digest(options.protocol + "\0" + endpoint)[:SERVICE_ID_HEX_CHARACTERS],
                 "protocol": options.protocol,
                 "endpoint": endpoint,
                 "schemaArtifact": schema["id"],

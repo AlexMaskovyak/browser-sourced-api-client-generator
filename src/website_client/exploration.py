@@ -8,7 +8,8 @@ from urllib.parse import urljoin
 
 from .browser import BrowserError, NAVIGATION_TIMEOUT_MILLISECONDS
 from .contracts import inspect_forms, FrontendContracts
-from .discovery import MAX_BODY, json_body, shape, operation
+from .capture import MAX_NETWORK_BUFFER_BYTES
+from .discovery import MAX_CAPTURE_BODY_BYTES, json_body, shape, operation
 from .exploration_policy import (
     clean_navigation,
     label,
@@ -30,14 +31,18 @@ MAX_FORMS_TOTAL = 100
 MAX_ELEMENTS = 200
 SETTLE_SECONDS = 0.3
 ACTION_TIMEOUT_MILLISECONDS = 3000
+MAX_EXPLORATION_PAGES = 100
+MAX_EXPLORATION_ACTIONS = 500
+MAX_EXPLORATION_DEPTH = 10
+MAX_EXPLORATION_SECONDS = 1800
 
 
 def validate_exploration(max_pages, max_actions, max_depth, duration_seconds):
     if (
-        not 1 <= max_pages <= 100
-        or not 1 <= max_actions <= 500
-        or not 0 <= max_depth <= 10
-        or not 1 <= duration_seconds <= 1800
+        not 1 <= max_pages <= MAX_EXPLORATION_PAGES
+        or not 1 <= max_actions <= MAX_EXPLORATION_ACTIONS
+        or not 0 <= max_depth <= MAX_EXPLORATION_DEPTH
+        or not 1 <= duration_seconds <= MAX_EXPLORATION_SECONDS
     ):
         raise BrowserError(
             "Exploration requires 1 to 100 pages, 1 to 500 actions, depth 0 to 10 and 1 to 1800 seconds."
@@ -232,9 +237,9 @@ class SiteExplorer:
         connection.call(
             "Network.enable",
             {
-                "maxTotalBufferSize": 8 * MAX_BODY,
-                "maxResourceBufferSize": MAX_BODY,
-                "maxPostDataSize": MAX_BODY,
+                "maxTotalBufferSize": MAX_NETWORK_BUFFER_BYTES,
+                "maxResourceBufferSize": MAX_CAPTURE_BODY_BYTES,
+                "maxPostDataSize": MAX_CAPTURE_BODY_BYTES,
             },
         )
         self._guard_installed = False

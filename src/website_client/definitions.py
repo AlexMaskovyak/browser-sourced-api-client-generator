@@ -9,13 +9,15 @@ from openapi_spec_validator import validate as validate_openapi
 
 from .browser import BrowserError
 
-MAX_DOCUMENT = 8 * 1024 * 1024
+MAX_API_DOCUMENT_BYTES = 8 * 1024 * 1024
+# Bound recursive reference inspection before calling the schema validator.
+MAX_REFERENCE_NESTING_DEPTH = 80
 
 
 def read_document(path):
     try:
         path = Path(path)
-        if path.stat().st_size > MAX_DOCUMENT:
+        if path.stat().st_size > MAX_API_DOCUMENT_BYTES:
             raise ValueError()
         text = path.read_text(encoding="utf-8")
         return text
@@ -24,7 +26,7 @@ def read_document(path):
 
 
 def no_external_refs(value, depth=0):
-    if depth > 80:
+    if depth > MAX_REFERENCE_NESTING_DEPTH:
         raise BrowserError("Definition exceeds the supported nesting limit.")
     if isinstance(value, dict):
         if "$ref" in value and (not isinstance(value["$ref"], str) or not value["$ref"].startswith("#/")):

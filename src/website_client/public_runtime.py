@@ -11,6 +11,10 @@ from playwright.sync_api import sync_playwright
 from .runtime_profile import ProfileStore, service_origin
 
 
+REQUEST_TIMEOUT_MILLISECONDS = 30_000
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+
+
 class OperationError(RuntimeError):
     """A bounded failure with no credentials or response body."""
 
@@ -29,13 +33,13 @@ class ProfileTransport(httpx.BaseTransport):
     def handle_request(self, request):
         if request.method != "GET" or service_origin(str(request.url)) != self.origin:
             raise OperationError("request_outside_supported_scope")
-        response = self.context.get(str(request.url), max_redirects=0, timeout=30000)
+        response = self.context.get(str(request.url), max_redirects=0, timeout=REQUEST_TIMEOUT_MILLISECONDS)
         try:
             length = response.headers.get("content-length")
-            if length and int(length) > 8 * 1024 * 1024:
+            if length and int(length) > MAX_RESPONSE_BYTES:
                 raise OperationError("response_too_large")
             content = response.body()
-            if len(content) > 8 * 1024 * 1024:
+            if len(content) > MAX_RESPONSE_BYTES:
                 raise OperationError("response_too_large")
             return httpx.Response(
                 response.status,

@@ -7,7 +7,7 @@ import sys
 
 from .browser import BrowserSession, BrowserError, origin
 from .capture import NetworkCapture
-from .discovery import import_har, new_output, publish
+from .discovery import DEFAULT_MAX_ENTRIES, MAX_CAPTURE_ENTRIES, import_har, new_output, publish
 
 
 def main(args=None):
@@ -59,7 +59,7 @@ def main(args=None):
     discover.add_argument(
         "--max-entries",
         type=int,
-        default=1000,
+        default=DEFAULT_MAX_ENTRIES,
         help="Maximum retained requests, 1 to 10000 (default 1000).",
     )
     discover.add_argument("--browser", choices=["chrome", "chromium"])
@@ -182,7 +182,10 @@ def main(args=None):
         if options.command == "discover":
             exploration_options = None
             if options.explore:
-                from .exploration import SiteExplorer, validate_exploration
+                from .exploration import (
+                    DEFAULT_MAX_PAGES, DEFAULT_MAX_ACTIONS, DEFAULT_MAX_DEPTH,
+                    DEFAULT_EXPLORE_SECONDS, SiteExplorer, validate_exploration,
+                )
 
                 if options.observe_seconds is not None:
                     raise BrowserError(
@@ -192,16 +195,16 @@ def main(args=None):
                 exploration_options = {
                     "max_pages": options.max_pages
                     if options.max_pages is not None
-                    else 20,
+                    else DEFAULT_MAX_PAGES,
                     "max_actions": options.max_actions
                     if options.max_actions is not None
-                    else 60,
+                    else DEFAULT_MAX_ACTIONS,
                     "max_depth": options.max_depth
                     if options.max_depth is not None
-                    else 3,
+                    else DEFAULT_MAX_DEPTH,
                     "duration_seconds": options.explore_seconds
                     if options.explore_seconds is not None
-                    else 120,
+                    else DEFAULT_EXPLORE_SECONDS,
                 }
                 validate_exploration(**exploration_options)
             elif any(
@@ -218,7 +221,7 @@ def main(args=None):
                 )
             output = new_output(options.output)
             automatic_report = None
-            if not 1 <= options.max_entries <= 10000:
+            if not 1 <= options.max_entries <= MAX_CAPTURE_ENTRIES:
                 raise BrowserError("--max-entries must be between 1 and 10000.")
             if options.auto and options.har:
                 raise BrowserError("--auto requires --url; HAR import stays offline.")
