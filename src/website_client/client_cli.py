@@ -228,14 +228,19 @@ def add_operation_arguments(command):
     )
 
 
-def build_parser(operations, *, include_browser_login=False):
+def build_parser(operations):
     """List the available commands without opening a browser or sending requests."""
     parser = argparse.ArgumentParser(
         description="Call generated endpoint methods. Help is local and sends no requests."
     )
     commands = parser.add_subparsers(dest="operation", required=True)
-    if include_browser_login:
-        commands.add_parser("login", add_help=False, help="Sign in through a browser.")
+    # Preserve an imported API endpoint that already owns the login command.
+    if "login" not in operations and files(__package__).joinpath("_login.py").is_file():
+        from ._login import add_login_arguments, run_login
+
+        login_command = commands.add_parser("login", help="Sign in through a browser.")
+        add_login_arguments(login_command)
+        login_command.set_defaults(browser_login=run_login)
 
     functions = {}
     for name, operation in operations.items():
@@ -478,21 +483,12 @@ def show_failure(error, state):
 
 def main(args=None):
     """Run browser login or a generated endpoint and return its exit status."""
-    package = files(__package__)
-    operations = json.loads(package.joinpath("_operations.json").read_text())
-    # Preserve an imported API endpoint that already owns the login command.
-    include_browser_login = (
-        "login" not in operations and package.joinpath("_login.py").is_file()
-    )
-    arguments = list(sys.argv[1:] if args is None else args)
+    operations = json.loads(files(__package__).joinpath("_operations.json").read_text())
+    parser, functions = build_parser(operations)
+    options = parser.parse_args(args)
+    if hasattr(options, "browser_login"):
+        return options.browser_login(options, parser)
 
-    if include_browser_login and arguments[:1] == ["login"]:
-        from ._login import main as browser_login
-
-        return browser_login(arguments)
-
-    parser, functions = build_parser(operations, include_browser_login=include_browser_login)
-    options = parser.parse_args(arguments)
     operation = operations[options.operation]
     function = functions[options.operation]
     state = RequestState()

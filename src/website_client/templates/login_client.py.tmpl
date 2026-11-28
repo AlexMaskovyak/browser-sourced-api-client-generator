@@ -30,14 +30,23 @@ def main(args=None):
     """Run explicit browser sign-in and report success, browser failure or cancellation."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["login"])
+    add_login_arguments(parser)
+    return run_login(parser.parse_args(args), parser)
+
+
+def add_login_arguments(parser):
+    """Declare the same browser options for the launcher and the installed login command."""
     parser.add_argument("--url", default=WEBSITE, help="Override the website's starting URL.")
     parser.add_argument("--browser", choices=["chrome", "chromium"], default="chrome")
     parser.add_argument("--browser-path", help="Path to the installed browser executable.")
-    args = parser.parse_args(args)
-    if not args.url:
+
+
+def run_login(options, parser):
+    """Confirm login and report its outcome after the browser closes."""
+    if not options.url:
         parser.error("Supply the website login address with --url https://...")
     try:
-        with login(args.url, browser=args.browser, browser_path=args.browser_path):
+        with login(options.url, browser=options.browser, browser_path=options.browser_path):
             pass
     except BrowserError as error:
         print(str(error), file=sys.stderr)
