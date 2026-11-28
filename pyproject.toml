@@ -35,3 +35,9 @@ website-client = "website_client.cli:entrypoint"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.isort]
+profile = "black"
+
+[tool.black]
+target-version = ["py311"]

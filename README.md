@@ -512,6 +512,33 @@ cmp AGENTS.md .github/copilot-instructions.md
 cmp AGENTS.md CLAUDE.md
 ```
 
+### Run the contributor standards check
+
+From the repository root, use a Python 3.12 environment and Git with access to the PR’s base commit.
+These commands install the check tools in a local environment and fetch the latest base branch.
+
+```sh
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r scripts/standards-requirements.txt
+git fetch origin main
+```
+
+Run the same read-only check that GitHub runs on a PR to `main`:
+
+```sh
+python scripts/check-standards.py origin/main
+```
+
+Exit status zero means the check passed. Darker runs Black, isort and Flake8 against edited Python code.
+The script also checks new and changed Python functions for a nonempty docstring, including methods,
+private functions and async functions. It checks the three contributor instruction files on every run.
+Fix the reported file and line, then rerun the command. Use another base ref as the argument when reviewing a stacked change.
+
+An independent reviewer reads the diff for names, early exits, justified nesting, helper placement,
+comments and scope. Review generated methods in the rendered package when templates change.
+Approval belongs to a reviewer other than the PR author. A new code push requires fresh review.
+
 ### Write a pull request description
 
 Use the [PR template](.github/pull_request_template.md) in GitHub or when drafting a description locally. Give the PR a title that says what changes. Write for a reviewer who knows the project and has never seen the issue or chat.
