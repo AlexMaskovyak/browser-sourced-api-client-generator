@@ -42,31 +42,59 @@ def test_origin_normalized():
 
 
 def test_missing_browser_is_clear(monkeypatch):
-    """Missing executables, unknown browser names, and relative paths raise BrowserError."""
+    """A missing Chrome executable tells the caller how to supply a browser."""
     monkeypatch.setattr("website_client.browser.shutil.which", lambda _: None)
-    with pytest.raises(BrowserError, match="Browser not found"):
+
+    with pytest.raises(BrowserError) as error:
         find_browser("chrome")
-    with pytest.raises(BrowserError):
+
+    assert str(error.value) == (
+        "Browser not found. Install Chrome or Chromium, or supply --browser-path."
+    )
+
+
+def test_unknown_browser_is_rejected():
+    """An unsupported browser name reports the two supported choices."""
+    with pytest.raises(BrowserError) as error:
         find_browser("other")
-    with pytest.raises(BrowserError):
+
+    assert str(error.value) == "Choose chrome or chromium."
+
+
+def test_relative_browser_path_is_rejected():
+    """An explicit relative path cannot select the browser executable."""
+    with pytest.raises(BrowserError) as error:
         find_browser("chrome", "relative-browser")
+
+    assert str(error.value) == (
+        "The --browser-path must name an existing executable using its absolute path."
+    )
+
+
+def test_playwright_control_request_returns_protocol_result():
+    """A successful control request returns the protocol result unchanged."""
+    protocol = Mock()
+    connection = Connection(Mock(), protocol)
+    expected_result = {"ok": True}
+    protocol.send.return_value = expected_result
+
+    observed_result = connection.call("Page.getFrameTree")
+
+    assert observed_result == expected_result
+    protocol.send.assert_called_once_with("Page.getFrameTree", {})
 
 
 def test_playwright_control_errors_do_not_echo_private_diagnostics():
-    """Protocol calls return successful results and hide private diagnostics on failure."""
-    page = Mock()
+    """A failed control request replaces private diagnostics with a bounded message."""
     protocol = Mock()
-    connection = Connection(page, protocol)
-    protocol.send.return_value = {"ok": True}
-
-    assert connection.call("Page.getFrameTree") == {"ok": True}
-
+    connection = Connection(Mock(), protocol)
     protocol.send.side_effect = RuntimeError("private-token")
+
     with pytest.raises(BrowserError) as error:
         connection.call("DOM.getDocument")
 
-    assert "private-token" not in str(error.value)
-    assert "private-token" not in repr(connection)
+    assert str(error.value) == "The browser could not complete a control request."
+    assert repr(connection) == "<BrowserConnection private>"
 
 
 def test_playwright_events_are_forwarded_and_detached():
@@ -99,28 +127,35 @@ class Terminal(io.StringIO):
 
 
 @pytest.fixture
-def session(monkeypatch):
-    """Attach browser doubles to a same-origin session so confirmation runs without Chrome."""
+def readable_terminal(monkeypatch):
+    """Make POSIX input immediately readable without requiring a real terminal file."""
+    terminal_selector = Mock()
+    terminal_selector.__enter__ = Mock(return_value=terminal_selector)
+    terminal_selector.__exit__ = Mock(return_value=False)
+    terminal_selector.select.return_value = [(None, None)]
+    monkeypatch.setattr(
+        "website_client.browser.selectors.DefaultSelector",
+        lambda: terminal_selector,
+    )
+    return terminal_selector
+
+
+@pytest.fixture
+def session(monkeypatch, readable_terminal):
+    """Provide a live same-origin page, protocol adapter and readable terminal for confirmation."""
     monkeypatch.setattr("website_client.browser.find_browser", lambda *_a: "/browser")
-    owned = BrowserSession("https://example.test/app")
-    owned._page = Mock()
-    owned._page.is_closed.return_value = False
-    owned._page.url = "https://example.test/app"
-    owned._context = Mock()
-    owned._playwright = Mock()
-    owned._connection = Mock()
-    owned._connection.call.return_value = {
+    browser_session = BrowserSession("https://example.test/app")
+    browser_session._page = Mock()
+    browser_session._page.is_closed.return_value = False
+    browser_session._page.url = "https://example.test/app"
+    browser_session._context = Mock()
+    browser_session._playwright = Mock()
+    browser_session._connection = Mock()
+    browser_session._connection.call.return_value = {
         "frameTree": {"frame": {"url": "https://example.test/app"}}
     }
-    monkeypatch.setattr(owned, "_password_visible", lambda: False)
-    selector = Mock()
-    selector.__enter__ = Mock(return_value=selector)
-    selector.__exit__ = Mock(return_value=False)
-    selector.select.return_value = [(None, None)]
-    monkeypatch.setattr(
-        "website_client.browser.selectors.DefaultSelector", lambda: selector
-    )
-    return owned
+    monkeypatch.setattr(browser_session, "_password_visible", lambda: False)
+    return browser_session
 
 
 def test_confirmation_reports_uncertainty(session):
@@ -144,29 +179,139 @@ def test_confirmation_reads_current_frame_when_cached_url_is_stale(session):
     session._connection.call.assert_called_with("Page.getFrameTree")
 
 
-@pytest.mark.parametrize(
-    "state", ["password", "login", "sso", "closed", "cancelled", "eof", "pipe"]
-)
-def test_incomplete_or_cancelled_login_fails(session, monkeypatch, state):
-    """Incomplete, closed, cancelled, or noninteractive login confirmation fails."""
-    if state == "password":
-        monkeypatch.setattr(session, "_password_visible", lambda: True)
-    if state in {"login", "sso"}:
-        url = (
-            "https://example.test/login" if state == "login" else "https://sso.test/app"
-        )
-        session._connection.call.return_value = {"frameTree": {"frame": {"url": url}}}
-    if state == "closed":
-        session._page.is_closed.return_value = True
-    if state == "cancelled":
-        session._cancelled = True
-    incoming = (
-        io.StringIO("\n")
-        if state == "pipe"
-        else Terminal("" if state == "eof" else "\n")
+def test_confirmation_rejects_visible_password(session, monkeypatch):
+    """A visible password field prevents confirmation on the requested origin."""
+    monkeypatch.setattr(session, "_password_visible", lambda: True)
+
+    with pytest.raises(BrowserError) as error:
+        session.confirm_login(Terminal("\n"), io.StringIO())
+
+    assert str(error.value) == (
+        "Login is not complete. Sign in and return to the requested website before confirming."
     )
-    with pytest.raises((BrowserError, KeyboardInterrupt)):
-        session.confirm_login(incoming, io.StringIO())
+
+
+@pytest.mark.parametrize("path", ["login", "signin", "sign-in", "sign_in", "mfa"])
+def test_confirmation_rejects_login_page(session, path):
+    """Each recognized login path prevents confirmation even without a password field."""
+    session._connection.call.return_value = {
+        "frameTree": {"frame": {"url": f"https://example.test/{path}"}}
+    }
+
+    with pytest.raises(BrowserError) as error:
+        session.confirm_login(Terminal("\n"), io.StringIO())
+
+    assert str(error.value) == (
+        "Login is not complete. Sign in and return to the requested website before confirming."
+    )
+
+
+def test_confirmation_rejects_other_origin(session):
+    """A page on the identity provider cannot confirm the requested site's login."""
+    session._connection.call.return_value = {
+        "frameTree": {"frame": {"url": "https://sso.test/app"}}
+    }
+
+    with pytest.raises(BrowserError) as error:
+        session.confirm_login(Terminal("\n"), io.StringIO())
+
+    assert str(error.value) == (
+        "Login is not complete. Sign in and return to the requested website before confirming."
+    )
+
+
+def test_confirmation_rejects_closed_browser(session):
+    """A closed page reports browser closure before accepting terminal confirmation."""
+    session._page.is_closed.return_value = True
+
+    with pytest.raises(BrowserError) as error:
+        session.confirm_login(Terminal("\n"), io.StringIO())
+
+    assert str(error.value) == (
+        "The login browser closed. Start a fresh command to retry."
+    )
+
+
+def test_confirmation_preserves_cancellation(session):
+    """Signal cancellation raises KeyboardInterrupt rather than a browser error."""
+    session._cancelled = True
+
+    with pytest.raises(KeyboardInterrupt):
+        session.confirm_login(Terminal("\n"), io.StringIO())
+
+    session._connection.call.assert_not_called()
+
+
+def test_confirmation_rejects_terminal_closure(session):
+    """An interactive terminal at EOF cannot silently confirm sign-in."""
+    with pytest.raises(BrowserError) as error:
+        session.confirm_login(Terminal(""), io.StringIO())
+
+    assert str(error.value) == (
+        "Terminal input closed. Start a fresh command to retry."
+    )
+
+
+def test_confirmation_rejects_piped_input(session):
+    """Noninteractive input is rejected before any browser polling occurs."""
+    with pytest.raises(BrowserError) as error:
+        session.confirm_login(io.StringIO("\n"), io.StringIO())
+
+    assert str(error.value) == (
+        "Login requires an interactive terminal, without piped input."
+    )
+    session._connection.call.assert_not_called()
+
+
+def test_windows_confirmation_polls_until_enter(session, monkeypatch):
+    """Windows confirmation keeps polling through idle time and unrelated keys until Enter."""
+    keyboard = Mock()
+    key_ready_results = iter([False, True, True])
+    poll = Mock()
+
+    def key_is_ready():
+        """Require the frame check and callback before each keyboard readiness check."""
+        assert session._connection.call.call_count == keyboard.kbhit.call_count
+        assert poll.call_count == keyboard.kbhit.call_count
+        return next(key_ready_results)
+
+    keyboard.kbhit.side_effect = key_is_ready
+    keyboard.getwch.side_effect = ["x", "\r"]
+    monkeypatch.setattr("website_client.browser.sys.platform", "win32")
+    monkeypatch.setitem(sys.modules, "msvcrt", keyboard)
+    output = io.StringIO()
+
+    session.wait_for_enter("Confirm sign-in", Terminal(""), output, poll)
+
+    assert poll.call_count == 3
+    assert session._connection.call.call_count == 3
+    session._connection.call.assert_called_with("Page.getFrameTree")
+    session._connection.pump.assert_not_called()
+    assert keyboard.getwch.call_count == 2
+    assert output.getvalue() == "Confirm sign-in\n"
+
+
+def test_windows_confirmation_preserves_ctrl_c(session, monkeypatch):
+    """Windows Ctrl+C cancels after a frame check and browser event dispatch."""
+    keyboard = Mock()
+    keyboard.kbhit.return_value = True
+
+    def read_cancel_key():
+        """Require default browser dispatch before consuming the cancellation key."""
+        session._connection.call.assert_called_once_with("Page.getFrameTree")
+        session._connection.pump.assert_called_once_with()
+        return "\x03"
+
+    keyboard.getwch.side_effect = read_cancel_key
+    monkeypatch.setattr("website_client.browser.sys.platform", "win32")
+    monkeypatch.setitem(sys.modules, "msvcrt", keyboard)
+
+    with pytest.raises(KeyboardInterrupt):
+        session.wait_for_enter("Confirm sign-in", Terminal(""), io.StringIO())
+
+    session._connection.call.assert_called_once_with("Page.getFrameTree")
+    session._connection.pump.assert_called_once_with()
+    keyboard.getwch.assert_called_once_with()
 
 
 def test_cleanup_runs_after_browser_failure(session):

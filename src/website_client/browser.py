@@ -115,23 +115,22 @@ def find_browser(name, explicit=None):
         )
     if name not in {"chrome", "chromium"}:
         raise BrowserError("Choose chrome or chromium.")
-    candidates = (
-        [
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "google-chrome",
-            "google-chrome-stable",
-        ]
-        if name == "chrome"
-        else [
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-            "chromium",
-            "chromium-browser",
-        ]
-    )
     if sys.platform == "win32" and name == "chrome":
         candidates = [
             str(Path(os.environ.get(root, "")) / "Google/Chrome/Application/chrome.exe")
             for root in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")
+        ]
+    elif name == "chrome":
+        candidates = [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "google-chrome",
+            "google-chrome-stable",
+        ]
+    else:
+        candidates = [
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "chromium",
+            "chromium-browser",
         ]
     for candidate in candidates:
         found = shutil.which(candidate)
@@ -161,8 +160,11 @@ class BrowserSession:
         self._origin = origin(url)
         self._url = url
         self._executable = find_browser(browser, browser_path)
-        self._profile = self._connection = self._playwright = None
-        self._context = self._page = None
+        self._profile = None
+        self._connection = None
+        self._playwright = None
+        self._context = None
+        self._page = None
         self._signals = {}
         self._cancelled = False
         self._on_event = on_event
@@ -172,19 +174,6 @@ class BrowserSession:
         """Return a fixed session description without URLs or authentication state."""
         return "<BrowserSession temporary; credentials not exported>"
 
-    def _cancel(self, *_args):
-        """Defer signal cancellation to the next browser liveness check."""
-        self._cancelled = True
-
-    def _check(self):
-        """Raise cancellation or a bounded error if the owned page is no longer available."""
-        if self._cancelled:
-            raise KeyboardInterrupt()
-        if self._page is None or self._page.is_closed():
-            raise BrowserError(
-                "The login browser closed. Start a fresh command to retry."
-            )
-
     def __enter__(self):
         """Launch an isolated visible browser, attach observation and navigate to the website.
 
@@ -192,35 +181,9 @@ class BrowserSession:
         profile, driver and signal handlers before reporting a bounded error.
         """
         try:
-            if threading.current_thread() is threading.main_thread():
-                for event in (signal.SIGINT, signal.SIGTERM):
-                    self._signals[event] = signal.signal(event, self._cancel)
-            self._profile = tempfile.TemporaryDirectory(
-                prefix="website-client-browser-"
-            )
-            self._playwright = sync_playwright().start()
-            self._context = self._playwright.chromium.launch_persistent_context(
-                self._profile.name,
-                executable_path=self._executable,
-                headless=False,
-                chromium_sandbox=True,
-                accept_downloads=False,
-                service_workers="block" if self._block_service_workers else "allow",
-                timeout=BROWSER_START_TIMEOUT_MILLISECONDS,
-                handle_sigint=False,
-                handle_sigterm=False,
-                handle_sighup=False,
-            )
-            self._page = (
-                self._context.pages[0]
-                if self._context.pages
-                else self._context.new_page()
-            )
-            self._connection = self.connection_for(self._page)
-            self._connection.call("Browser.setDownloadBehavior", {"behavior": "deny"})
-            if self._on_event:
-                self._connection.on_event = self._on_event
-                self._connection.call("Network.enable")
+            self._install_signal_handlers()
+            self._open_browser()
+            self._prepare_page()
             self._page.goto(
                 self._url,
                 wait_until="domcontentloaded",
@@ -236,6 +199,47 @@ class BrowserSession:
                 "Could not start the browser session. Check the browser installation and retry."
             ) from None
 
+    def _install_signal_handlers(self):
+        """Defer process signals to browser checks when running on the main thread."""
+        if threading.current_thread() is not threading.main_thread():
+            return
+        for event in (signal.SIGINT, signal.SIGTERM):
+            self._signals[event] = signal.signal(event, self._cancel)
+
+    def _cancel(self, *_args):
+        """Defer signal cancellation to the next browser liveness check."""
+        self._cancelled = True
+
+    def _open_browser(self):
+        """Create the temporary profile and launch its visible persistent context."""
+        self._profile = tempfile.TemporaryDirectory(prefix="website-client-browser-")
+        self._playwright = sync_playwright().start()
+        self._context = self._playwright.chromium.launch_persistent_context(
+            self._profile.name,
+            executable_path=self._executable,
+            headless=False,
+            chromium_sandbox=True,
+            accept_downloads=False,
+            service_workers="block" if self._block_service_workers else "allow",
+            timeout=BROWSER_START_TIMEOUT_MILLISECONDS,
+            handle_sigint=False,
+            handle_sigterm=False,
+            handle_sighup=False,
+        )
+
+    def _prepare_page(self):
+        """Deny downloads and attach capture before the first page navigation."""
+        self._page = (
+            self._context.pages[0]
+            if self._context.pages
+            else self._context.new_page()
+        )
+        self._connection = self.connection_for(self._page)
+        self._connection.call("Browser.setDownloadBehavior", {"behavior": "deny"})
+        if self._on_event:
+            self._connection.on_event = self._on_event
+            self._connection.call("Network.enable")
+
     def connection_for(self, page):
         """Create a page-specific CDP adapter within this session's owned browser context."""
         return Connection(page, self._context.new_cdp_session(page))
@@ -246,6 +250,15 @@ class BrowserSession:
         # Enter can arrive between event dispatches. Read Chrome's current frame
         # rather than treating Playwright's cached URL as the login result.
         return self._connection.call("Page.getFrameTree")["frameTree"]["frame"]["url"]
+
+    def _check(self):
+        """Raise cancellation or a bounded error if the owned page is no longer available."""
+        if self._cancelled:
+            raise KeyboardInterrupt()
+        if self._page is None or self._page.is_closed():
+            raise BrowserError(
+                "The login browser closed. Start a fresh command to retry."
+            )
 
     def dashboard_links(self):
         """Snapshot the document address and resolved anchor URLs without following them."""
@@ -265,10 +278,6 @@ class BrowserSession:
             raise BrowserError("Install network capture before opening the browser.")
         self._on_event = callback
 
-    def _password_visible(self):
-        """Detect visible password inputs without reading their values."""
-        return self._page.locator('input[type="password"]:visible').count() > 0
-
     def wait_for_enter(self, prompt, input_stream=None, output_stream=None, poll=None):
         """Wait for interactive confirmation while dispatching browser events or a poll callback.
 
@@ -284,41 +293,51 @@ class BrowserSession:
         print(prompt, file=outgoing, flush=True)
         try:
             if sys.platform == "win32":
-                import msvcrt
-
-                while True:
-                    self.current_url()
-                    if poll:
-                        poll()
-                    else:
-                        self._connection.pump()
-                    if msvcrt.kbhit():
-                        key = msvcrt.getwch()
-                        if key == "\x03":
-                            raise KeyboardInterrupt()
-                        if key in {"\r", "\n"}:
-                            break
-            else:
-                with selectors.DefaultSelector() as terminal:
-                    terminal.register(incoming, selectors.EVENT_READ)
-                    while True:
-                        self.current_url()
-                        if poll:
-                            poll()
-                        else:
-                            self._connection.pump()
-                        if terminal.select(timeout=EVENT_POLL_SECONDS):
-                            if not incoming.readline():
-                                raise BrowserError(
-                                    "Terminal input closed. Start a fresh command to retry."
-                                )
-                            break
+                self._wait_for_windows_enter(poll)
+                return
+            self._wait_for_terminal_enter(incoming, poll)
         except (BrowserError, KeyboardInterrupt):
             raise
         except Exception:
             raise BrowserError(
                 "The browser session ended unexpectedly. Start a fresh command to retry."
             ) from None
+
+    def _wait_for_windows_enter(self, poll):
+        """Keep dispatching browser events until Enter or Windows terminal cancellation."""
+        import msvcrt
+
+        while True:
+            self._poll_browser(poll)
+            if not msvcrt.kbhit():
+                continue
+            key = msvcrt.getwch()
+            if key == "\x03":
+                raise KeyboardInterrupt()
+            if key in {"\r", "\n"}:
+                return
+
+    def _wait_for_terminal_enter(self, incoming, poll):
+        """Wait for a readable POSIX terminal and reject closure before confirmation."""
+        with selectors.DefaultSelector() as terminal:
+            terminal.register(incoming, selectors.EVENT_READ)
+            while True:
+                self._poll_browser(poll)
+                if not terminal.select(timeout=EVENT_POLL_SECONDS):
+                    continue
+                if not incoming.readline():
+                    raise BrowserError(
+                        "Terminal input closed. Start a fresh command to retry."
+                    )
+                return
+
+    def _poll_browser(self, poll):
+        """Check page liveness before advancing the caller's poll or browser events."""
+        self.current_url()
+        if poll:
+            poll()
+            return
+        self._connection.pump()
 
     def confirm_login(self, input_stream=None, output_stream=None, prompt=None):
         """Accept user confirmation only on the website origin outside recognizable login UI.
@@ -333,11 +352,13 @@ class BrowserSession:
             output_stream,
         )
         try:
-            current = self.current_url()
-            path = urlsplit(current).path.rstrip("/").split("/")[-1].lower()
+            current_frame_url = self.current_url()
+            final_path_segment = (
+                urlsplit(current_frame_url).path.rstrip("/").split("/")[-1].lower()
+            )
             if (
-                origin(current) != self._origin
-                or path in {"login", "signin", "sign-in", "sign_in", "mfa"}
+                origin(current_frame_url) != self._origin
+                or final_path_segment in {"login", "signin", "sign-in", "sign_in", "mfa"}
                 or self._password_visible()
             ):
                 raise BrowserError(
@@ -355,6 +376,10 @@ class BrowserSession:
             "apiVerified": False,
         }
 
+    def _password_visible(self):
+        """Detect visible password inputs without reading their values."""
+        return self._page.locator('input[type="password"]:visible').count() > 0
+
     def close(self):
         """Best-effort close owned resources, remove the temporary profile and restore signals.
 
@@ -367,15 +392,18 @@ class BrowserSession:
                 (self._playwright, "stop"),
                 (self._profile, "cleanup"),
             ):
-                if resource is not None:
-                    try:
-                        getattr(resource, action)()
-                    except Exception:
-                        pass
+                if resource is None:
+                    continue
+                try:
+                    getattr(resource, action)()
+                except Exception:
+                    pass
         finally:
-            self._connection = self._context = self._page = self._playwright = (
-                self._profile
-            ) = None
+            self._connection = None
+            self._context = None
+            self._page = None
+            self._playwright = None
+            self._profile = None
             for event, previous in self._signals.items():
                 signal.signal(event, previous)
             self._signals.clear()
