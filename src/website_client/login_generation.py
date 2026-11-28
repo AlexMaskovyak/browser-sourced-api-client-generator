@@ -23,17 +23,6 @@ def default_login_output() -> Path:
     return parent / f"login-{uuid4().hex}"
 
 
-def _website_default(url: str) -> str | None:
-    """Return a safe HTTPS origin to embed, or None when the input is invalid."""
-    try:
-        host, port = origin(url)
-    except BrowserError:
-        # Keep a retry client even for a malformed URL. Never embed that input.
-        return None
-    hostname = f"[{host}]" if ":" in host else host
-    return f"https://{hostname}" + (f":{port}" if port != 443 else "")
-
-
 def generate_login_client(
     url: str,
     output: Path,
@@ -73,6 +62,17 @@ def generate_login_client(
         path.write_text(text)
         path.chmod(0o600)
     return report
+
+
+def _website_default(url: str) -> str | None:
+    """Return a safe HTTPS origin to embed, or None when the input is invalid."""
+    try:
+        host, port = origin(url)
+    except BrowserError:
+        # Keep a retry client even for a malformed URL. Never embed that input.
+        return None
+    hostname = f"[{host}]" if ":" in host else host
+    return f"https://{hostname}" + (f":{port}" if port != 443 else "")
 
 
 def project_snapshot(directory: Path) -> dict:
