@@ -26,6 +26,8 @@ The dashboard is normal HTML and JavaScript. Its own fetch supplies the only mes
 
 The [product plan](../PLAN.md) defines the public interface before implementation. For a new capability, an independent author writes the acceptance test and records the failure against the preceding revision. Implementers may add unit tests to narrow the cause. During review, name the first failing stage and the evidence used to identify it.
 
+The parent-domain session case serves `app.fixture.test` over HTTPS on container loopback. Chromium must accept the login cookie issued for `fixture.test`. After it closes, the installed Python and CLI calls must each authenticate using the saved profile.
+
 ## Component and integration tests
 
 Use these directories to locate regressions or run a smaller set while developing. From the repository root with its Poetry development dependencies installed, for example, `poetry run pytest tests/capture` exercises the recorder. Run `./scripts/test-docker.sh` for the complete suite, including tests that need a real browser or installed wheel.

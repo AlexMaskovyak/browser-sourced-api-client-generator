@@ -11,6 +11,17 @@ from .support import (
 
 
 @pytest.mark.parametrize("interface", ["python", "cli"])
+@pytest.mark.parametrize("site", ["parent_domain_cookie"], indirect=True)
+def test_installed_read_reuses_browser_parent_domain_cookie(
+    site, tmp_path, generated_application, interface,
+):
+    """Each installed interface reuses the real browser's parent-domain cookie for one fresh read."""
+    assert site.parent_domain_cookie is True
+    application = install_application(generated_application, tmp_path)
+    assert_installed_read_returns_fresh_subject(application, site, interface)
+
+
+@pytest.mark.parametrize("interface", ["python", "cli"])
 @pytest.mark.parametrize("site", ["gzip"], indirect=True)
 def test_installed_read_returns_changed_gzip_json(
     site, tmp_path, generated_application, interface,

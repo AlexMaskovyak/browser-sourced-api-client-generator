@@ -39,6 +39,15 @@ def observe_natural_message(command, site):
     )
     assert response.json() == expected_message
     eventually(lambda: page.locator("#subject").inner_text() == expected_message["subject"])
+    if site.parent_domain_cookie:
+        session_cookies = [
+            cookie for cookie in page.context.cookies(site.url)
+            if cookie["name"] == "session"
+        ]
+        assert len(session_cookies) == 1
+        assert session_cookies[0]["domain"] == ".fixture.test"
+        assert session_cookies[0]["value"] == site.secrets["cookie"]
+        assert session_cookies[0]["secure"] is True
     return {
         "method": "GET", "path": message_path,
         "authenticated": True, "status": 200, "body": expected_message,
@@ -169,7 +178,11 @@ def assert_single_message_request(
     actual_request = new_requests[0]
     assert actual_request["method"] == "GET"
     assert actual_request["path"] == f"/message?{query_parameter}={message_id}"
-    assert actual_request["status"] == status
+    assert actual_request["status"] == status, (
+        f'{actual_request["method"]} {actual_request["path"]}: '
+        f'expected HTTP {status}, received HTTP {actual_request["status"]}; '
+        f'authenticated={actual_request["authenticated"]}'
+    )
     assert actual_request["authenticated"] is authenticated
     assert_message_wire_response(site, actual_request)
     return actual_request["body"]
@@ -188,15 +201,15 @@ def assert_installed_read_returns_fresh_subject(
         application, interface, "m2", query_parameter=query_parameter,
     )
 
+    backend_body = assert_single_message_request(
+        site, requests_before, "m2", 200, True, query_parameter=query_parameter,
+    )
     assert result.returncode == 0, result.stdout + result.stderr
     actual_subject = (
         result.stdout.strip() if interface == "python" else
         json.loads(result.stdout)["subject"]
     )
     assert actual_subject == expected_subject
-    backend_body = assert_single_message_request(
-        site, requests_before, "m2", 200, True, query_parameter=query_parameter,
-    )
     assert backend_body == site.messages["m2"]
     assert backend_body["subject"] == expected_subject
     assert site.counts == login_counts, "Installed read repeated browser login or dashboard navigation."

@@ -22,11 +22,12 @@ def site(tmp_path, monkeypatch, request):
     assert_container_environment()
     monkeypatch.setenv("HOME", str(tmp_path))
     scenario = getattr(request, "param", "baseline")
-    assert scenario in {"baseline", "gzip", "operation"}
+    assert scenario in {"baseline", "gzip", "operation", "parent_domain_cookie"}
     message_site = MessageSite(
         tmp_path,
         query_parameter="operation" if scenario == "operation" else "message_id",
         gzip_json=scenario == "gzip",
+        parent_domain_cookie=scenario == "parent_domain_cookie",
     )
     message_site.messages["m1"]["subject"] = f"Private subject canary {uuid4()}"
     try:

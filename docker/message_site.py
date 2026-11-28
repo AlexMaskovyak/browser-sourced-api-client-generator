@@ -9,6 +9,12 @@ from fixture_site import SITE_PAGES, Site, SiteRequestHandler
 
 
 class MessageRequestHandler(SiteRequestHandler):
+    def redirect(self, path, cookie=None):
+        """Issue the parent-domain session cookie through the actual HTTPS login response."""
+        if cookie and cookie.startswith("session=") and self.site.parent_domain_cookie:
+            cookie += "; Domain=fixture.test"
+        super().redirect(path, cookie)
+
     @property
     def authenticated(self):
         """Return whether the cookie is valid and fixture sessions remain enabled."""
@@ -86,7 +92,7 @@ class MessageRequestHandler(SiteRequestHandler):
 class MessageSite(Site):
     """Provide fresh message records and revocable sessions for each test."""
 
-    def __init__(self, root, *, query_parameter="message_id", gzip_json=False):
+    def __init__(self, root, *, query_parameter="message_id", gzip_json=False, parent_domain_cookie=False):
         """Seed two messages and a request log before starting the revocable-session fixture."""
         self.messages = {
             "m1": {"id": "m1", "subject": "First fixture message"},
@@ -95,5 +101,8 @@ class MessageSite(Site):
         self.sessions_active = True
         self.query_parameter = query_parameter
         self.gzip_json = gzip_json
+        self.parent_domain_cookie = parent_domain_cookie
         self.message_requests = []
         super().__init__(root, handler=MessageRequestHandler)
+        if parent_domain_cookie:
+            self.url = f"https://app.fixture.test:{self.server.server_port}/app"
