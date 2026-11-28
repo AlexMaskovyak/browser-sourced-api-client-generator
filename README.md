@@ -490,9 +490,25 @@ that the lock is stale after an intentional dependency edit, run `poetry lock`
 and review both `pyproject.toml` and `poetry.lock` before committing. To change
 dependencies, use `poetry add PACKAGE` or `poetry add --group dev PACKAGE`.
 
-## Tests
+## Contribute a change
 
-The [contributor rules](ARCHITECTURE.md#rules-for-readable-code-and-tests) describe how to name limits, structure generator steps and write readable tests.
+Read the [contributor standards](AGENTS.md) before writing or reviewing a change. The [Python example](ARCHITECTURE.md#rules-for-readable-code-and-tests) shows how to split filtering into named steps. The [test guide](tests/README.md) identifies which stage each suite proves.
+
+When you change the standards, edit `AGENTS.md` first. From the repository root, copy it to the two assistant instruction files. These commands replace the copies with your edits.
+
+```sh
+cp AGENTS.md .github/copilot-instructions.md
+cp AGENTS.md CLAUDE.md
+```
+
+Verify the copies before committing. These checks read the files and produce no output on success. If either reports a difference, review the edits and repeat the copy step.
+
+```sh
+cmp AGENTS.md .github/copilot-instructions.md
+cmp AGENTS.md CLAUDE.md
+```
+
+## Tests
 
 ```sh
 poetry check

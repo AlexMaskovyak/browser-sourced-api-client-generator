@@ -6,7 +6,7 @@ For the message-client milestone, start Docker and run `./scripts/test-message-s
 
 Give every test function a docstring that explains the scenario and the result a reader should expect. For example, a missing-record test should say that the installed client reports HTTP 404 after exactly one backend request. Name the expected value and where the actual value comes from. Keep setup, the call under test, and assertions easy to distinguish.
 
-Pytest checks for a nonempty docstring during collection and lists any test that needs one. A reviewer checks that the explanation matches the assertions. See the [contributor rules](../ARCHITECTURE.md#rules-for-readable-code-and-tests).
+Pytest checks for a nonempty docstring during collection and lists any test that needs one. A reviewer checks that the explanation matches the assertions. See the [contributor rules](../AGENTS.md).
 
 ## Acceptance tests
 

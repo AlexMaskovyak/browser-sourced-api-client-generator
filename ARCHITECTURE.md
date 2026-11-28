@@ -148,9 +148,21 @@ own verification.
 
 ## Rules for readable code and tests
 
-- Name values for what they measure and where they apply. For a size, timeout or retry limit, include the unit or count in the name. Keep the value with the component that enforces it.
-- Give each production function, generated client method and reusable test helper a docstring that tells a caller what it does. Include inputs, returned values, side effects or failure behavior when they matter. Use inline comments for individual decisions whose reason is not apparent from the code. Every test function also needs a docstring. State the scenario and the observable result. Explain unusual setup or boundaries when they affect what the test proves.
-- Make each failure condition readable on its own. Use a local name or a small predicate when a reader would have to decode a compound expression. Keep separate failures distinct when the caller needs different recovery steps.
-- Give each generation step one owner. Write the correct entry point and dependencies when the package variant is known. When upstream owns a configuration file, edit the relevant fields through its file format and preserve the rest. Explain why the adaptation is needed.
-- Keep HTML, JavaScript and generated source in files or templates that a contributor can open in their own language. Keep the caller responsible for supplying data and choosing the template.
-- Group tests by the behavior they prove. Separate setup, action and assertions. Name expected and observed values clearly. Add a comment when the purpose of a check or the reason for a constraint would otherwise be lost.
+Follow the [contributor standards](AGENTS.md) when you change a pipeline stage. Use named steps when one stage filters data and another transforms it. In this standalone example, each input record has a method, a path and an integer HTTP status. The function returns each successful GET path once, in a stable order.
+
+```python
+def successful_get_paths(exchanges):
+    """Return the unique paths of successful GET requests in sorted order."""
+    reads = (exchange for exchange in exchanges if exchange["method"] == "GET")
+    successful_paths = (
+        read["path"] for read in reads if _is_successful_status(read["status"])
+    )
+    return sorted(set(successful_paths))
+
+
+def _is_successful_status(status):
+    """Return whether the server reported a successful HTTP response."""
+    return 200 <= status < 300
+```
+
+Both generators are consumed once. Sorting happens after the set removes duplicate paths. If a stage must record a separate reason for each rejected item, use an explicit loop so you can see where each decision takes effect.
