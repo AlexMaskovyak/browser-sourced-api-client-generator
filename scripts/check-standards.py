@@ -46,7 +46,6 @@ def main():
 
 
 def git(*arguments):
-    """Return Git output as bytes so NUL-delimited paths retain their spelling."""
     return subprocess.check_output(["git", *arguments])
 
 
