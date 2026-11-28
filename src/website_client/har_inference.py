@@ -27,60 +27,6 @@ MAX_CONVERTER_RESULT_BYTES = 32 * 1024 * 1024
 CACHE_LOCK_HASH_CHARACTERS = 12
 
 
-def _require_node(*, installing=False) -> None:
-    """Require Node 20 or newer, and npm when installing the converter dependencies."""
-    node_missing = not shutil.which("node")
-    npm_required_but_missing = installing and not shutil.which("npm")
-    if node_missing or npm_required_but_missing:
-        raise BrowserError("har_dependency_required: Node >=20 and npm are required for HAR inference.")
-    version = subprocess.run(
-        ["node", "--version"],
-        capture_output=True,
-        text=True,
-        timeout=NODE_VERSION_TIMEOUT_SECONDS,
-    )
-    try:
-        major = int(version.stdout.strip().lstrip("v").split(".")[0])
-    except ValueError:
-        major = 0
-    if version.returncode or major < MIN_NODE_MAJOR_VERSION:
-        raise BrowserError("har_dependency_required: Node >=20 is required for HAR inference.")
-
-
-def backend_module() -> Path:
-    """Locate the pinned converter, installing only its locked generation dependencies."""
-    configured = os.environ.get("WEBSITE_CLIENT_HAR_BACKEND")
-    _require_node(installing=not configured)
-    if configured:
-        root = Path(configured)
-        module = root / "node_modules" / "har2sdk" / "dist" / "index.js"
-        try:
-            package = json.loads((module.parents[1] / "package.json").read_text())
-        except (OSError, ValueError):
-            raise BrowserError("har_dependency_required: configured har2sdk is unavailable.") from None
-        if package.get("version") != VERSION or not module.is_file():
-            raise BrowserError("har_dependency_required: configured har2sdk version is incorrect.")
-        return module
-    lock = (BACKEND / "package-lock.json").read_bytes()
-    cache = user_cache_path("website-client") / ("har2sdk-" + VERSION + "-" + hashlib.sha256(lock).hexdigest()[:CACHE_LOCK_HASH_CHARACTERS])
-    cache.mkdir(parents=True, exist_ok=True)
-    with FileLock(cache / "install.lock", timeout=INSTALL_LOCK_TIMEOUT_SECONDS):
-        module = cache / "node_modules" / "har2sdk" / "dist" / "index.js"
-        if not (cache / ".installed").exists():
-            for name in ("package.json", "package-lock.json"):
-                shutil.copyfile(BACKEND / name, cache / name)
-            result = subprocess.run(
-                ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
-                cwd=cache,
-                capture_output=True,
-                timeout=DEPENDENCY_INSTALL_TIMEOUT_SECONDS,
-            )
-            if result.returncode or not module.is_file():
-                raise BrowserError("har_dependency_install_failed")
-            (cache / ".installed").write_text(VERSION)
-        return module
-
-
 def infer_har(safe_har: str) -> tuple[dict[str, Any], dict[str, Any]]:
     """Accept sanitized HAR text only; raw input never becomes an intermediate file."""
     module = backend_module()
@@ -111,6 +57,61 @@ def infer_har(safe_har: str) -> tuple[dict[str, Any], dict[str, Any]]:
             "warnings": [{"reason": "upstream_inference_warning"} for _ in conversion["warnings"]],
             "leaks": [{"reason": "upstream_leak_detected"} for _ in conversion["leaks"]],
         }
+
+
+def backend_module() -> Path:
+    """Locate the pinned converter, installing only its locked generation dependencies."""
+    configured = os.environ.get("WEBSITE_CLIENT_HAR_BACKEND")
+    _require_node(installing=not configured)
+    if configured:
+        root = Path(configured)
+        module = root / "node_modules" / "har2sdk" / "dist" / "index.js"
+        try:
+            package = json.loads((module.parents[1] / "package.json").read_text())
+        except (OSError, ValueError):
+            raise BrowserError("har_dependency_required: configured har2sdk is unavailable.") from None
+        if package.get("version") != VERSION or not module.is_file():
+            raise BrowserError("har_dependency_required: configured har2sdk version is incorrect.")
+        return module
+    lock = (BACKEND / "package-lock.json").read_bytes()
+    lock_hash = hashlib.sha256(lock).hexdigest()[:CACHE_LOCK_HASH_CHARACTERS]
+    cache = user_cache_path("website-client") / ("har2sdk-" + VERSION + "-" + lock_hash)
+    cache.mkdir(parents=True, exist_ok=True)
+    with FileLock(cache / "install.lock", timeout=INSTALL_LOCK_TIMEOUT_SECONDS):
+        module = cache / "node_modules" / "har2sdk" / "dist" / "index.js"
+        if not (cache / ".installed").exists():
+            for name in ("package.json", "package-lock.json"):
+                shutil.copyfile(BACKEND / name, cache / name)
+            result = subprocess.run(
+                ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+                cwd=cache,
+                capture_output=True,
+                timeout=DEPENDENCY_INSTALL_TIMEOUT_SECONDS,
+            )
+            if result.returncode or not module.is_file():
+                raise BrowserError("har_dependency_install_failed")
+            (cache / ".installed").write_text(VERSION)
+        return module
+
+
+def _require_node(*, installing=False) -> None:
+    """Require Node 20 or newer, and npm when installing the converter dependencies."""
+    node_missing = not shutil.which("node")
+    npm_required_but_missing = installing and not shutil.which("npm")
+    if node_missing or npm_required_but_missing:
+        raise BrowserError("har_dependency_required: Node >=20 and npm are required for HAR inference.")
+    version_result = subprocess.run(
+        ["node", "--version"],
+        capture_output=True,
+        text=True,
+        timeout=NODE_VERSION_TIMEOUT_SECONDS,
+    )
+    try:
+        major_version = int(version_result.stdout.strip().lstrip("v").split(".")[0])
+    except ValueError:
+        major_version = 0
+    if version_result.returncode or major_version < MIN_NODE_MAJOR_VERSION:
+        raise BrowserError("har_dependency_required: Node >=20 is required for HAR inference.")
 
 
 def _read_converter_result(result_path: Path) -> dict[str, Any]:
