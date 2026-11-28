@@ -17,10 +17,12 @@ class PageLink:
     path: str
 
     def __post_init__(self):
+        """Reject paths containing parameters, unsafe characters or doubled slashes."""
         if not re.fullmatch(r"/[a-zA-Z0-9._~/\-]*", self.path) or "//" in self.path:
             raise ValueError("A page link needs a literal website path.")
 
     def openapi_paths(self) -> dict:
+        """Describe this literal page as a single HTML-returning OpenAPI GET operation."""
         return {
             self.path: {
                 "get": {

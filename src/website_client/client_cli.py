@@ -49,7 +49,6 @@ SAFE_INPUT_ERROR_PREFIXES = (
 
 @dataclass
 class RequestState:
-    # Set before calling the typed method: a later failure can be ambiguous.
     """Track whether an endpoint method started so failure messages preserve uncertainty."""
     started: bool = False
 
@@ -278,7 +277,6 @@ def validate_execution_options(options, operation):
 
 
 def validate_service_url(url):
-    # Permit unencrypted HTTP only for local development and test services.
     """Require HTTPS, except for loopback tests, and reject URL-embedded credentials."""
     parsed = urlsplit(url)
     local_http = parsed.scheme == "http" and parsed.hostname in {
@@ -405,8 +403,6 @@ def enter_generated_client(stack, options, operation, headers, transport):
 
 
 def execute_operation(options, operation, function, arguments, headers, state):
-    # Keep the client and browser alive for the typed method; close both on
-    # success, failure or cancellation before serializing the returned data.
     """Call one generated method while its client and optional browser remain open.
 
     Set request uncertainty immediately before method invocation. ExitStack closes

@@ -1,0 +1,5 @@
+## Operation documents and optional schemas
+
+This client uses captured operation documents. It checks declared variable names, required values, nullability, list elements and standard GraphQL scalars. Custom input types remain JSON values; their fields and response shapes are not schema-validated. Responses are JSON dictionaries. Generation does not prove live compatibility.
+
+Python mutation methods require `Client(..., allow_writes=True)`. The CLI requires `--confirm-write OPERATION`. No automatic retries occur.

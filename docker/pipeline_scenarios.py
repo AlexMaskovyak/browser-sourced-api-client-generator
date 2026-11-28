@@ -12,6 +12,10 @@ import sys
 from terminal_command import Command, eventually
 
 
+# Include process startup and both installed pipeline consumers in this budget.
+EXTERNAL_PIPELINE_TIMEOUT_SECONDS = 60
+
+
 def pipeline(commands):
     """Quote argv arrays for a real shell pipe rather than joining unsafe arguments."""
     return " | ".join(shlex.join(command) for command in commands)
@@ -53,7 +57,7 @@ def verify_external_pipeline(root):
         ["/bin/bash", "-o", "pipefail", "-c", script],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=EXTERNAL_PIPELINE_TIMEOUT_SECONDS,
     )
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)

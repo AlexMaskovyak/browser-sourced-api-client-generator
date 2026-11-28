@@ -17,6 +17,7 @@ from playwright.sync_api import sync_playwright
 DEFAULT_WAIT_TIMEOUT_SECONDS = 15
 POLL_INTERVAL_SECONDS = 0.05
 CONTROL_CONNECT_TIMEOUT_SECONDS = 1
+# Drain terminal output in chunks; stop noisy commands before retaining 1 MiB.
 TERMINAL_READ_BYTES = 64 * 1024
 MAX_TERMINAL_OUTPUT_BYTES = 1024 * 1024
 
@@ -43,6 +44,7 @@ class Command:
     def __init__(
         self, site, *, discover_output=None, executable=None, args=None, env=None
     ):
+        """Launch the installed command in a real terminal and track new browser profiles."""
         self.baseline = set(
             Path(tempfile.gettempdir()).glob("website-client-browser-*")
         )
@@ -68,19 +70,23 @@ class Command:
         self.port = None
 
     def pump(self):
+        """Collect bounded terminal output and record the child exit status without waiting."""
         if select.select([self.terminal], [], [], 0)[0]:
             try:
                 data = os.read(self.terminal, TERMINAL_READ_BYTES)
             except OSError:
                 data = b""
             self.output += data.decode(errors="replace")
-            assert len(self.output.encode()) < MAX_TERMINAL_OUTPUT_BYTES
+            assert len(self.output.encode()) < MAX_TERMINAL_OUTPUT_BYTES, (
+                "Command output exceeded the terminal capture budget"
+            )
         if self.status is None:
             child, status = os.waitpid(self.pid, os.WNOHANG)
             if child:
                 self.status = os.waitstatus_to_exitcode(status)
 
     def ready(self):
+        """Return whether a login or discovery prompt appeared; fail if the command exited."""
         self.pump()
         if self.status is not None:
             raise AssertionError("CLI exited before login prompt: " + self.output)
@@ -92,11 +98,15 @@ class Command:
         )
 
     def connect(self):
+        """Attach Playwright and DOM controls to the single browser created by this command."""
         profiles = (
             set(Path(tempfile.gettempdir()).glob("website-client-browser-*"))
             - self.baseline
         )
-        assert len(profiles) == 1
+        assert len(profiles) == 1, (
+            "Expected one browser profile created by this command; "
+            f"found {len(profiles)}"
+        )
         self.profile = profiles.pop()
         self.port = int(
             (self.profile / "DevToolsActivePort").read_text().splitlines()[0]
@@ -110,21 +120,26 @@ class Command:
         self.connection = Connection(page, context.new_cdp_session(page))
 
     def node(self, selector):
+        """Return the first matching DOM node ID, or zero while the selector is absent."""
         root = self.connection.call("DOM.getDocument")["root"]["nodeId"]
         return self.connection.call(
             "DOM.querySelector", {"nodeId": root, "selector": selector}
         )["nodeId"]
 
     def fill(self, selector, value):
+        """Wait for a fixture input, focus it and type through browser input events."""
         node = eventually(lambda: self.node(selector))
         self.connection.call("DOM.focus", {"nodeId": node})
         self.connection.call("Input.insertText", {"text": value})
 
     def click(self):
+        """Wait for the fixture button and dispatch a mouse click inside its content box."""
         node = eventually(lambda: self.node("button"))
         quad = self.connection.call("DOM.getBoxModel", {"nodeId": node})["model"][
             "content"
         ]
+        # CDP returns alternating x/y coordinates for four content-box corners.
+        # The midpoint of the first and opposite corners is inside the button.
         position = {
             "x": (quad[0] + quad[4]) / 2,
             "y": (quad[1] + quad[5]) / 2,
@@ -135,7 +150,9 @@ class Command:
             self.connection.call("Input.dispatchMouseEvent", {"type": kind, **position})
 
     def wait(self):
+        """Poll until the child exits and return its exit code, failing on timeout."""
         def done():
+            """Drain pending output and report whether the child exit status is available."""
             self.pump()
             return self.status is not None
 
@@ -143,6 +160,7 @@ class Command:
         return self.status
 
     def cleanup_verified(self):
+        """Assert the owned browser profile and local control listener were removed."""
         assert not self.profile.exists(), "Temporary browser profile remains"
         opener = build_opener(ProxyHandler({}))
         try:
@@ -155,6 +173,7 @@ class Command:
         raise AssertionError("Owned browser listener remains open")
 
     def stop(self):
+        """Terminate a running command and close its driver connection and terminal descriptor."""
         if self.status is None:
             os.kill(self.pid, signal.SIGTERM)
             self.wait()

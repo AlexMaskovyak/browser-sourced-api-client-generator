@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 from graphql import build_schema, parse, print_ast, validate
+import tomlkit
 
 from .browser import BrowserError
 from .definitions import graphql_schema, openapi_document, openapi_operations, read_document
@@ -29,7 +30,9 @@ TEMPLATE_DIRECTORY = Path(__file__).with_name("templates")
 RUNTIME_SOURCES = {
     "_cli.py": "client_cli.py",
     "browser.py": "browser.py",
+    "dashboard_links.js": "dashboard_links.js",
     "session_http.py": "session_http.py",
+    "http_response.py": "http_response.py",
 }
 
 
@@ -134,21 +137,33 @@ def operation_metadata(project, package):
     return operations
 
 
-def configure_openapi_package(project, name, package):
-    """Extend the upstream Poetry metadata without replacing its dependencies."""
+def configure_openapi_package(project, name, package, *, public_client=False):
+    """Add the selected runtime to upstream Poetry metadata, preserving its SDK setup.
+
+    openapi-python-client owns the build settings and endpoint dependencies. Adapt
+    its parsed TOML only after selecting public Python methods, so the final command
+    and extra runtime dependencies are declared once. A formatting-preserving
+    writer retains upstream comments and unrelated dependency/script entries.
+    """
     metadata_path = project / "pyproject.toml"
-    metadata = metadata_path.read_text()
-    metadata += f'\n[tool.poetry.scripts]\n{name} = "{package}._cli:entrypoint"\n'
-    metadata = metadata.replace(
-        "[tool.poetry.dependencies]\n",
-        '[tool.poetry.dependencies]\nplaywright = ">=1.58,<2"\n',
-        1,
-    )
-    metadata_path.write_text(metadata)
+    metadata = tomlkit.parse(metadata_path.read_text())
+    poetry = metadata["tool"]["poetry"]
+    dependencies = poetry["dependencies"]
+    # Browser login uses Playwright in both package variants.
+    dependencies["playwright"] = ">=1.58,<2"
+    if public_client:
+        # The public client locates a private session profile and locks it during reads.
+        dependencies["filelock"] = ">=3.20,<4"
+        dependencies["platformdirs"] = ">=4,<5"
+    if "scripts" not in poetry:
+        poetry["scripts"] = tomlkit.table()
+    cli_module = "public_cli" if public_client else "_cli"
+    poetry["scripts"][name] = f"{package}.{cli_module}:entrypoint"
+    metadata_path.write_text(tomlkit.dumps(metadata))
 
 
 def generate_openapi_project(stage, name, package, source):
-    """Run openapi-python-client in staging, then add shared CLI packaging.
+    """Run openapi-python-client and inspect its SDK in private staging.
 
     Reject backend warnings and disable post-generation shell hooks. Publication
     is the caller's responsibility after metadata extraction succeeds."""
@@ -185,7 +200,6 @@ def generate_openapi_project(stage, name, package, source):
     operations = operation_metadata(project, package)
     if not operations and openapi_operations(spec):
         raise BrowserError("No callable OpenAPI operations were generated for the declared endpoints.")
-    configure_openapi_package(project, name, package)
     write_json(project / "openapi.json", spec)
     return GeneratedProject(project, package, operations, "openapi-python-client")
 
@@ -212,9 +226,27 @@ def generate_openapi_client(
                     operation=next(iter(project.operations)),
                 )
             )
+        public_client = add_public_client(project, name, source, website)
+        configure_openapi_package(
+            project.directory, name, package, public_client=public_client
+        )
         report = write_generation_report(project, source, lineage=lineage)
         publish_tree(project.directory, output)
         return report
+
+
+def add_public_client(project, name, source, website):
+    """Package supported website reads; return whether the public CLI is available."""
+    if not website:
+        return False
+    from .public_generation import public_operations, write_public_readme, write_public_sources
+
+    operations = public_operations(project, openapi_document(source))
+    if not operations:
+        return False
+    write_public_sources(project, website, operations)
+    write_public_readme(project, name, website, operations)
+    return True
 
 
 def add_browser_login(project, website):
@@ -298,27 +330,25 @@ def write_graphql_configuration(stage, project, package, schema_sdl, document):
     configuration_path = stage / "config.toml"
     schema_path.write_text(schema_sdl)
     operations_path.write_text(print_ast(document))
-    configuration = [
-        "[tool.ariadne-codegen]",
-        f"schema_path = {json.dumps(str(schema_path))}",
-        f"queries_path = {json.dumps(str(operations_path))}",
-        f"target_package_name = {json.dumps(package)}",
-        f"target_package_path = {json.dumps(str(project))}",
-        "async_client = false",
-        "multipart_uploads = false",
-        'include_comments = "none"',
-    ]
-    configuration_path.write_text("\n".join(configuration))
+    codegen_settings = {
+        "schema_path": str(schema_path),
+        "queries_path": str(operations_path),
+        "target_package_name": package,
+        "target_package_path": str(project),
+        "async_client": False,
+        "multipart_uploads": False,
+        "include_comments": "none",
+    }
+    configuration_path.write_text(tomlkit.dumps({"tool": {"ariadne-codegen": codegen_settings}}))
     return configuration_path
 
 
 def generate_graphql_project(stage, name, package, source, operations_path):
-    # Validate before invoking the backend. Captured operations alone cannot
-    # supply a full schema, and unsupported subscriptions are not CLI methods.
     """Build a schema-backed synchronous GraphQL SDK through Ariadne in private staging.
 
-    Unlike the operation-only backend, this path has a complete schema and can emit
-    typed response models. No endpoint is called during generation."""
+    Validate the supplied schema and operations before invoking Ariadne. The schema
+    supplies the response model types. Subscriptions cannot run through this synchronous CLI.
+    """
     if not operations_path:
         raise BrowserError(
             "GraphQL generation requires --operations as well as --graphql-schema."

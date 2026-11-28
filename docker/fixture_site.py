@@ -4,7 +4,9 @@ import http.server
 from html import escape
 import json
 from pathlib import Path
+import secrets
 import ssl
+from string import Template
 import subprocess
 import threading
 from urllib.parse import parse_qs, urlsplit, urlencode
@@ -17,20 +19,18 @@ from exploration_site import response as exploration_response
 MAX_FIXTURE_REQUEST_BODY_BYTES = 4 * 1024
 FIXTURES_DIRECTORY = Path(__file__).resolve().parents[1] / "tests/fixtures"
 
-LOGIN_FORM = (
-    '<form method="post" action="/login">'
-    '<label>Username<input name="username"></label>'
-    '<label>Password<input name="password" type="password"></label>'
-    "<button>Sign in</button></form>"
-)
-VERIFICATION_FORM = (
-    '<form method="post" action="/mfa">'
-    '<label>Verification code<input name="code"></label>'
-    "<button>Verify</button></form>"
-)
+SITE_TEMPLATES = Path(__file__).with_name("site_templates")
+DASHBOARD_TEMPLATE = Template((SITE_TEMPLATES / "dashboard.html").read_text())
+DASHBOARD_LINK_TEMPLATE = Template((SITE_TEMPLATES / "dashboard-link.html").read_text().strip())
+SELF_DISCOVERY_TEMPLATE = Template((SITE_TEMPLATES / "self-discovery.html").read_text())
+
+SITE_PAGES = Path(__file__).with_name("message_app")
+LOGIN_FORM = (SITE_PAGES / "login.html").read_text()
+VERIFICATION_FORM = (SITE_PAGES / "mfa.html").read_text()
 
 
 def run_certificate_command(*args):
+    """Run a required TLS setup command, suppressing output and raising on failure."""
     subprocess.run(
         args,
         check=True,
@@ -79,9 +79,7 @@ def prepare_tls(root):
         "/CN=localhost",
     )
     extensions = root / "extensions.cnf"
-    extensions.write_text(
-        "subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n"
-    )
+    extensions.write_bytes((SITE_TEMPLATES / "tls-extensions.cnf").read_bytes())
     run_certificate_command(
         "openssl",
         "x509",
@@ -121,18 +119,21 @@ def prepare_tls(root):
 class SiteRequestHandler(http.server.BaseHTTPRequestHandler):
     @property
     def site(self):
+        """Return the fixture state shared by all handlers on this server."""
         return self.server.site
 
     @property
     def authenticated(self):
+        """Return whether the request contains this fixture session cookie."""
         session_cookie = "session=" + self.site.secrets["cookie"]
         return session_cookie in self.headers.get("Cookie", "")
 
     def log_message(self, *_args):
-        # Default HTTP logs can include query values used in redaction tests.
+        """Suppress HTTP logs so credential-bearing query values cannot escape."""
         pass
 
     def redirect(self, path, cookie=None):
+        """Send a 303 redirect and optionally set a secure fixture login cookie."""
         self.send_response(303)
         self.send_header("Location", path)
         if cookie:
@@ -143,12 +144,14 @@ class SiteRequestHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def send_json(self, value, status_code=200):
+        """Serialize the fixture response as JSON with the requested HTTP status."""
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(json.dumps(value).encode())
 
     def send_html(self, value):
+        """Send a successful HTML response for a fixture page."""
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
@@ -178,6 +181,7 @@ class SiteRequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_json(result.formatted)
 
     def do_GET(self):
+        """Serve login, dashboard, API and exploration routes with fixture counters."""
         target = urlsplit(self.path)
         if self.authenticated and self.site.exploration:
             if target.path == "/logout":
@@ -216,22 +220,26 @@ class SiteRequestHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
         elif self.authenticated:
             self.site.counts["app"] += 1
-            content = "<h1>Signed in</h1>"
-            for href in self.site.dashboard_hrefs:
-                content += f'<a href="{escape(href, quote=True)}">Linked page</a>'
+            linked_pages = "\n".join(
+                DASHBOARD_LINK_TEMPLATE.substitute(href=escape(href, quote=True))
+                for href in self.site.dashboard_hrefs
+            )
+            self_discovery = ""
             if self.site.self_discovery:
                 # The fixture page makes an ordinary GraphQL read without
                 # project JavaScript. Discovery must observe it, not replay it.
                 query = urlencode({"query": "query AutomaticRead { __typename }"})
-                content += '<link rel="service-desc" href="/openapi.json">'
-                content += '<iframe hidden src="/graphql?' + query + '"></iframe>'
-            self.send_html(content)
+                self_discovery = SELF_DISCOVERY_TEMPLATE.substitute(query=query)
+            self.send_html(
+                DASHBOARD_TEMPLATE.substitute(
+                    linked_pages=linked_pages, self_discovery=self_discovery
+                )
+            )
         else:
             self.redirect("/login")
 
     def api_post(self, payload_text):
-        # These checks prove that endpoint commands use the browser session,
-        # including its cookie, application origin and native browser identity.
+        """Validate browser identity, execute fixture writes or GraphQL, and count requests."""
         assert self.headers.get("Origin") == self.site.url.rsplit("/", 1)[0]
         assert "Chrome" in self.headers.get("User-Agent", "")
         data = json.loads(payload_text)
@@ -266,6 +274,7 @@ class SiteRequestHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"id": 2}, status_code=201)
 
     def do_POST(self):
+        """Reject oversized bodies, then handle authenticated APIs or two-step sign-in."""
         content_length_bytes = int(self.headers.get("Content-Length", "0"))
         if content_length_bytes > MAX_FIXTURE_REQUEST_BODY_BYTES:
             self.send_error(413)
@@ -299,13 +308,14 @@ class SiteRequestHandler(http.server.BaseHTTPRequestHandler):
 class Site:
     """Own the local service, fixture credentials and request counters."""
 
-    def __init__(self, root):
+    def __init__(self, root, *, handler=SiteRequestHandler):
+        """Start a local HTTPS server with fresh credentials, API schemas and counters."""
         self.secrets = {
             "username": f"user-{uuid.uuid4()}@example.test",
             "password": str(uuid.uuid4()),
             "cookie": str(uuid.uuid4()),
             "challenge": str(uuid.uuid4()),
-            "code": "123456",
+            "code": f"{secrets.randbelow(10**8):08d}",
         }
         self.counts = {"password": 0, "mfa": 0, "app": 0}
         self.api_reads = 0
@@ -325,7 +335,7 @@ class Site:
         certificate_path, key_path = prepare_tls(root)
         self.server = http.server.ThreadingHTTPServer(
             ("127.0.0.1", 0),
-            SiteRequestHandler,
+            handler,
         )
         self.server.site = self
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -341,5 +351,6 @@ class Site:
         self.url = f"https://127.0.0.1:{self.server.server_port}/app"
 
     def close(self):
+        """Stop the fixture server and release its listening socket."""
         self.server.shutdown()
         self.server.server_close()

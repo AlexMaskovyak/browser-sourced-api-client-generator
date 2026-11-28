@@ -8,15 +8,17 @@ from urllib.parse import urljoin
 
 from graphql import parse, print_ast
 
-from .discovery import FIELD, MAX_BODY, operation
+from .discovery import FIELD, MAX_CAPTURE_BODY_BYTES, operation
 from .exploration_policy import safe_address
+from .operation_contracts import MAX_DOCUMENT_TOKENS
 
 MAX_FORMS = 30
 MAX_FIELDS = 100
 MAX_MODULES = 30
-MAX_MODULE_BYTES = MAX_BODY
-MAX_SOURCE_BYTES = 8 * MAX_BODY
+MAX_MODULE_BYTES = MAX_CAPTURE_BODY_BYTES
+MAX_SOURCE_BYTES = 8 * MAX_CAPTURE_BODY_BYTES
 MAX_DOCUMENTS_PER_MODULE = 100
+MAX_VALIDATION_ATTRIBUTE_CHARACTERS = 200
 # Only literal source strings are decoded. Interpolated templates and executable
 # expressions are not evaluated or guessed.
 LITERAL = r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`)'
@@ -24,6 +26,11 @@ GRAPHQL_LITERAL = re.compile(r"(?:\bbody\s*:\s*|\b(?:gql|graphql)\s*)" + LITERAL
 
 
 def inspect_forms(page):
+    """Inventory bounded form declarations and validation attributes without reading values.
+
+    Return declarations plus a form-limit flag; no form or submitter is executed, and
+    field truncation is reported separately for each form.
+    """
     forms = page.locator('form, [role="form"]')
     result = []
     truncated = forms.count() > MAX_FORMS
@@ -97,7 +104,7 @@ def inspect_forms(page):
                         else "[field name omitted]",
                         "element": element,
                         **{
-                            key: value[:200]
+                            key: value[:MAX_VALIDATION_ATTRIBUTE_CHARACTERS]
                             for key, value in attributes.items()
                             if value is not None
                         },
@@ -112,6 +119,11 @@ def inspect_forms(page):
 
 
 def extract_documents(source):
+    """Parse bounded literal GraphQL strings from source without executing JavaScript.
+
+    Skip interpolated templates and invalid documents; return normalized documents
+    from the supported gql/graphql and body literal patterns only.
+    """
     if len(source.encode()) > MAX_MODULE_BYTES:
         return []
     result = []
@@ -126,7 +138,7 @@ def extract_documents(source):
                 value = json.loads(raw)
             else:
                 value = ast.literal_eval(raw)
-            document = parse(value, max_tokens=20_000)
+            document = parse(value, max_tokens=MAX_DOCUMENT_TOKENS)
             result.append(print_ast(document))
         except Exception:
             continue
@@ -135,6 +147,7 @@ def extract_documents(source):
 
 class FrontendContracts:
     def __init__(self, connection, discovery, allowed_origin):
+        """Initialize bounded same-origin script tracking and GraphQL declaration collection."""
         self.connection = connection
         self.discovery = discovery
         self.allowed_origin = allowed_origin
@@ -145,6 +158,7 @@ class FrontendContracts:
         self.omitted = 0
 
     def event(self, method, params):
+        """Queue completed same-origin script responses without reading bodies in the callback."""
         from .browser import origin
 
         identifier = params.get("requestId")
@@ -172,8 +186,12 @@ class FrontendContracts:
                 self.omitted += 1
 
     def drain(self):
-        # Do not issue a response-body command inside the network callback:
-        # script execution can pause new requests while that command is pending.
+        """Read bounded completed scripts and export literal named GraphQL declarations.
+
+        Track declaration locations separately from observed executions; oversized, encoded
+        or unreadable modules increment omissions rather than becoming verified contracts.
+        Read bodies here because body commands inside network callbacks can stall requests.
+        """
         completed, self.ready = self.ready, []
         for identifier, url in completed:
             try:

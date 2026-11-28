@@ -10,8 +10,8 @@ from .discovery_manifest.records import (
     Artifact, Confidence, Kind, Manifest, Normalization, Protocol,
     Service, Source, SourceBundle, Stage, Status,
 )
-from .definitions import MAX_DOCUMENT, graphql_schema, openapi_document, openapi_operations
-from .operation_contracts import compile_operations
+from .definitions import MAX_API_DOCUMENT_BYTES, graphql_schema, openapi_document, openapi_operations
+from .operation_contracts import MAX_DOCUMENT_TOKENS, compile_operations
 
 
 @dataclass(slots=True)
@@ -91,9 +91,9 @@ def combined_operations(items: tuple[Artifact, ...], schema_sdl: str):
     schema-backed path must not infer missing server types from request samples."""
     definitions = {}
     for item in items:
-        if len(item.content.encode()) > MAX_DOCUMENT:
+        if len(item.content.encode()) > MAX_API_DOCUMENT_BYTES:
             raise BrowserError("Operation document exceeds the 8 MiB limit.")
-        document = parse(item.content, max_tokens=20000)
+        document = parse(item.content, max_tokens=MAX_DOCUMENT_TOKENS)
         for definition in document.definitions:
             if (
                 definition.kind not in {"fragment_definition", "operation_definition"}
@@ -117,7 +117,7 @@ def combined_operations(items: tuple[Artifact, ...], schema_sdl: str):
                 )
             definitions[key] = text
     text = "\n\n".join(definitions[key] for key in sorted(definitions)) + "\n"
-    document = parse(text, max_tokens=20000)
+    document = parse(text, max_tokens=MAX_DOCUMENT_TOKENS)
     names = [
         item.name.value
         for item in document.definitions
@@ -198,7 +198,7 @@ def normalize_service(target: Service, artifacts: ArtifactIndex) -> Service:
     source = artifacts.items[source_id]
     expected = Kind.OPENAPI if target.protocol is Protocol.OPENAPI else Kind.GRAPHQL_SCHEMA
     try:
-        if source.kind is not expected or len(source.content.encode()) > MAX_DOCUMENT:
+        if source.kind is not expected or len(source.content.encode()) > MAX_API_DOCUMENT_BYTES:
             raise BrowserError("Wrong schema kind or schema larger than 8 MiB.")
         if target.protocol is Protocol.OPENAPI:
             return normalize_openapi(target, source, artifacts)

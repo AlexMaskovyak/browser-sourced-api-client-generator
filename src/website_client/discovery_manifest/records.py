@@ -12,6 +12,9 @@ from .model import FORMAT, VERSION, PRODUCER, MAX_ARTIFACT_BYTES, endpoint_url, 
 from .validation import validate_bundle, validate_record
 
 
+SERVICE_ID_HEX_CHARACTERS = 16
+
+
 class Protocol(StrEnum):
     OPENAPI = "openapi"
     GRAPHQL = "graphql"
@@ -55,11 +58,13 @@ class Stage(StrEnum):
 
 
 def json_field(name, *, default=MISSING, omit_none=False):
+    """Declare a dataclass field with its JSON key and optional omission rule."""
     return field(default=default, metadata={"json": name, "omit_none": omit_none})
 
 
 @cache
 def record_types(cls):
+    """Resolve and cache record annotations used for recursive runtime type checks."""
     return get_type_hints(cls)
 
 
@@ -75,6 +80,7 @@ def matches(value, expected):
 
 
 def encode(value):
+    """Convert nested records, enums and tuples into their JSON-compatible values."""
     if isinstance(value, Record):
         return value.to_dict()
     if isinstance(value, StrEnum):
@@ -85,6 +91,7 @@ def encode(value):
 
 
 def decode(value, expected):
+    """Rebuild annotated tuples, records and enums from validated JSON values."""
     if get_origin(expected) is UnionType:
         if value is None and type(None) in get_args(expected):
             return None
@@ -105,6 +112,7 @@ class Record:
     SCHEMA: ClassVar[str]
 
     def __post_init__(self):
+        """Enforce exact annotated types and validate the serialized record against its schema."""
         for member in fields(self):
             if not matches(
                 getattr(self, member.name), record_types(type(self))[member.name]
@@ -114,6 +122,7 @@ class Record:
 
     @classmethod
     def validate_json(cls, value):
+        """Validate either the complete manifest or this record type's schema fragment."""
         if cls.SCHEMA == "":
             validate_bundle(value)
         else:
@@ -121,6 +130,7 @@ class Record:
 
     @classmethod
     def from_dict(cls, value):
+        """Validate JSON and construct a typed record using field aliases and recursive decoding."""
         cls.validate_json(value)
         values = {}
         for member in fields(cls):
@@ -132,6 +142,7 @@ class Record:
         return cls(**values)
 
     def to_dict(self):
+        """Serialize declared fields under their JSON names, honoring optional None omission."""
         result = {}
         for member in fields(self):
             value = getattr(self, member.name)
@@ -176,6 +187,7 @@ class Artifact(Record):
         locations: tuple[str, ...] = (), derived_from: tuple[str, ...] = (),
         producer: Producer | None = None,
     ):
+        """Build content-derived identifiers and sorted, deduplicated provenance for a new artifact."""
         if type(kind) is not Kind:
             raise BrowserError("Artifact kind must be a Kind value.")
         if type(name) is not str or type(content) is not str:
@@ -194,6 +206,7 @@ class Artifact(Record):
         )
 
     def __post_init__(self):
+        """Validate record structure, UTF-8 content size and the recorded content digest."""
         Record.__post_init__(self)
         if len(self.content.encode("utf-8")) > MAX_ARTIFACT_BYTES:
             raise BrowserError("Artifact exceeds the 32 MiB limit.")
@@ -228,16 +241,18 @@ class Service(Record):
         operations: tuple[str, ...] = (), confidence: Confidence = Confidence.EXTERNAL,
         identifier: str | None = None,
     ):
+        """Canonicalize the endpoint, derive a default ID and deduplicate operation references."""
         if type(protocol) is not Protocol:
             raise BrowserError("Service protocol must be a Protocol value.")
         endpoint = endpoint_url(endpoint)
         target = cls(
-            identifier if identifier is not None else "service-" + sha256(protocol.value + "\0" + endpoint)[:16],
+            identifier if identifier is not None else "service-" + sha256(protocol.value + "\0" + endpoint)[:SERVICE_ID_HEX_CHARACTERS],
             protocol, endpoint, schema, operations, confidence,
         )
         return replace(target, operation_artifacts=tuple(dict.fromkeys(operations)))
 
     def without_normalization(self):
+        """Restore the source schema reference and clear derived normalization results."""
         return replace(
             self, schema_artifact=self.source_schema_artifact or self.schema_artifact,
             source_schema_artifact=None, compiled_operations_artifact=None,
@@ -245,6 +260,7 @@ class Service(Record):
         )
 
     def __post_init__(self):
+        """Validate the record and require its stored endpoint to already be canonical HTTPS."""
         Record.__post_init__(self)
         if endpoint_url(self.endpoint) != self.endpoint:
             raise BrowserError("Service endpoint must be canonical HTTPS.")
@@ -289,6 +305,7 @@ class Manifest(Record):
         producer: Producer | None = None, *, created_at: str | None = None,
         source_bundles: tuple[SourceBundle, ...] | None = None,
     ):
+        """Build a discovery-stage manifest with default producer and UTC creation time when omitted."""
         return cls(
             FORMAT, VERSION, Stage.DISCOVERY,
             producer if producer is not None else DEFAULT_PRODUCER,

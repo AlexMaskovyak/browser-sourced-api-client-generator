@@ -2,11 +2,12 @@
 
 import argparse
 import json
+import os
 import sys
 
 from .browser import BrowserSession, BrowserError, origin
 from .capture import NetworkCapture
-from .discovery import import_har, new_output, publish
+from .discovery import DEFAULT_MAX_ENTRIES, MAX_CAPTURE_ENTRIES, import_har, new_output, publish
 
 
 def main(args=None):
@@ -18,10 +19,12 @@ def main(args=None):
     commands = parser.add_subparsers(dest="command", required=True)
     login = commands.add_parser(
         "login", aliases=["discover-link"],
-        help="Sign in and generate a client for the first eligible dashboard link.",
+        help="Sign in and generate a client for observed JSON reads and one dashboard link.",
         description="Open a temporary browser, sign in and complete verification codes there, "
         "then press Enter in the terminal when the dashboard is ready. The command selects one "
-        "eligible link, closes the browser and does not save the session. "
+        "eligible link and records natural JSON reads. It closes the temporary browser and "
+        "does not save its browser profile. Supported JSON reads reuse only this site's "
+        "confirmed session in a private directory outside the package. "
         "A working login client is written before the browser opens. Ctrl+C cancels.",
     )
     login.add_argument(
@@ -29,6 +32,9 @@ def main(args=None):
     )
     login.add_argument("--output", help="New directory for the login client (default: a new directory under ~/website-clients).")
     login.add_argument("--browser", choices=["chrome", "chromium"], default="chrome")
+    login.add_argument(
+        "--profile", help="Private directory for this site's reusable session, outside the generated package."
+    )
     login.add_argument(
         "--browser-path",
         help="Absolute path to an installed browser executable, if needed.",
@@ -53,7 +59,7 @@ def main(args=None):
     discover.add_argument(
         "--max-entries",
         type=int,
-        default=1000,
+        default=DEFAULT_MAX_ENTRIES,
         help="Maximum retained requests, 1 to 10000 (default 1000).",
     )
     discover.add_argument("--browser", choices=["chrome", "chromium"])
@@ -176,7 +182,10 @@ def main(args=None):
         if options.command == "discover":
             exploration_options = None
             if options.explore:
-                from .exploration import SiteExplorer, validate_exploration
+                from .exploration import (
+                    DEFAULT_MAX_PAGES, DEFAULT_MAX_ACTIONS, DEFAULT_MAX_DEPTH,
+                    DEFAULT_EXPLORE_SECONDS, SiteExplorer, validate_exploration,
+                )
 
                 if options.observe_seconds is not None:
                     raise BrowserError(
@@ -186,16 +195,16 @@ def main(args=None):
                 exploration_options = {
                     "max_pages": options.max_pages
                     if options.max_pages is not None
-                    else 20,
+                    else DEFAULT_MAX_PAGES,
                     "max_actions": options.max_actions
                     if options.max_actions is not None
-                    else 60,
+                    else DEFAULT_MAX_ACTIONS,
                     "max_depth": options.max_depth
                     if options.max_depth is not None
-                    else 3,
+                    else DEFAULT_MAX_DEPTH,
                     "duration_seconds": options.explore_seconds
                     if options.explore_seconds is not None
-                    else 120,
+                    else DEFAULT_EXPLORE_SECONDS,
                 }
                 validate_exploration(**exploration_options)
             elif any(
@@ -212,7 +221,7 @@ def main(args=None):
                 )
             output = new_output(options.output)
             automatic_report = None
-            if not 1 <= options.max_entries <= 10000:
+            if not 1 <= options.max_entries <= MAX_CAPTURE_ENTRIES:
                 raise BrowserError("--max-entries must be between 1 and 10000.")
             if options.auto and options.har:
                 raise BrowserError("--auto requires --url; HAR import stays offline.")
@@ -342,32 +351,80 @@ def main(args=None):
 
 
 def login_and_generate(options):
-    """Leave a runnable client before login, then add one link from the dashboard."""
+    """Leave a runnable client, then infer the dashboard's natural JSON reads."""
     from .login_generation import (
-        default_login_output, generate_login_client, project_snapshot, upgrade_login_client,
+        default_login_output,
+        generate_login_client,
+        project_snapshot,
+        upgrade_login_client,
     )
-    from .page_link import first_page_link
 
     output = new_output(options.output or default_login_output())
     report = generate_login_client(options.url, output)
     print(f"Login client written to {output}", file=sys.stderr, flush=True)
     origin(options.url)
     if not sys.stdin.isatty():
-        raise BrowserError("Login requires an interactive terminal, without piped input.")
+        raise BrowserError(
+            "Login requires an interactive terminal, without piped input."
+        )
 
     initial = project_snapshot(output)
-    with BrowserSession(options.url, options.browser, options.browser_path) as session:
+    result, link, captured = _capture_login(options, output)
+    if captured.definition is not None or link is not None:
+        report = upgrade_login_client(
+            options.url,
+            output,
+            link,
+            initial,
+            definition=captured.definition,
+            evidence=captured.evidence,
+        )
+    print(
+        json.dumps(
+            {
+                **result,
+                "sessionClosed": True,
+                "clientGenerated": True,
+                "linkedPath": link.path if link else None,
+                "operations": report["operations"],
+            }
+        )
+    )
+    return 0
+
+
+def _capture_login(options, output):
+    """Observe a fresh sign-in and save state only for accepted JSON operations."""
+    from .login_capture import LoginCapture
+    from .page_link import first_page_link
+    from .runtime_profile import profile_directory
+
+    profile = profile_directory(options.url, options.profile)
+    resolved_profile = profile.resolve()
+    if (
+        resolved_profile == output.resolve()
+        or resolved_profile in output.resolve().parents
+        or output.resolve() in resolved_profile.parents
+    ):
+        raise BrowserError(
+            "Keep the private session profile outside the generated client directory."
+        )
+    session = BrowserSession(
+        options.url,
+        options.browser,
+        options.browser_path or os.environ.get("WEBSITE_CLIENT_BROWSER_PATH"),
+    )
+    capture = LoginCapture(session)
+    session.observe_network(capture.event)
+    with session:
         result = session.confirm_login()
         dashboard, hrefs = session.dashboard_links()
         link = first_page_link(options.url, dashboard, hrefs)
+        captured = capture.finish()
+        if captured.definition is not None:
+            session.save_session_state(profile)
 
-    if link is not None:
-        report = upgrade_login_client(options.url, output, link, initial)
-    print(json.dumps({
-        **result, "sessionClosed": True, "clientGenerated": True,
-        "linkedPath": link.path if link else None, "operations": report["operations"],
-    }))
-    return 0
+    return result, link, captured
 
 
 def entrypoint():

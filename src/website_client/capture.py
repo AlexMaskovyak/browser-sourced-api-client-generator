@@ -4,11 +4,19 @@ from datetime import datetime, timezone
 import time
 
 from .browser import BrowserError, origin
-from .discovery import Discovery, MAX_BODY
+from .discovery import DEFAULT_MAX_ENTRIES, Discovery, MAX_CAPTURE_BODY_BYTES
+
+# Bound both the request count and retained body bytes while responses are in
+# flight. The browser buffer is separate from Python's pending request storage.
+MAX_PENDING_REQUESTS = 100
+MAX_PENDING_BODY_BYTES = 8 * MAX_CAPTURE_BODY_BYTES
+MAX_NETWORK_BUFFER_BYTES = 8 * MAX_CAPTURE_BODY_BYTES
+CAPTURE_DRAIN_SECONDS = 1
 
 
 class NetworkCapture:
-    def __init__(self, session, max_entries=1000, defer_bodies=False):
+    def __init__(self, session, max_entries=DEFAULT_MAX_ENTRIES, defer_bodies=False):
+        """Initialize bounded pending-request storage and optionally defer body reads to drain."""
         self.session = session
         self.connection = session._connection
         self.discovery = Discovery(max_entries)
@@ -19,6 +27,11 @@ class NetworkCapture:
         self.defer_bodies = defer_bodies
 
     def event(self, method, params):
+        """Pair browser request, response and completion events without replaying traffic.
+
+        Track allowed resource types from the website document origin, enforce pending
+        budgets and record redirects before their request IDs are reused.
+        """
         identifier = params.get("requestId")
         if not isinstance(identifier, str): return
         if method == "Network.requestWillBeSent":
@@ -35,8 +48,13 @@ class NetworkCapture:
                 self.discovery.add(previous)
             post = request.get("postData", "")
             size = len(post.encode()) if isinstance(post, str) else 0
-            if (len(self.pending) >= 100 or size > MAX_BODY or self.pending_bytes + size > 8 * MAX_BODY
-                    or len(self.discovery.entries) >= self.discovery.max_entries):
+            request_limit_reached = len(self.pending) >= MAX_PENDING_REQUESTS
+            body_limit_exceeded = (
+                size > MAX_CAPTURE_BODY_BYTES
+                or self.pending_bytes + size > MAX_PENDING_BODY_BYTES
+            )
+            capture_limit_reached = len(self.discovery.entries) >= self.discovery.max_entries
+            if request_limit_reached or body_limit_exceeded or capture_limit_reached:
                 self.discovery.omitted += 1
                 return
             self.pending_bytes += size
@@ -58,10 +76,16 @@ class NetworkCapture:
                 self._consume_finished()
 
     def drain(self):
+        """Dispatch queued browser events, then retrieve bodies for completed requests."""
         self.connection.pump()
         self._consume_finished()
 
     def _consume_finished(self):
+        """Remove completed requests, fetch bounded supported bodies and record sanitized entries.
+
+        Body retrieval failures retain response metadata and increment a separate failure
+        count; failed network loads are recorded without attempting body retrieval.
+        """
         completed, self.finished = self.finished, []
         for identifier, ended, failed in completed:
             entry = self.pending.pop(identifier, None)
@@ -74,7 +98,7 @@ class NetworkCapture:
                 try:
                     body = self.connection.call("Network.getResponseBody", {"requestId": identifier})
                     text = body.get("body", "")
-                    if not isinstance(text, str) or len(text.encode()) > MAX_BODY: raise ValueError()
+                    if not isinstance(text, str) or len(text.encode()) > MAX_CAPTURE_BODY_BYTES: raise ValueError()
                     content["text"] = text
                     if body.get("base64Encoded"): content["encoding"] = "base64"
                 except Exception: self.body_failures += 1
@@ -82,14 +106,19 @@ class NetworkCapture:
             self.discovery.add(entry)
 
     def run(self, input_stream=None, output_stream=None):
+        """Capture until terminal confirmation, briefly drain pending work and return discovery.
+
+        Always remove the listener, clear in-flight storage and best-effort disable network
+        events, including when the user cancels.
+        """
         self.connection.on_event = self.event
         try:
-            self.connection.call("Network.enable", {"maxTotalBufferSize": 8 * MAX_BODY, "maxResourceBufferSize": MAX_BODY, "maxPostDataSize": MAX_BODY})
+            self.connection.call("Network.enable", {"maxTotalBufferSize": MAX_NETWORK_BUFFER_BYTES, "maxResourceBufferSize": MAX_CAPTURE_BODY_BYTES, "maxPostDataSize": MAX_CAPTURE_BODY_BYTES})
             self.session.wait_for_enter(
                 "Capture started. Reload the page and browse the workflows to cover. "
                 "Press Enter here to save the HAR and definitions. Ctrl+C cancels.",
                 input_stream, output_stream, self.drain)
-            deadline = time.monotonic() + 1
+            deadline = time.monotonic() + CAPTURE_DRAIN_SECONDS
             while time.monotonic() < deadline:
                 self.drain()
                 if not self.pending: break

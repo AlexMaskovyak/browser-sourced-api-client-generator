@@ -8,7 +8,8 @@ from urllib.parse import urljoin
 
 from .browser import BrowserError, NAVIGATION_TIMEOUT_MILLISECONDS
 from .contracts import inspect_forms, FrontendContracts
-from .discovery import MAX_BODY, json_body, shape, operation
+from .capture import MAX_NETWORK_BUFFER_BYTES
+from .discovery import MAX_CAPTURE_BODY_BYTES, json_body, shape, operation
 from .exploration_policy import (
     clean_navigation,
     label,
@@ -30,14 +31,19 @@ MAX_FORMS_TOTAL = 100
 MAX_ELEMENTS = 200
 SETTLE_SECONDS = 0.3
 ACTION_TIMEOUT_MILLISECONDS = 3000
+MAX_EXPLORATION_PAGES = 100
+MAX_EXPLORATION_ACTIONS = 500
+MAX_EXPLORATION_DEPTH = 10
+MAX_EXPLORATION_SECONDS = 1800
 
 
 def validate_exploration(max_pages, max_actions, max_depth, duration_seconds):
+    """Reject page, action, depth and duration budgets outside supported exploration limits."""
     if (
-        not 1 <= max_pages <= 100
-        or not 1 <= max_actions <= 500
-        or not 0 <= max_depth <= 10
-        or not 1 <= duration_seconds <= 1800
+        not 1 <= max_pages <= MAX_EXPLORATION_PAGES
+        or not 1 <= max_actions <= MAX_EXPLORATION_ACTIONS
+        or not 0 <= max_depth <= MAX_EXPLORATION_DEPTH
+        or not 1 <= duration_seconds <= MAX_EXPLORATION_SECONDS
     ):
         raise BrowserError(
             "Exploration requires 1 to 100 pages, 1 to 500 actions, depth 0 to 10 and 1 to 1800 seconds."
@@ -53,6 +59,7 @@ class SiteExplorer:
         max_depth=DEFAULT_MAX_DEPTH,
         duration_seconds=DEFAULT_EXPLORE_SECONDS,
     ):
+        """Seed breadth-first navigation from the current page and initialize bounded report state."""
         validate_exploration(max_pages, max_actions, max_depth, duration_seconds)
         self.session = session
         self.start_url = session.current_url()
@@ -78,12 +85,18 @@ class SiteExplorer:
         self.current_depth = 0
 
     def _record(self, collection, item):
+        """Append a report item within its budget, otherwise count the omitted item."""
         if len(collection) < MAX_REPORT_ITEMS:
             collection.append(item)
         else:
             self.omitted += 1
 
     def _guard(self, route):
+        """Enforce request policy and control-navigation budgets before allowing browser traffic.
+
+        Abort excluded requests and retain only sanitized method, shape and declaration
+        evidence; blocked operations are never treated as verified API contracts.
+        """
         reason = request_allowed(route.request, self.session._origin)
         if (
             reason is None
@@ -120,6 +133,7 @@ class SiteExplorer:
             route.continue_()
 
     def _websocket(self, socket):
+        """Record an unsupported WebSocket channel without connecting it to its server."""
         self._record(
             self.blocked,
             {
@@ -134,6 +148,11 @@ class SiteExplorer:
         # can wait on that callback itself; context shutdown removes the client.
 
     def prepare(self):
+        """Install context traffic guards and replace the old tab before exploration.
+
+        Require service workers to be blocked so they cannot bypass interception; close
+        preexisting connections and reject subsequently opened popup tabs.
+        """
         if not self.session._block_service_workers:
             raise BrowserError(
                 "Exploration needs a fresh session with service workers blocked."
@@ -151,12 +170,16 @@ class SiteExplorer:
         context.on("page", self._popup)
 
     def _popup(self, page):
+        """Record and immediately close a newly opened page instead of exploring it."""
         self._record(self.skipped, {"kind": "popup", "reason": "popup_not_explored"})
         page.close()
 
     def _http_guard(self, route):
-        # Playwright handles concurrent API, worker and popup traffic. Native
-        # document interception also sees each redirect destination.
+        """Guard API, worker and popup traffic through Playwright context routing.
+
+        Leave this tab's document checks to CDP interception, which observes each
+        redirect destination before sending it.
+        """
         try:
             document_in_tab = (
                 route.request.is_navigation_request()
@@ -170,6 +193,7 @@ class SiteExplorer:
             self._guard(route)
 
     def event(self, method, params):
+        """Apply paused-document policy and forward network events to frontend contract collection."""
         if method == "Fetch.requestPaused":
             self._intercept(params)
         if self.frontend is not None:
@@ -178,6 +202,8 @@ class SiteExplorer:
     def _intercept(self, event):
         """Chrome pauses each request, including each redirect destination."""
         raw = event["request"]
+        # Adapt CDP event fields to the request interface shared with Playwright routes.
+        # The navigation callback reads this paused event without consulting live page state.
         request = SimpleNamespace(
             url=raw["url"],
             method=raw["method"],
@@ -190,6 +216,7 @@ class SiteExplorer:
         )
         identifier = event["requestId"]
         connection = self.session._connection
+        # Bind abort/continue callbacks to this paused request ID; neither sends a new request.
         paused = SimpleNamespace(
             request=request,
             abort=lambda _reason: connection.call(
@@ -232,9 +259,9 @@ class SiteExplorer:
         connection.call(
             "Network.enable",
             {
-                "maxTotalBufferSize": 8 * MAX_BODY,
-                "maxResourceBufferSize": MAX_BODY,
-                "maxPostDataSize": MAX_BODY,
+                "maxTotalBufferSize": MAX_NETWORK_BUFFER_BYTES,
+                "maxResourceBufferSize": MAX_CAPTURE_BODY_BYTES,
+                "maxPostDataSize": MAX_CAPTURE_BODY_BYTES,
             },
         )
         self._guard_installed = False
@@ -246,6 +273,7 @@ class SiteExplorer:
             self._context_guard_installed = False
 
     def _enable_interception(self):
+        """Capture the main frame ID and pause document requests before each navigation send."""
         connection = self.session._connection
         self.main_frame_id = connection.call("Page.getFrameTree")["frameTree"]["frame"][
             "id"
@@ -265,6 +293,7 @@ class SiteExplorer:
         self._guard_installed = True
 
     def _settle(self, capture):
+        """Briefly dispatch capture and frontend events without exceeding the exploration deadline."""
         deadline = min(self.deadline_seconds, time.monotonic() + SETTLE_SECONDS)
         while time.monotonic() < deadline:
             self.session._check()
@@ -272,6 +301,11 @@ class SiteExplorer:
             self.frontend.drain()
 
     def _inspect(self, observer, depth):
+        """Inventory bounded forms, schema links and visible same-origin navigation targets.
+
+        Deduplicate forms without reading values and queue new pages only within depth
+        and queue budgets; record excluded links with sanitized addresses.
+        """
         page = self.session._page
         forms, truncated = inspect_forms(page)
         if truncated:
@@ -321,6 +355,11 @@ class SiteExplorer:
             self.queue.append((target, depth + 1))
 
     def _controls(self):
+        """Yield visible enabled supported controls that pass submit and write-label exclusions.
+
+        Never select controls belonging to forms; identify unopened menus, tabs, pagination
+        and form-opening dialogs for guarded exploration.
+        """
         page = self.session._page
         controls = page.locator(
             'summary, [role="tab"], button[aria-expanded], button[aria-haspopup], button, [role="button"]'
@@ -390,6 +429,11 @@ class SiteExplorer:
             )
 
     def _walk_controls(self, capture, observer, depth):
+        """Open eligible controls within action/time budgets and inspect each resulting state.
+
+        Deduplicate actions by page/control, permitting pagination again after successful
+        network progress; stop when a control navigates to another page.
+        """
         while (
             len(self.actions) < self.max_actions
             and time.monotonic() < self.deadline_seconds
@@ -455,6 +499,11 @@ class SiteExplorer:
         self._inspect(observer, depth)
 
     def run(self, capture, observer):
+        """Visit queued pages breadth first, inspect supported controls and report bounded coverage.
+
+        Recover failed tabs without reusing detached targets; report blocked traffic and
+        unverified declarations alongside page, action and duration limits.
+        """
         self.deadline_seconds = time.monotonic() + self.duration_seconds
         self.frontend = FrontendContracts(
             self.session._connection, capture.discovery, self.session._origin
@@ -527,11 +576,11 @@ class SiteExplorer:
         }
 
     def freeze(self):
-        # Closing the explored tab ends scripts and pending navigations before
-        # schema probes run in separate tabs of the same authenticated context.
+        """End explored-page activity and remove HTTP guards before separate schema probe tabs run."""
         self._replace_tab(exploring=False)
 
     def close(self):
+        """Best-effort disable document interception and remove context HTTP/popup handlers."""
         try:
             if self._guard_installed:
                 self.session._connection.call("Fetch.disable")

@@ -11,6 +11,7 @@ from .records import Manifest
 
 
 def read_text(source, limit=MAX_BUNDLE_BYTES):
+    """Read bounded UTF-8 from a file, manifest directory or noninteractive stdin."""
     try:
         if str(source) == "-":
             if sys.stdin.isatty():
@@ -34,6 +35,7 @@ def read_text(source, limit=MAX_BUNDLE_BYTES):
 
 
 def read_manifest(source, limit=MAX_BUNDLE_BYTES) -> Manifest:
+    """Parse strict JSON from a bounded source and construct a validated Manifest."""
     try:
         value = json.loads(
             read_text(source, limit),
@@ -48,14 +50,17 @@ def read_manifest(source, limit=MAX_BUNDLE_BYTES) -> Manifest:
 
 
 def read_bundle(source, limit=MAX_BUNDLE_BYTES):
+    """Return a validated manifest as a legacy JSON-compatible dictionary."""
     return read_manifest(source, limit).to_dict()
 
 
 def reject_constant(_value):
+    """Reject nonstandard JSON constants such as NaN and Infinity during parsing."""
     raise ValueError("Non-standard JSON constant")
 
 
 def unique_object(pairs):
+    """Build a JSON object while rejecting duplicate keys that would hide earlier values."""
     result = {}
     for key, value in pairs:
         if key in result:
@@ -65,10 +70,12 @@ def unique_object(pairs):
 
 
 def write_bundle(value, output="-"):
+    """Validate a legacy dictionary before writing it through the manifest output path."""
     write_manifest(Manifest.from_dict(value), output)
 
 
 def write_manifest(manifest: Manifest, output="-"):
+    """Write canonical JSON to stdout or a new private file without overwriting existing output."""
     if type(manifest) is not Manifest:
         raise BrowserError("Output requires a validated Manifest record.")
     text = encoded(manifest.to_dict())

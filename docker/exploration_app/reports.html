@@ -1,0 +1,11 @@
+<h1>Reports</h1>
+<button type="button" aria-haspopup="dialog"
+        onclick="document.getElementById('expense-form').hidden=false">New expense</button>
+<form id="expense-form" hidden method="post" action="/items" enctype="multipart/form-data">
+  <input name="name" required maxlength="80" value="do-not-export-form-value">
+  <input name="csrf" type="hidden" value="do-not-export-hidden-token">
+  <input name="receipt" type="file" accept="application/pdf" required>
+  <button type="submit" aria-haspopup="menu">Create item</button>
+</form>
+<a role="tab" href="/reports/details">Report details</a>
+<script src="/reports-runtime.js"></script>

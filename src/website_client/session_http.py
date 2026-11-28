@@ -8,6 +8,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from .browser import BrowserError, BrowserSession, origin
+from .http_response import decoded_response
 
 BYTES_PER_MEBIBYTE = 1024 * 1024
 # Bound the memory used by one endpoint call, independently in each direction.
@@ -44,11 +45,6 @@ MANAGED_HEADERS = {
     "referer",
     "transfer-encoding",
 }
-DECODED_RESPONSE_HEADERS = {
-    "content-encoding",
-    "content-length",
-    "transfer-encoding",
-}
 
 
 def canonical(url):
@@ -77,6 +73,11 @@ class BrowserLoginTransport(httpx.BaseTransport):
         browser_path=None,
         session_headers=(),
     ):
+        """Validate endpoint/login origins and selected headers without launching a browser.
+
+        Initialize single-request state; normal construction owns the session created at
+        context entry, while for_session changes that ownership for an existing session.
+        """
         self._origin = origin(endpoint)
         self._login_url = login_url or endpoint
         self._login_origin = origin(self._login_url)
@@ -99,6 +100,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
         self._used = False
 
     def __repr__(self):
+        """Return a fixed description without exposing endpoint or observed credential values."""
         return "<BrowserLoginTransport temporary; credentials not exported>"
 
     @classmethod
@@ -277,8 +279,6 @@ class BrowserLoginTransport(httpx.BaseTransport):
         )
 
     def _request_headers(self, request, event):
-        # Preserve native cookies and browser identity. Typed methods supply
-        # content headers, but cannot replace browser-managed session headers.
         """Combine native browser headers with scoped session and typed request headers.
 
         Keep browser identity/cookies under browser control. Supply application origin
@@ -369,18 +369,8 @@ class BrowserLoginTransport(httpx.BaseTransport):
             {"requestId": event["requestId"], "errorReason": "Aborted"},
         )
 
-        # Chrome already decoded the body. Removing these headers prevents
-        # HTTPX from decompressing it again or using the original wire length.
-        headers = [
-            (item["name"], item["value"])
-            for item in event.get("responseHeaders", [])
-            if item["name"].lower() not in DECODED_RESPONSE_HEADERS
-        ]
-        return httpx.Response(
-            int(event["responseStatusCode"]),
-            headers=headers,
-            content=response_body_bytes,
-            request=request,
+        return decoded_response(
+            request, int(event["responseStatusCode"]), event.get("responseHeaders", []), response_body_bytes
         )
 
     def _wait_for_response(self):
@@ -466,4 +456,5 @@ class BrowserLoginTransport(httpx.BaseTransport):
             self._headers.clear()
 
     def __exit__(self, *_args):
+        """Clear transport state and close its owned resources on context exit."""
         self.close()

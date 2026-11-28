@@ -13,6 +13,7 @@ from .definitions import openapi_document, graphql_schema
 
 
 def locations(values):
+    """Return sorted unique valid endpoint locations, dropping unusable observations."""
     result = []
     for value in values:
         try:
@@ -23,6 +24,11 @@ def locations(values):
 
 
 def capture_manifest(discovery, files) -> Manifest:
+    """Build artifact provenance and service choices from captured definitions and operations.
+
+    Published OpenAPI servers determine addresses; unresolved definitions remain unbound.
+    GraphQL schemas and operations attach only to their observed endpoint locations.
+    """
     artifacts: dict[str, Artifact] = {}
     targets: dict[str, Service] = {}
     gql_endpoints = locations(discovery.graphql_endpoints)

@@ -7,7 +7,11 @@ from urllib.parse import parse_qs, unquote, urljoin, urlsplit, urlunsplit
 from graphql import get_operation_ast, parse
 
 from .browser import BrowserError, origin
-from .discovery import AUTH, MAX_BODY, route
+from .discovery import AUTH, MAX_CAPTURE_BODY_BYTES, route
+from .operation_contracts import MAX_DOCUMENT_TOKENS
+
+MAX_CONTROL_LABEL_CHARACTERS = 120
+MAX_GRAPHQL_BATCH_OPERATIONS = 20
 
 WRITE_WORDS = re.compile(
     r"(?:^|[^a-z])(delete|remove|submit|save|create|approve|reject|pay|purchase|checkout|cancel|send|upload|signout|logout|unsubscribe|disconnect|revoke)(?:$|[^a-z])",
@@ -66,7 +70,7 @@ def safe_address(url):
 
 def label(value):
     """Retain useful control words, removing common personal identifiers."""
-    text = re.sub(r"\s+", " ", value or "").strip()[:120]
+    text = re.sub(r"\s+", " ", value or "").strip()[:MAX_CONTROL_LABEL_CHARACTERS]
     text = re.sub(r"[\w.+-]+@[\w.-]+", "[email]", text)
     return re.sub(r"\d+|[a-f0-9]{24,}", "[value]", text, flags=re.I)
 
@@ -76,13 +80,13 @@ def graphql_read(payload):
     if isinstance(payload, list):
         return (
             bool(payload)
-            and len(payload) <= 20
+            and len(payload) <= MAX_GRAPHQL_BATCH_OPERATIONS
             and all(graphql_read(item) for item in payload)
         )
     if not isinstance(payload, dict) or not isinstance(payload.get("query"), str):
         return False
     try:
-        document = parse(payload["query"], max_tokens=20_000)
+        document = parse(payload["query"], max_tokens=MAX_DOCUMENT_TOKENS)
         selected = get_operation_ast(document, payload.get("operationName"))
         return selected is not None and selected.operation.value == "query"
     except Exception:
@@ -129,7 +133,7 @@ def request_allowed(request, allowed_origin):
         if request.method != "POST":
             return "write_method"
         body = request.post_data or ""
-        if len(body.encode()) > MAX_BODY:
+        if len(body.encode()) > MAX_CAPTURE_BODY_BYTES:
             return "unmodeled_post"
         return None if graphql_read(json.loads(body)) else "write_or_unmodeled_post"
     except Exception:

@@ -16,6 +16,7 @@ SCHEMA_PATH = Path(__file__).parent.parent / "schemas" / "discovery-bundle-v1.sc
 
 
 def encoded(value):
+    """Serialize JSON with stable key order and a trailing newline, rejecting non-finite numbers."""
     return (
         json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False)
         + "\n"
@@ -23,14 +24,17 @@ def encoded(value):
 
 
 def sha256(text):
+    """Return the hexadecimal SHA-256 digest of UTF-8 text."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def digest(bundle):
+    """Hash the canonical JSON representation used to identify a source bundle."""
     return sha256(encoded(bundle))
 
 
 def endpoint_url(url):
+    """Validate and canonicalize an HTTPS endpoint, rejecting query values."""
     origin(url)
     parsed = urlsplit(url)
     if parsed.query:
@@ -44,6 +48,7 @@ def endpoint_url(url):
 
 
 def observed_endpoint(url):
+    """Remove query values and fragments, then canonicalize the observed route as an endpoint."""
     from ..discovery import route
 
     parsed = urlsplit(url)

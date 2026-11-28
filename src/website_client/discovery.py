@@ -16,9 +16,21 @@ import yaml
 
 from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
+from .operation_contracts import MAX_DOCUMENT_TOKENS
 
-MAX_BODY = 1024 * 1024
-MAX_HAR = 32 * 1024 * 1024
+MAX_CAPTURE_BODY_BYTES = 1024 * 1024
+ENDPOINT_ID_HEX_CHARACTERS = 12
+MAX_HAR_BYTES = 32 * 1024 * 1024
+DEFAULT_MAX_ENTRIES = 1000
+MAX_CAPTURE_ENTRIES = 10_000
+# Use the same traversal budget for inferred shapes and their redacted samples,
+# so deeply nested or wide responses cannot inflate the portable report.
+MAX_SAMPLE_NESTING_DEPTH = 16
+MAX_SAMPLE_ARRAY_ITEMS = 20
+MAX_SAMPLE_OBJECT_FIELDS = 100
+MIN_ANONYMIZED_SEGMENT_CHARACTERS = 32
+MAX_HTTP_VERSION_CHARACTERS = 16
+MAX_ENTRY_DURATION_MILLISECONDS = 3_600_000
 AUTH = re.compile(r"(?:^|[/_.-])(login|log_in|sign_in|signin|sign-in|oauth|token|password|credential|authorize|authentication|session)(?:$|[/_.-])", re.I)
 AUTH_OPERATION = re.compile(r"auth|token|password|credential|session|log.?in|sign.?in", re.I)
 FIELD = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,127}$")
@@ -27,9 +39,14 @@ UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f-]{27,}$", re.I)
 
 
 def route(url):
+    """Validate a nonauthentication URL and replace likely identifier segments with parameters.
+
+    Return its HTTPS base, sanitized path and parameter names without query values.
+    """
     origin(url)
     parsed = urlsplit(url)
-    if AUTH.search(parsed.path): raise ValueError()
+    if AUTH.search(parsed.path):
+        raise ValueError()
     segments, parameters = [], []
     for index, raw in enumerate(parsed.path.split("/")):
         segment = unquote(raw)
@@ -40,7 +57,7 @@ def route(url):
             segment.isdigit()
             or UUID.match(segment)
             or HEX_RECORD_ID.fullmatch(segment)
-            or len(segment) >= 32
+            or len(segment) >= MIN_ANONYMIZED_SEGMENT_CHARACTERS
             or "@" in segment
         ):
             name = f"id_{index}"
@@ -53,76 +70,189 @@ def route(url):
 
 
 def safe_query(url):
+    """Return unique valid query field names, excluding authentication-related names and values."""
     return sorted({key for key, _value in parse_qsl(urlsplit(url).query) if FIELD.fullmatch(key) and not AUTH.search(key)})
 
 
 def mime(value):
+    """Normalize a valid media type, falling back to application/octet-stream."""
     result = str(value or "").split(";", 1)[0].strip().lower()
     return result if re.fullmatch(r"[a-z0-9.+-]+/[a-z0-9.+-]+", result) else "application/octet-stream"
 
 
+def _sample_fields(value):
+    """Yield valid field names only within the bounded prefix of a sampled object."""
+    return (
+        (name, field_value)
+        for name, field_value in list(value.items())[:MAX_SAMPLE_OBJECT_FIELDS]
+        if FIELD.fullmatch(name)
+    )
+
+
 def shape(value, depth=0):
-    if depth > 16: return {}
-    if value is None: return {"type": "null"}
-    if isinstance(value, bool): return {"type": "boolean"}
-    if isinstance(value, int): return {"type": "integer"}
-    if isinstance(value, float): return {"type": "number"}
-    if isinstance(value, str): return {"type": "string"}
+    """Infer bounded JSON type structure from samples without asserting field requirements."""
+    if depth > MAX_SAMPLE_NESTING_DEPTH:
+        return {}
+    if value is None:
+        return {"type": "null"}
+    if isinstance(value, bool):
+        return {"type": "boolean"}
+    if isinstance(value, int):
+        return {"type": "integer"}
+    if isinstance(value, float):
+        return {"type": "number"}
+    if isinstance(value, str):
+        return {"type": "string"}
     if isinstance(value, list):
-        types = {json.dumps(shape(item, depth + 1), sort_keys=True) for item in value[:20]}
-        items = {} if not types else json.loads(next(iter(types))) if len(types) == 1 else {"anyOf": [json.loads(item) for item in sorted(types)]}
+        types = {
+            json.dumps(shape(item, depth + 1), sort_keys=True)
+            for item in value[:MAX_SAMPLE_ARRAY_ITEMS]
+        }
+        if not types:
+            items = {}
+        elif len(types) == 1:
+            items = json.loads(next(iter(types)))
+        else:
+            items = {"anyOf": [json.loads(item) for item in sorted(types)]}
         return {"type": "array", "items": items}
     if isinstance(value, dict):
-        return {"type": "object", "properties": {key: shape(item, depth + 1) for key, item in list(value.items())[:100] if FIELD.fullmatch(key)}}
+        return {
+            "type": "object",
+            "properties": {
+                key: shape(item, depth + 1) for key, item in _sample_fields(value)
+            },
+        }
     return {}
 
 
 def redact(value, depth=0):
-    if depth > 16: return None
-    if isinstance(value, dict): return {key: redact(item, depth + 1) for key, item in list(value.items())[:100] if FIELD.fullmatch(key)}
-    if isinstance(value, list): return [redact(item, depth + 1) for item in value[:20]]
-    if isinstance(value, bool): return False
-    if isinstance(value, int): return 0
-    if isinstance(value, float): return 0.0
+    """Replace scalar values with type-preserving placeholders within the sampling budget."""
+    if depth > MAX_SAMPLE_NESTING_DEPTH:
+        return None
+    if isinstance(value, dict):
+        return {key: redact(item, depth + 1) for key, item in _sample_fields(value)}
+    if isinstance(value, list):
+        return [redact(item, depth + 1) for item in value[:MAX_SAMPLE_ARRAY_ITEMS]]
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return 0
+    if isinstance(value, float):
+        return 0.0
     return None if value is None else "[REDACTED]"
 
 
 def json_body(raw):
-    if not isinstance(raw, str) or len(raw.encode()) > MAX_BODY: return None
-    try: return json.loads(raw)
-    except (ValueError, RecursionError): return None
+    """Parse bounded JSON text, returning None for invalid, oversized or deeply nested input."""
+    if not isinstance(raw, str) or len(raw.encode()) > MAX_CAPTURE_BODY_BYTES:
+        return None
+    try:
+        return json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
 
 
 class LiteralCheck(Visitor):
     found = False
 
     def enter(self, node, *_args):
-        if node.kind in {"string_value", "int_value", "float_value", "enum_value", "boolean_value"}:
+        """Flag GraphQL scalar literals so documents containing values are not exported."""
+        if node.kind in {
+            "string_value",
+            "int_value",
+            "float_value",
+            "enum_value",
+            "boolean_value",
+        }:
             self.found = True
 
 
 def operation(payload):
-    if not isinstance(payload, dict) or not isinstance(payload.get("query"), str): return None
+    """Describe one selected named, nonauthentication GraphQL operation.
+
+    Reject ambiguous or invalid documents; preserve variable types but omit exported
+    document text whenever any definition contains a scalar literal.
+    """
+    if not isinstance(payload, dict) or not isinstance(payload.get("query"), str):
+        return None
     text = payload["query"]
-    if len(text.encode()) > MAX_BODY: return None
+    if len(text.encode()) > MAX_CAPTURE_BODY_BYTES:
+        return None
     try:
-        document = parse(text, max_tokens=20000)
-        operations = [item for item in document.definitions if item.kind == "operation_definition"]
-        if any(item.name is None for item in operations): return None
+        document = parse(text, max_tokens=MAX_DOCUMENT_TOKENS)
+        operations = [
+            item for item in document.definitions if item.kind == "operation_definition"
+        ]
+        if any(item.name is None for item in operations):
+            return None
         name = payload.get("operationName")
-        selected = next((item for item in operations if item.name and item.name.value == name), None) if name else operations[0] if len(operations) == 1 else None
-        if selected is None or selected.name is None or AUTH_OPERATION.search(selected.name.value): return None
+        if name:
+            selected = next(
+                (item for item in operations if item.name and item.name.value == name),
+                None,
+            )
+        elif len(operations) == 1:
+            selected = operations[0]
+        else:
+            # Multiple operations require an explicit operationName to choose safely.
+            selected = None
+        if (
+            selected is None
+            or selected.name is None
+            or AUTH_OPERATION.search(selected.name.value)
+        ):
+            return None
         checker = LiteralCheck()
         visit(document, checker)
-        return {"name": selected.name.value, "kind": selected.operation.value,
-                "document": None if checker.found else print_ast(document),
-                "variables": {item.variable.name.value: print_ast(item.type) for item in selected.variable_definitions}}
-    except Exception: return None
+        return {
+            "name": selected.name.value,
+            "kind": selected.operation.value,
+            "document": None if checker.found else print_ast(document),
+            "variables": {
+                item.variable.name.value: print_ast(item.type)
+                for item in selected.variable_definitions
+            },
+        }
+    except Exception:
+        return None
+
+
+def _contains_graphql_query(payload):
+    """Detect a query key in a single payload or batched payload without validating its syntax."""
+    if isinstance(payload, list):
+        return any(isinstance(item, dict) and "query" in item for item in payload)
+    return isinstance(payload, dict) and "query" in payload
+
+
+def _response_body(content, content_type):
+    """Decode bounded base64 content and parse JSON or YAML when supported.
+
+    Return parsed data and source text; an unreadable body can still contribute
+    response status and media-type evidence.
+    """
+    raw_text = content.get("text", "")
+    if content.get("encoding") == "base64" and isinstance(raw_text, str):
+        if len(raw_text) <= MAX_CAPTURE_BODY_BYTES:
+            try:
+                raw_text = base64.b64decode(raw_text, validate=True).decode()
+            except ValueError:
+                raw_text = ""
+
+    body = json_body(raw_text)
+    if body is None and "yaml" in content_type and isinstance(raw_text, str):
+        if len(raw_text.encode()) <= MAX_CAPTURE_BODY_BYTES:
+            try:
+                body = yaml.safe_load(raw_text)
+            except Exception:
+                # An unreadable body still supplies the HTTP status and content type.
+                pass
+    return body, raw_text
 
 
 class Discovery:
-    def __init__(self, max_entries=1000):
-        if not isinstance(max_entries, int) or not 1 <= max_entries <= 10000:
+    def __init__(self, max_entries=DEFAULT_MAX_ENTRIES):
+        """Validate the entry limit and initialize sanitized observations and definition provenance."""
+        if not isinstance(max_entries, int) or not 1 <= max_entries <= MAX_CAPTURE_ENTRIES:
             raise BrowserError("--max-entries must be between 1 and 10000.")
         self.max_entries = max_entries
         self.entries = []
@@ -139,6 +269,11 @@ class Discovery:
         self.seen = 0
 
     def add(self, entry):
+        """Sanitize one observed exchange and accumulate inferred endpoint and schema evidence.
+
+        Strip headers, cookies and values before retaining HAR entries. Invalid or over-limit
+        observations count as omissions; successful responses may supply real definitions.
+        """
         self.seen += 1
         if len(self.entries) >= self.max_entries:
             self.omitted += 1
@@ -155,22 +290,15 @@ class Discovery:
                 parts = dict(parse_qsl(urlsplit(request["url"]).query))
                 if "query" in parts: payload = parts
             graphql = operation(payload)
-            graphql_unknown = not graphql and (isinstance(payload, dict) and "query" in payload
-                or isinstance(payload, list) and any(isinstance(item, dict) and "query" in item for item in payload))
+            graphql_unknown = not graphql and _contains_graphql_query(payload)
             if graphql or graphql_unknown:
                 self.graphql_endpoints.add(request["url"])
             content = response.get("content", {})
-            raw = content.get("text", "")
-            if content.get("encoding") == "base64" and isinstance(raw, str) and len(raw) <= MAX_BODY:
-                try: raw = base64.b64decode(raw, validate=True).decode()
-                except Exception: raw = ""
-            body = json_body(raw)
             status = int(response.get("status", 0))
-            if not 0 <= status <= 599: raise ValueError()
+            if not 0 <= status <= 599:
+                raise ValueError()
             response_mime = mime(content.get("mimeType"))
-            if body is None and "yaml" in response_mime and isinstance(raw, str) and len(raw.encode()) <= MAX_BODY:
-                try: body = yaml.safe_load(raw)
-                except Exception: pass
+            body, raw = _response_body(content, response_mime)
             key = (base, path, method, graphql["name"] if graphql else "")
             endpoint = self.endpoints.setdefault(key, {"origin": base, "path": path, "method": method,
                 "queryParameters": [], "pathParameters": path_params, "responses": {}, "observations": 0,
@@ -187,8 +315,8 @@ class Discovery:
                 self.document_sources.setdefault(digest, set()).add(request["url"])
             safe_url = base + quote(path, safe="/%-._~")
             if query_names: safe_url += "?" + urlencode([(key, "[REDACTED]") for key in query_names])
-            request_version = str(request.get("httpVersion", ""))[:16]
-            response_version = str(response.get("httpVersion", ""))[:16]
+            request_version = str(request.get("httpVersion", ""))[:MAX_HTTP_VERSION_CHARACTERS]
+            response_version = str(response.get("httpVersion", ""))[:MAX_HTTP_VERSION_CHARACTERS]
             versions = {"HTTP/1.0", "HTTP/1.1", "HTTP/2.0", "HTTP/3.0"}
             safe_request = {"method": method, "url": safe_url, "httpVersion": request_version if request_version in versions else "", "headers": [], "cookies": [],
                             "queryString": [{"name": key, "value": "[REDACTED]"} for key in query_names], "headersSize": -1, "bodySize": -1}
@@ -202,28 +330,46 @@ class Discovery:
                              "content": {"size": 0, "mimeType": response_mime}}
             if body is not None: safe_response["content"]["text"] = json.dumps(redact(body))
             safe_response["content"]["size"] = len(safe_response["content"].get("text", "").encode())
-            duration = max(0, min(float(entry.get("time", 0)), 3600000))
+            duration = max(0, min(float(entry.get("time", 0)), MAX_ENTRY_DURATION_MILLISECONDS))
             try: started = datetime.fromisoformat(entry["startedDateTime"]).isoformat()
             except Exception: started = datetime.now(timezone.utc).isoformat()
             self.entries.append({"startedDateTime": started, "time": duration,
                 "request": safe_request, "response": safe_response, "cache": {},
                 "timings": {"send": 0, "wait": duration, "receive": 0}, "_timingsEstimated": True, "_sanitized": True})
-            if 200 <= status < 300 and isinstance(body, dict): self._definition(body, request["url"])
-            elif 200 <= status < 300 and body is None and isinstance(raw, str) and len(raw.encode()) <= MAX_BODY and ("graphql" in response_mime or urlsplit(request["url"]).path.endswith((".graphql", ".gql"))):
-                try:
-                    text = graphql_schema(raw)
-                    self.record_definition("graphql-schema", text, request["url"])
-                except BrowserError: self.failures += 1
+            if 200 <= status < 300:
+                self._record_response_definition(request["url"], response_mime, body, raw)
         except Exception:
             self.omitted += 1
 
+    def _record_response_definition(self, url, content_type, parsed_body, raw_text):
+        """Inspect successful parsed documents or bounded GraphQL schema text for definitions."""
+        if isinstance(parsed_body, dict):
+            self._definition(parsed_body, url)
+            return
+        if parsed_body is not None or not isinstance(raw_text, str):
+            return
+
+        has_graphql_suffix = urlsplit(url).path.endswith((".graphql", ".gql"))
+        if "graphql" not in content_type and not has_graphql_suffix:
+            return
+        if len(raw_text.encode()) > MAX_CAPTURE_BODY_BYTES:
+            return
+
+        try:
+            schema = graphql_schema(raw_text)
+            self.record_definition("graphql-schema", schema, url)
+        except BrowserError:
+            self.failures += 1
+
     def record_definition(self, kind, text, location=None):
+        """Deduplicate normalized definition text by kind/hash and retain its source locations."""
         key = (kind, hashlib.sha256(text.encode()).hexdigest())
         self.definitions[key] = text
         if location:
             self.definition_sources.setdefault(key, set()).add(location)
 
     def _definition(self, body, location=None):
+        """Recognize and validate OpenAPI or GraphQL introspection objects, counting invalid definitions."""
         try:
             if "openapi" in body:
                 value = openapi_document(body)
@@ -235,7 +381,29 @@ class Discovery:
         except BrowserError:
             self.failures += 1
 
+    def har_text(self):
+        """Serialize already sanitized exchanges without invoking shape inference."""
+        return json.dumps(
+            {
+                "log": {
+                    "version": "1.2",
+                    "creator": {
+                        "name": "browser-sourced-api-client-generator",
+                        "version": "0.1.0",
+                    },
+                    "entries": self.entries,
+                    "_sanitized": True,
+                }
+            },
+            indent=2,
+        ) + "\n"
+
     def files(self, source):
+        """Assemble sanitized HAR, inferred REST schemas, real definitions and coverage reporting.
+
+        Keep GraphQL documents individually and combine them only when named definitions
+        do not conflict; inferred shapes never claim complete or live-verified coverage.
+        """
         endpoints = list(self.endpoints.values())
         groups = {}
         for endpoint in endpoints:
@@ -243,7 +411,7 @@ class Discovery:
             spec = groups.setdefault(endpoint["origin"], {"openapi": "3.1.0", "info": {"title": "Observed API", "version": "0.0.0"},
                 "servers": [{"url": endpoint["origin"]}], "paths": {}, "x-discovery-inferred": True,
                 "x-discovery-limitations": "Observed traffic only. Shapes are inferred, required fields and completeness are unknown."})
-            digest = hashlib.sha256((endpoint["method"] + endpoint["path"]).encode()).hexdigest()[:12]
+            digest = hashlib.sha256((endpoint["method"] + endpoint["path"]).encode()).hexdigest()[:ENDPOINT_ID_HEX_CHARACTERS]
             parameters = [{"name": key, "in": "path", "required": True, "schema": {"type": "string"}} for key in endpoint["pathParameters"]]
             parameters += [{"name": key, "in": "query", "required": False, "schema": {"type": "string"}} for key in endpoint["queryParameters"]]
             item = {"operationId": endpoint["method"].lower() + "_" + digest, "parameters": parameters,
@@ -251,7 +419,7 @@ class Discovery:
             if endpoint.get("requestBodyUnmodeled"): item["x-discovery-request-body-unmodeled"] = True
             if "requestSchema" in endpoint: item["requestBody"] = {"required": False, "content": {"application/json": {"schema": endpoint["requestSchema"]}}}
             spec["paths"].setdefault(endpoint["path"], {})[endpoint["method"].lower()] = item
-        files = {"capture.har": json.dumps({"log": {"version": "1.2", "creator": {"name": "browser-sourced-api-client-generator", "version": "0.1.0"}, "entries": self.entries, "_sanitized": True}}, indent=2) + "\n"}
+        files = {"capture.har": self.har_text()}
         for index, spec in enumerate(groups.values(), 1):
             openapi_document(spec)
             files[f"openapi-inferred-{index:04}.json"] = json.dumps(spec, indent=2) + "\n"
@@ -279,10 +447,11 @@ class Discovery:
         return files
 
 
-def import_har(path, max_entries=1000):
+def import_har(path, max_entries=DEFAULT_MAX_ENTRIES):
+    """Load a size-bounded HAR and pass each exchange through the discovery sanitizer."""
     try:
         from .discovery_manifest import read_text
-        document = json.loads(read_text(path, MAX_HAR))
+        document = json.loads(read_text(path, MAX_HAR_BYTES))
         entries = document["log"]["entries"]
         if not isinstance(entries, list): raise ValueError()
     except Exception:
@@ -293,6 +462,7 @@ def import_har(path, max_entries=1000):
 
 
 def new_output(path):
+    """Resolve an unused output path whose parent exists, without creating any files."""
     path = Path(path).expanduser().absolute()
     if os.path.lexists(path): raise BrowserError("Output already exists. Choose a new directory.")
     if not path.parent.is_dir(): raise BrowserError("The output parent directory must already exist.")
@@ -300,6 +470,11 @@ def new_output(path):
 
 
 def publish(path, files):
+    """Create a private output directory and exclusive files without overwriting existing paths.
+
+    On a write failure leave partial output available for inspection and report a bounded
+    error rather than silently removing evidence.
+    """
     path = new_output(path)
     path.mkdir(mode=0o700)
     try:
