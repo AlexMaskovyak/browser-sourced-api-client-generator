@@ -1,0 +1,205 @@
+"""Independent pagination acceptance: natural browser discovery and installed live reads."""
+
+import copy
+import json
+import os
+import ssl
+import subprocess
+from pathlib import Path
+from urllib.parse import urlencode, urlsplit
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from .support import BROWSER_PATH, GeneratedApplication, install_application, resolve_local_schema
+
+
+@pytest.fixture
+def pagination_site(tmp_path, monkeypatch):
+    """Serve two disposable HTTPS pages and retain every request even when an assertion fails."""
+    if not Path("/work/docker/test-chromium.sh").is_file():
+        pytest.skip("Requires the installed-wheel Chromium test container")
+    monkeypatch.syspath_prepend("/work/docker")
+    from pagination_site import PaginationSite
+    from test_login import assert_container_environment
+
+    assert_container_environment()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    site = PaginationSite(tmp_path)
+    try:
+        yield site
+    finally:
+        site.save_requests(tmp_path / "pagination-requests.json")
+        site.close()
+
+
+def test_fixture_pagination_requires_mfa_and_accepts_only_current_cursor(pagination_site, tmp_path):
+    """Two authenticated pages have ordered nested records; password-only, unknown and stale cursors fail."""
+    site = pagination_site
+    trust = ssl.create_default_context(cafile=str(tmp_path / "ca.crt"))
+    with httpx.Client(base_url=site.url.rsplit("/", 1)[0], verify=trust) as client:
+        assert client.get("/messages").status_code == 401
+        assert client.post("/login", data={key: site.secrets[key] for key in ("username", "password")}).status_code == 303
+        assert client.get("/messages").status_code == 401
+        assert client.post("/mfa", data={"code": "incorrect"}).status_code == 401
+        assert client.get("/messages").status_code == 401
+        assert client.post("/mfa", data={"code": site.secrets["code"]}).status_code == 303
+
+        first = client.get("/messages")
+        cursor = first.json()["next_cursor"]
+        second = client.get("/messages", params={"cursor": cursor})
+        assert [first.json(), second.json()] == site.pages
+        assert first.status_code == second.status_code == 200
+        assert second.json()["next_cursor"] is None
+        assert client.get("/messages", params={"cursor": "invented"}).status_code == 400
+        site.replace_pages("Changed backend")
+        assert site.pages[0]["next_cursor"] != cursor
+        assert client.get("/messages", params={"cursor": cursor}).status_code == 400
+        assert client.get("/messages").json() == site.pages[0]
+        for path in ("/openapi.json", "/swagger.json", "/api-docs", "/graphql"):
+            assert client.get(path).status_code == 404
+        site.sessions_active = False
+        assert client.get("/messages").status_code == 401
+
+
+@pytest.mark.parametrize("interface", ["python", "cli"])
+def test_installed_pagination_reads_fresh_pages_using_returned_cursor(pagination_site, tmp_path, interface):
+    """Each installed interface reads changed nested records in two authenticated calls after browser closure."""
+    site = pagination_site
+    generated = generate_from_dashboard(site, tmp_path)
+    assert_pagination_capture(generated.project_directory)
+    assert_pagination_inference(generated.project_directory)
+    application = install_application(generated, tmp_path, consumer_filename="consume_pages.py")
+    observed_cursor = site.pages[0]["next_cursor"]
+    login_counts = site.counts.copy()
+    site.replace_pages(f"Fresh {interface} {uuid4()}")
+    expected_pages = copy.deepcopy(site.pages)
+    assert expected_pages[0]["next_cursor"] != observed_cursor
+    requests_before = len(site.page_requests)
+
+    actual_pages = consume_pages(application, interface)
+
+    assert_page_pair(site.page_requests[requests_before:], expected_pages)
+    assert actual_pages == expected_pages
+    expected_records = [item for page in expected_pages for item in page["items"]]
+    actual_records = [item for page in actual_pages for item in page["items"]]
+    assert actual_records == expected_records
+    assert actual_pages[1]["next_cursor"] is None
+    assert site.counts == login_counts, "Installed pagination reopened browser sign-in or the dashboard."
+
+
+def generate_from_dashboard(site, tmp_path):
+    """Confirm normal sign-in, then require the generator itself to activate Next before closing its browser."""
+    from terminal_command import Command, eventually
+    from test_login import assert_no_credentials, complete_login
+
+    generated = GeneratedApplication(tmp_path / "message-client", tmp_path / "private-runtime-profile")
+    arguments = ["login", "--url", site.url, "--output", str(generated.project_directory), "--profile", str(generated.profile_directory)]
+    command = Command(site, args=arguments, env={"WEBSITE_CLIENT_BROWSER_PATH": BROWSER_PATH})
+    expected_pages = copy.deepcopy(site.pages)
+    try:
+        eventually(command.ready)
+        command.connect()
+        page = command.connection.page
+        with page.expect_response(site.url.rsplit("/", 1)[0] + "/messages") as first_response:
+            complete_login(command, site)
+        assert first_response.value.request.method == "GET"
+        assert first_response.value.status == 200
+        assert first_response.value.json() == expected_pages[0]
+        eventually(lambda: page.locator("#next-page").is_enabled())
+        assert expected_pages[0]["items"][0]["subject"] in page.locator("#messages").inner_text()
+        assert len(site.page_requests) == 1, "The dashboard must wait for a Next action before fetching page two."
+
+        # Only the generator may follow Next after this human sign-in confirmation.
+        os.write(command.terminal, b"\n")
+        assert command.wait() == 0, command.output
+        command.cleanup_verified()
+        assert_no_credentials(command.output, site)
+        assert site.counts == {"password": 1, "mfa": 1, "app": 1}
+        assert_page_pair(site.page_requests, expected_pages, stage="Browser discovery must follow Next")
+        for request in site.page_requests:
+            assert request["fetch_mode"] == "cors"
+            assert request["referer"] == site.url
+        assert json.loads(command.output.splitlines()[-1])["clientGenerated"] is True
+        return generated
+    finally:
+        (tmp_path / "generator-output.txt").write_text(command.output)
+        command.stop()
+
+
+def assert_page_pair(requests, expected_pages, *, stage="Installed pagination"):
+    """Verify the exact authenticated request pair and both actual backend response bodies."""
+    assert len(requests) == 2, f"{stage}: expected exactly two authenticated GETs; observed {[request['path'] for request in requests]}"
+    expected_paths = ["/messages", "/messages?" + urlencode({"cursor": expected_pages[0]["next_cursor"]})]
+    for request, expected_path, expected_page in zip(requests, expected_paths, expected_pages):
+        assert request["method"] == "GET"
+        assert request["path"] == expected_path
+        assert request["authenticated"] is True
+        assert request["status"] == 200
+        assert request["body"] == expected_page
+
+
+def assert_pagination_capture(project):
+    """Require paired sanitized HAR evidence for the no-cursor and continuation exchanges."""
+    capture = json.loads((project / "capture.har").read_text())
+    entries = [entry for entry in capture["log"]["entries"] if urlsplit(entry["request"]["url"]).path == "/messages"]
+    assert len(entries) == 2, "Capture lost a browser pagination request/response pair."
+    assert [{item["name"] for item in entry["request"]["queryString"]} for entry in entries] == [set(), {"cursor"}]
+    for entry in entries:
+        assert entry["request"]["method"] == "GET"
+        assert entry["response"]["status"] == 200
+        assert entry["response"]["content"]["mimeType"] == "application/json"
+        body = json.loads(entry["response"]["content"]["text"])
+        assert isinstance(body["items"], list) and body["items"]
+        assert set(body["items"][0]["sender"]) == {"name", "address"}
+    first_body, last_body = [json.loads(entry["response"]["content"]["text"]) for entry in entries]
+    assert isinstance(first_body["next_cursor"], str)
+    assert last_body["next_cursor"] is None
+
+
+def assert_pagination_inference(project):
+    """Require one operation with an optional string cursor and nested page item schema."""
+    document = json.loads((project / "openapi.json").read_text())
+    path = document["paths"].get("/messages", {})
+    assert "get" in path, "Inference lost GET /messages."
+    operation = path["get"]
+    parameters = [resolve_local_schema(document, parameter) for parameter in path.get("parameters", []) + operation.get("parameters", [])]
+    cursor = next((parameter for parameter in parameters if parameter.get("in") == "query" and parameter.get("name") == "cursor"), None)
+    assert cursor is not None, "Inference lost the observed cursor query argument."
+    assert cursor.get("required", False) is False, "The first observed request omits cursor."
+    assert resolve_local_schema(document, cursor["schema"])["type"] == "string"
+    response = resolve_local_schema(document, operation["responses"]["200"])
+    page = resolve_local_schema(document, response["content"]["application/json"]["schema"])
+    items = resolve_local_schema(document, page["properties"]["items"])
+    assert items["type"] == "array"
+    item = resolve_local_schema(document, items["items"])
+    assert {"id", "subject", "sender"} <= set(item["properties"])
+    sender = resolve_local_schema(document, item["properties"]["sender"])
+    assert {"name", "address"} <= set(sender["properties"])
+    assert "next_cursor" in page["properties"]
+
+
+def consume_pages(application, interface):
+    """Use the returned cursor through installed Python models or two separate CLI invocations."""
+    if interface == "python":
+        return run_consumer(application, [str(application.python_executable), "-I", str(application.consumer_script)])
+    first_page = run_consumer(application, [str(application.cli_executable), "get-messages"])
+    assert isinstance(first_page["next_cursor"], str) and first_page["next_cursor"]
+    second_page = run_consumer(application, [str(application.cli_executable), "get-messages", "--cursor", first_page["next_cursor"]])
+    return [first_page, second_page]
+
+
+def run_consumer(application, arguments):
+    """Run an isolated installed caller with closed stdin and return its JSON output."""
+    result = subprocess.run(
+        arguments,
+        cwd=application.working_directory,
+        env=application.environment,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(result.stdout)
