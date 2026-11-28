@@ -229,11 +229,19 @@ def add_operation_arguments(command):
 
 
 def build_parser(operations):
-    """Build one endpoint subcommand per packaged operation without sending requests."""
+    """List the available commands without opening a browser or sending requests."""
     parser = argparse.ArgumentParser(
         description="Call generated endpoint methods. Help is local and sends no requests."
     )
     commands = parser.add_subparsers(dest="operation", required=True)
+    # Preserve an imported API endpoint that already owns the login command.
+    if "login" not in operations and files(__package__).joinpath("_login.py").is_file():
+        from ._login import add_login_arguments, run_login
+
+        login_command = commands.add_parser("login", help="Sign in through a browser.")
+        add_login_arguments(login_command)
+        login_command.set_defaults(browser_login=run_login)
+
     functions = {}
     for name, operation in operations.items():
         function = load_operation_function(operation)
@@ -474,10 +482,13 @@ def show_failure(error, state):
 
 
 def main(args=None):
-    """Validate CLI inputs, execute one generated operation and return a process exit code."""
+    """Run browser login or a generated endpoint and return its exit status."""
     operations = json.loads(files(__package__).joinpath("_operations.json").read_text())
     parser, functions = build_parser(operations)
     options = parser.parse_args(args)
+    if hasattr(options, "browser_login"):
+        return options.browser_login(options, parser)
+
     operation = operations[options.operation]
     function = functions[options.operation]
     state = RequestState()

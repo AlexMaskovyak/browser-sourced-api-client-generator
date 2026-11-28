@@ -79,3 +79,11 @@ For a dashboard on a subdomain, verify the browser and installed clients can bot
 1. Publish the shared rules for contributors and coding assistants. Verify that the instruction files match, the documentation links resolve, and the Python example runs.
 2. Publish separate assignments for the acceptance-test author and the generated-client user. Verify both with fresh agents on a disposable local fixture. Record what each agent could run from its own inputs.
 3. Apply the rules to one pipeline stage in a separate PR. Identify the stage’s inputs and observable outputs first. Preserve public interfaces and generated behavior during a readability change. Run the stage tests and the full Docker suite before handoff.
+
+## Apply the standards to browser sign-in
+
+1. Record the sign-in contract on the merged baseline. A caller supplies an HTTPS URL, a browser and an interactive terminal. The website handles password and MFA. Confirmation accepts a live page on the requested origin after login. Cancellation or failure releases the temporary browser and profile.
+2. Apply the naming, spacing, helper placement and guard-clause conventions within the existing sign-in methods. Use explicit scenarios in the authentication tests. Preserve confirmation, error messages, cancellation, event delivery and cleanup for both the generator and the generated client. Leave discovery, inference and request execution to their existing stages.
+3. Run the authentication tests and full Docker suite. Generate a zero-operation client on the disposable site and give the package and README to a fresh user. Verify a second password and MFA sign-in, a protected dashboard visit and browser closure.
+
+The installed login command is a sign-in interface for every dashboard, including dashboards with zero links and dashboards with one link. Both packages must list `login` in command help and run `login-client login` through browser confirmation and cleanup. Keep the delivered Python launcher available. For one link, also execute the existing protected page read.

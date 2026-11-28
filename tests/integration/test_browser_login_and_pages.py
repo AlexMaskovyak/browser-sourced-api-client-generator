@@ -66,7 +66,7 @@ def login_and_read_paths(site, project_directory):
 
 
 def test_installed_client_reads_the_discovered_protected_page(tmp_path, site):
-    """The installed client signs in and fetches updated HTML from the discovered protected link."""
+    """The installed login command confirms sign-in, then the page command reads fresh protected HTML."""
     from test_login import install_generated_wheel
 
     site.dashboard_hrefs = ["team/guide"]
@@ -83,6 +83,8 @@ def test_installed_client_reads_the_discovered_protected_page(tmp_path, site):
 
     installed = tmp_path / "installed"
     install_generated_wheel(project, installed)
+    assert_installed_login(site, installed)
+
     # Change the page after generation. Only a fresh authenticated GET can return it.
     site.guide_html = "<main>Updated team guide</main>"
     response_path = tmp_path / "page.json"
@@ -93,11 +95,13 @@ def test_installed_client_reads_the_discovered_protected_page(tmp_path, site):
     )
     assert json.loads(response_path.read_text()) == site.guide_html
     assert site.guide_reads == 1
-    assert site.counts["mfa"] == 2
+    assert site.counts == {"password": 3, "mfa": 3, "app": 3}
 
 
 def test_dashboard_without_links_generates_a_working_login_client(tmp_path, site):
-    """A dashboard without links produces no operations and a client that can sign in again."""
+    """A zero-operation package supports fresh sign-in and cleanup through its launcher and installed command."""
+    from test_login import install_generated_wheel
+
     project = tmp_path / "no-links"
     paths = login_and_read_paths(site, project)
 
@@ -106,9 +110,38 @@ def test_dashboard_without_links_generates_a_working_login_client(tmp_path, site
     assert report["operations"] == []
     assert (project / "README.md").is_file()
 
-    sign_in(site, [str(project / "client.py"), "login", *BROWSER], executable=sys.executable)
+    installed = tmp_path / "installed-zero-operation-client"
+    install_generated_wheel(project, installed)
+
+    console = sign_in(
+        site,
+        ["-I", str(project / "client.py"), "login", *BROWSER],
+        executable=str(installed / "bin/python"),
+    )
+
+    sign_in_result = json.loads(console.splitlines()[-1])
+    assert sign_in_result["authentication"] == "user-confirmed"
+    assert sign_in_result["sessionClosed"] is True
     assert site.counts == {"password": 2, "mfa": 2, "app": 2}
     assert site.guide_reads == 0
+
+    assert_installed_login(site, installed)
+
+
+def assert_installed_login(site, installed):
+    """Require the wheel's login command to complete both forms and close its own browser."""
+    executable = installed / "bin/login-client"
+    assert executable.is_file(), "The installed wheel must provide the login-client command"
+    expected_counts = {stage: count + 1 for stage, count in site.counts.items()}
+    reads_before_login = site.guide_reads
+
+    console = sign_in(site, ["login", *BROWSER], executable=str(executable))
+
+    sign_in_result = json.loads(console.splitlines()[-1])
+    assert sign_in_result["authentication"] == "user-confirmed"
+    assert sign_in_result["sessionClosed"] is True
+    assert site.counts == expected_counts
+    assert site.guide_reads == reads_before_login
 
 
 def test_only_record_link_generates_login_client_without_endpoints(tmp_path, site):
@@ -151,5 +184,7 @@ def sign_in(site, args, *, executable=None, finish=True):
         assert command.wait() == (0 if finish else 1), command.output
         command.cleanup_verified()
         return command.output
+    except AssertionError as error:
+        raise AssertionError(f"{error}\nCommand output:\n{command.output}") from error
     finally:
         command.stop()

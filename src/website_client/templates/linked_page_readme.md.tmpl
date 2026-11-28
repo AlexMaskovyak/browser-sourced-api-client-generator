@@ -19,6 +19,12 @@ python3 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt
 If environment creation or installation fails, resolve the reported error before continuing.
 No environment activation or Poetry installation is needed.
 
+## Sign in without reading the page
+
+Run `.venv/bin/$name login` to open a fresh browser at the website origin.
+Use `--url` to supply a specific HTTPS sign-in page. Complete sign-in and MFA,
+then press Enter in the terminal. The command closes its temporary browser.
+
 ## Sign in and save the page
 
 Enter a fresh HTTPS login URL supplied by you for this website. The original
