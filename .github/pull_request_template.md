@@ -1,3 +1,5 @@
+<!-- Keep Summary and Verification. Delete any other sections that do not apply. -->
+
 ## Summary
 
 <!--
@@ -6,15 +8,23 @@ with this change. Use one concrete example when it makes the behavior clearer.
 Describe the code in this diff. Leave out the sequence of edits made during review.
 -->
 
-<!--
-Add a section below when it helps the reviewer.
-- Under Usage, show the Python call, CLI command or contributor step and its expected result.
-- Under Tests, identify the cases that distinguish correct behavior from the failure.
-- Under Impact, explain compatibility, required caller changes, or the order of related PRs.
-  Link the issue or dependent PR. Include a screenshot for a visible change when helpful.
-- Under New names, give each new public method or command, its signature or
-  invocation, its purpose and the result. A short table works well for several names.
--->
+## Usage
+
+<!-- Show the Python call, CLI command or contributor step and its expected result. -->
+
+## Tests
+
+<!-- Describe the cases the tests cover and the behavior each one proves. -->
+
+## Impact
+
+<!-- Explain compatibility, required caller changes or the merge order of related PRs.
+Link the issue or dependent PR. Include a screenshot when it helps show a visible change. -->
+
+## New names
+
+<!-- Give the signature or invocation, purpose and result of each new public method or command.
+Use a table when you introduce several names. -->
 
 ## Verification
 

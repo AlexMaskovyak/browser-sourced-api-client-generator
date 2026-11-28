@@ -516,6 +516,8 @@ cmp AGENTS.md CLAUDE.md
 
 Use the [PR template](.github/pull_request_template.md) in GitHub or when drafting a description locally. Give the PR a title that says what changes. Write for a reviewer who knows the project and has never seen the issue or chat.
 
+Fill in **Summary** and **Verification**. Keep **Usage**, **Tests**, **Impact** and **New names** when they apply. Delete any unused sections before requesting review.
+
 1. **Describe the result.** Name the caller, their problem and the behavior they can expect. For example, [PR #18](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/18) explains that a client generated from a dashboard with zero links can still run `login-client login`.
 2. **Explain how to use or review it.** Include a public call and its result when the interface changes. Link a dependent PR and give the merge order when another change must land first. For a bug fix, describe the case that reproduces it and what the regression test checks.
 3. **Report what you verified.** Give the tested commit, command or manual procedure, and observed result. For the login example, the evidence is that the installed command completed sign-in and the fixture saw a protected dashboard visit. Include outstanding checks or limitations. Update the description when the diff or verification changes.
