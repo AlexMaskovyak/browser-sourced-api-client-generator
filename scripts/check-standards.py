@@ -115,14 +115,32 @@ def undocumented_functions(node, lines, scope=()):
                 not isinstance(child, ast.ClassDef)
                 and not (ast.get_docstring(child) or "").strip()
             ):
-                start = (
-                    child.decorator_list[0].lineno
-                    if child.decorator_list
-                    else child.lineno
-                )
-                definition = tuple(lines[start - 1 : child.end_lineno])
+                definition = function_source(child, lines)
                 yield (".".join(child_scope), definition), child.lineno
         yield from undocumented_functions(child, lines, child_scope)
+
+
+def function_source(function, lines):
+    """Include decorators and trailing body comments when comparing function edits."""
+    start = (
+        function.decorator_list[0].lineno
+        if function.decorator_list
+        else function.lineno
+    )
+    end = function.end_lineno
+    header = lines[function.lineno - 1].expandtabs()
+    header_indent = len(header) - len(header.lstrip())
+
+    # The AST ends at the final statement. Indented comments can still belong to it.
+    for index in range(end, len(lines)):
+        line = lines[index].expandtabs()
+        content = line.lstrip()
+        if not content:
+            continue
+        if not content.startswith(b"#") or len(line) - len(content) <= header_indent:
+            break
+        end = index + 1
+    return tuple(lines[start - 1 : end])
 
 
 if __name__ == "__main__":
