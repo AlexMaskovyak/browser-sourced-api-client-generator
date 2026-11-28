@@ -79,7 +79,10 @@ def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:
     """Merge bounded validated inputs, preserving source digests and rejecting conflicting evidence."""
     if type(manifests) is not tuple or any(type(item) is not Manifest for item in manifests):
         raise BrowserError("Merge requires validated Manifest records.")
-    if not manifests or len(manifests) > MAX_MERGE_BUNDLES or sum(len(encoded(item.to_dict()).encode()) for item in manifests) > MAX_BUNDLE_BYTES:
+    if not manifests or len(manifests) > MAX_MERGE_BUNDLES:
+        raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
+    manifest_sizes_bytes = (len(encoded(item.to_dict()).encode()) for item in manifests)
+    if sum(manifest_sizes_bytes) > MAX_BUNDLE_BYTES:
         raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
     if len(manifests) == 1:
         return manifests[0]
@@ -97,7 +100,8 @@ def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:
             incoming = target.without_normalization()
             prior = services.get(incoming.id)
             services[incoming.id] = merge_service(prior, incoming, artifacts) if prior is not None else incoming
-    latest = max(datetime.fromisoformat(item.created_at.upper()).astimezone(timezone.utc) for item in manifests).isoformat()
+    source_times_utc = (datetime.fromisoformat(item.created_at.upper()).astimezone(timezone.utc) for item in manifests)
+    latest = max(source_times_utc).isoformat()
     return Manifest.create(
         tuple(artifacts.values()),
         tuple(services.values()),
