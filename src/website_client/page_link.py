@@ -52,9 +52,10 @@ def first_page_link(website: str, dashboard: str, hrefs: Iterable[str]) -> PageL
         if parsed.query or parsed.fragment or parsed.path == dashboard_path:
             continue
         _, path, parameters = route(address)
-        if not parameters and path == parsed.path:
-            try:
-                return PageLink(path)
-            except ValueError:
-                continue
+        if parameters or path != parsed.path:
+            continue
+        try:
+            return PageLink(path)
+        except ValueError:
+            continue
     return None
