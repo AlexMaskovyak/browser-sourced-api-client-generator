@@ -39,28 +39,38 @@ def independent_bundle():
 
 
 def test_independent_producer_document_is_accepted(tmp_path):
+    """A separately serialized producer bundle reads back without changes."""
     bundle = independent_bundle()
     path = tmp_path / "input.json"
     path.write_text(json.dumps(bundle))
-    assert read_bundle(path) == bundle
+
+    restored = read_bundle(path)
+
+    assert restored == bundle
 
 
 def test_tampering_is_detected():
+    """Changing artifact bytes without their hash makes validation fail."""
     bundle = independent_bundle()
     bundle["artifacts"][0]["content"] = "changed"
+
     with pytest.raises(BrowserError, match="hash"):
         validate_bundle(bundle)
 
 
 def test_duplicate_json_keys_are_rejected(tmp_path):
+    """Repeated JSON keys make bundle transport reject the document."""
     path = tmp_path / "duplicate.json"
     path.write_text('{"version":1,"version":2}')
+
     with pytest.raises(BrowserError):
         read_bundle(path)
 
 
 def test_read_limit_counts_bytes(tmp_path):
+    """Multibyte text exceeding the byte limit is rejected before parsing."""
     path = tmp_path / "large.json"
     path.write_bytes("é".encode() * 10)
+
     with pytest.raises(BrowserError, match="size limit"):
         read_text(path, limit=15)
