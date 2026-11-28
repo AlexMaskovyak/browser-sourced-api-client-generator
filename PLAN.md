@@ -87,3 +87,8 @@ For a dashboard on a subdomain, verify the browser and installed clients can bot
 3. Run the authentication tests and full Docker suite. Generate a zero-operation client on the disposable site and give the package and README to a fresh user. Verify a second password and MFA sign-in, a protected dashboard visit and browser closure.
 
 The installed login command is a sign-in interface for every dashboard, including dashboards with zero links and dashboards with one link. Both packages must list `login` in command help and run `login-client login` through browser confirmation and cleanup. Keep the delivered Python launcher available. For one link, also execute the existing protected page read.
+
+## Standardize pull request descriptions
+
+1. Add a GitHub pull request template and link it from the contributor and assistant instructions. Cover the reader’s problem, resulting behavior, usage and verification.
+2. Write this PR with the template. Check that the links resolve, the assistant instructions match, and the published description gives a reviewer enough information to verify the change.
