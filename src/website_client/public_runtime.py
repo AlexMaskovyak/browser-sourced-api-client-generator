@@ -78,15 +78,16 @@ class PublicClient:
             )
             client = upstream(base_url=endpoint, follow_redirects=False)
             client.set_httpx_client(http)
-            result = module.sync_detailed(client=client, **arguments)
-            status = int(result.status_code)
-            if status in {401, 403} or 300 <= status < 400:
-                raise OperationError("authentication_required", status)
-            if status == 404:
-                raise OperationError("not_found", status)
-            if not 200 <= status < 300:
-                raise OperationError("http_error", status)
-            if result.parsed is None:
-                raise OperationError("unsupported_response", status)
+            response = module.sync_detailed(client=client, **arguments)
+            status_code = int(response.status_code)
+            if status_code in {401, 403} or 300 <= status_code < 400:
+                raise OperationError("authentication_required", status_code)
+            if status_code == 404:
+                raise OperationError("not_found", status_code)
+            if not 200 <= status_code < 300:
+                raise OperationError("http_error", status_code)
+            if response.parsed is None:
+                raise OperationError("unsupported_response", status_code)
+
             store.save(context.storage_state())
-            return result.parsed
+            return response.parsed

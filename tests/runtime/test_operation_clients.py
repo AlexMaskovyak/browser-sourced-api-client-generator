@@ -264,17 +264,18 @@ def test_cli_failure_reports_safe_http_status_and_browser_reason(capsys):
     from website_client.client_cli import RequestState, show_failure
     from website_client.operation_runtime import OperationError
 
-    state = RequestState()
-    state.started = True
-    show_failure(OperationError("private-response", http_status=403), state)
-    output = capsys.readouterr().err
+    state = RequestState(started=True)
 
-    assert "403" in output
-    assert "private-response" not in output
+    show_failure(OperationError("private-response", http_status=403), state)
+    http_failure_output = capsys.readouterr().err
+
+    assert "403" in http_failure_output
+    assert "private-response" not in http_failure_output
 
     show_failure(BrowserError("Browser request redirects are blocked."), state)
+    browser_failure_output = capsys.readouterr().err
 
-    assert "redirects are blocked" in capsys.readouterr().err
+    assert "redirects are blocked" in browser_failure_output
 
 
 def test_generation_documents_public_methods_and_repeats_exactly(tmp_path):
