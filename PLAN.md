@@ -97,3 +97,9 @@ The installed login command is a sign-in interface for every dashboard, includin
 
 1. Run Black, isort and Flake8 against edited Python code. Check added and modified functions for docstrings and compare the three contributor instruction files. Use the same Poetry lock locally and on GitHub. Verify an expression between 88 and 160 columns stays on one line and a breakable expression over 160 columns wraps.
 2. Remove a docstring on the PR branch and observe the required job fail. Restore it and observe the same job pass. Require the check and one independent approval on `main`. Reviewers own naming, justified nesting, helper placement, scope and the usability of generated interfaces.
+
+## Apply the standards to passive browser capture
+
+1. Run the recorder tests and the Docker capture contract on the merged sign-in and standards baseline. The browser supplies request, response and completion events. The saved HTTP archive must pair the dashboard read with its response, preserve field names and types, and remove private values.
+2. Apply the contributor rules to the recorder, the login capture listener and their component tests. Preserve when bodies are read, which exchanges qualify, pending request and byte limits, redirect handling, failure counts and cleanup.
+3. Run the same capture checks and the full Docker suite. Verify that the installed Python method and CLI still read changed backend data, and that zero-link and one-link clients can sign in. Have a separate reviewer check the tested commit before merge.
