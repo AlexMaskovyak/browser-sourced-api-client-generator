@@ -215,7 +215,7 @@ def generate_openapi_client(
         write_runtime_files(project)
         if project.operations:
             write_project_readme(project, name)
-        add_browser_login(project, website)
+        add_browser_login(project, website, name)
         if linked_page is not None:
             # This login variant needs one concrete request guide, without the
             # upstream README's competing generic API examples.
@@ -249,7 +249,7 @@ def add_public_client(project, name, source, website):
     return True
 
 
-def add_browser_login(project, website):
+def add_browser_login(project, website, name):
     """Add a browser launcher to the upstream SDK and preserve its generated files."""
     login_module = render_template("login_client.py.tmpl", website=repr(website))
     root = project.directory
@@ -265,7 +265,8 @@ def add_browser_login(project, website):
     )
     (root / "LICENSE").write_text(license_file.read_text())
     readme = root / "README.md"
-    instructions = (TEMPLATE_DIRECTORY / "login_readme.md.tmpl").read_text()
+    login_command = "python3 client.py login" if "login" in project.operations else f"{name} login"
+    instructions = render_template("login_readme.md.tmpl", login_command=login_command)
     endpoint_guide = readme.read_text() if project.operations else (
         "This OpenAPI definition contains zero endpoints. Browser login is available.\n"
     )
