@@ -77,4 +77,5 @@ For a dashboard on a subdomain, verify the browser and installed clients can bot
 ## Apply contributor standards
 
 1. Publish the shared rules for contributors and coding assistants. Verify that the instruction files match, the documentation links resolve, and the Python example runs.
-2. Apply the rules to one pipeline stage in a separate PR. Identify the stage’s inputs and observable outputs first. Preserve public interfaces and generated behavior during a readability change. Run the stage tests and the full Docker suite before handoff.
+2. Publish separate assignments for the acceptance-test author and the generated-client user. Verify both with fresh agents on a disposable local fixture. Record what each agent could run from its own inputs.
+3. Apply the rules to one pipeline stage in a separate PR. Identify the stage’s inputs and observable outputs first. Preserve public interfaces and generated behavior during a readability change. Run the stage tests and the full Docker suite before handoff.

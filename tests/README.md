@@ -8,6 +8,37 @@ Give every test function a docstring that explains the scenario and the result a
 
 Pytest checks for a nonempty docstring during collection and lists any test that needs one. A reviewer checks that the explanation matches the assertions. See the [contributor rules](../AGENTS.md).
 
+## Assign independent agents
+
+For a change to generated behavior, start each role in a new session without prior chat history.
+Assign a different agent to each of the five roles below. The coordinator supplies the inputs and compares the results.
+
+1. **Acceptance-test author.** Before implementation, send the [author's brief](../.agents/skills/acceptance-author/SKILL.md),
+   the stage contract, a checkout of the base revision, the synthetic fixture and the test conventions.
+   Keep proposed fixes out of the brief. Save the test revision and baseline result.
+2. **Implementer.** Give the implementer the agreed contract, test and baseline result.
+   The implementer can add unit tests to diagnose or prevent a component failure.
+3. **Code reviewer.** Have the reviewer check the change against the contract and verify that the
+   acceptance expectations still match those the test author established.
+4. **Generator runner.** Give the runner the tested revision and the fixture's public dashboard URL.
+   Have them run the normal generator entry point and record a SHA-256 digest of the wheel or delivered package archive.
+5. **Client user.** Send the [user's brief](../.agents/skills/client-consumer/SKILL.md), the generated distribution
+   with its README, a clean working directory, the task and ordinary caller inputs. Include all files needed for the
+   documented installation. Supply the runtime, dependency source, test certificate and private profile location as needed.
+   Keep the generator checkout, tests, example solution and expected response out of the handoff.
+
+For a generated read, change the fixture record after generation. Compare each installed interface's return value
+and authenticated request with the backend's own records. Save the role assignments, tested revision, package digest,
+commands and sanitized results. Record the first failed step and any checks that could not run.
+
+If the README requires coaching, fix the generated instructions, regenerate and give a new agent the revised distribution.
+A scripted regression and a fresh user exercise answer different questions. Only the latter checks whether a reader can
+work out the calls from the delivered instructions.
+
+Use the linked assignments as repository skills or send them directly as briefs. Copy the client's brief into the
+clean workspace so the user can follow it without opening the generator repository. The coordinator starts the
+separate sessions. Loading both briefs in one session cannot establish independence.
+
 ## Acceptance tests
 
 Read the result for the stage you are changing. A failed setup means later assertions in that test did not run. A skipped browser test outside Docker provides no sign-in evidence.

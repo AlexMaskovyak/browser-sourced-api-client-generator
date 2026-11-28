@@ -18,7 +18,7 @@ Apply these rules to source, generated clients, tests, command help, documentati
 
 ## Prove the change
 
-1. Define the stage input and expected output. For new capabilities, have a different author write the acceptance test first. For a bug, reproduce the failure before applying the fix.
+1. Define the stage contract. Follow the independent agent assignments in `tests/README.md`. Use a fresh acceptance-test author before implementation and a separate user for the generated client. Reproduce defects before fixing them.
 2. Separate setup, action and assertions. Name expected and observed values. For generated reads, install the wheel, change server data and check each Python and CLI result against the actual request and current record.
 3. Keep commits focused. Run the affected tests before committing and the full relevant suite before pushing. In the PR, describe the resulting behavior, usage, verification and limits. Identify the tested commit.
 
