@@ -1,6 +1,7 @@
 # Read this website with Python or the command line
 
-Install Python 3.11 or newer. From the directory containing this README and
+Use Python 3.11 or newer and install Chrome or Chromium for sign-in.
+From the directory containing this README and
 `pyproject.toml`, create an environment for the client and install it. On macOS
 or Linux, run:
 
@@ -13,7 +14,7 @@ python -m pip install .
 The generator's confirmed login is stored privately on this machine, outside this
 package. By default, each website has a separate profile in the operating system's
 user state directory. If generation used `--profile DIR`, select that same absolute
-directory before calling this client:
+directory before calling this client. The following is an example only:
 
 ```sh
 export WEBSITE_CLIENT_PROFILE=/absolute/path/to/your/private/profile
@@ -42,7 +43,8 @@ $cli_examples
 ```
 
 These are examples. Replace `value` and numeric values with actual inputs from the
-website. Command help lists required flags. Reads run without a browser or terminal
+website. Run `$name --help` to list operations, then use the listed command
+with `--help` to see its required flags. Reads run without a browser or terminal
 input. TLS certificates must be trusted by Playwright's request runtime.
 
 A missing record raises `not_found (HTTP 404)`. Expired or missing login reports

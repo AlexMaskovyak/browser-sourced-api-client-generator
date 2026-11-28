@@ -34,6 +34,37 @@ def template(filename, **values):
     return Template((TEMPLATES / filename).read_text()).substitute(values)
 
 
+def describe_operation(project, path, operation, parameters):
+    """Map a supported scalar-query operation to verified SDK names, or return None."""
+    identifier = operation.get("operationId", "")
+    if identifier not in project.operations or not identifier.isidentifier() or identifier.startswith("_") or identifier in {"login", "close"}:
+        return None
+    if any(parameter.get("in") != "query" or parameter.get("schema", {}).get("type") not in SCALAR_TYPES for parameter in parameters):
+        return None
+    module = project.operations[identifier]["module"]
+    module_path = (project.directory / Path(*module.split("."))).with_suffix(".py")
+    tree = ast.parse(module_path.read_text())
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    mapping = query_mapping(functions["_get_kwargs"])
+    function = functions["sync_detailed"]
+    sdk_arguments = {argument.arg for argument in function.args.kwonlyargs} - {"client"}
+    declared_query_names = {parameter["name"] for parameter in parameters}
+    if set(mapping) != declared_query_names or set(mapping.values()) != sdk_arguments:
+        return None
+    mapped = tuple(
+        Parameter(
+            parameter["name"],
+            mapping[parameter["name"]],
+            parameter["schema"]["type"],
+            parameter.get("required", False),
+        )
+        for parameter in parameters
+    )
+    response_type = function.returns.slice
+    imports = tuple(sorted({node.id for node in ast.walk(response_type) if isinstance(node, ast.Name)}))
+    return PublicOperation(identifier, path, module, mapped, ast.unparse(response_type), imports)
+
+
 def query_mapping(function):
     """Read literal wire query keys assigned by the upstream request builder."""
     mapping = {}
@@ -50,36 +81,6 @@ def query_mapping(function):
             ):
                 mapping[target.slice.value] = node.value.id
     return mapping
-
-
-def describe_operation(project, path, operation, parameters):
-    """Map a supported scalar-query operation to verified SDK names, or return None."""
-    identifier = operation.get("operationId", "")
-    if identifier not in project.operations or not identifier.isidentifier() or identifier.startswith("_") or identifier in {"login", "close"}:
-        return None
-    if any(parameter.get("in") != "query" or parameter.get("schema", {}).get("type") not in SCALAR_TYPES for parameter in parameters):
-        return None
-    module = project.operations[identifier]["module"]
-    module_path = (project.directory / Path(*module.split("."))).with_suffix(".py")
-    tree = ast.parse(module_path.read_text())
-    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-    mapping = query_mapping(functions["_get_kwargs"])
-    function = functions["sync_detailed"]
-    names = {argument.arg for argument in function.args.kwonlyargs} - {"client"}
-    if set(mapping) != {parameter["name"] for parameter in parameters} or set(mapping.values()) != names:
-        return None
-    mapped = tuple(
-        Parameter(
-            parameter["name"],
-            mapping[parameter["name"]],
-            parameter["schema"]["type"],
-            parameter.get("required", False),
-        )
-        for parameter in parameters
-    )
-    response_type = function.returns.slice
-    imports = tuple(sorted({node.id for node in ast.walk(response_type) if isinstance(node, ast.Name)}))
-    return PublicOperation(identifier, path, module, mapped, ast.unparse(response_type), imports)
 
 
 def public_operations(project, spec):
@@ -104,8 +105,8 @@ def public_operations(project, spec):
 
 def render_method(operation):
     """Render a typed keyword-only read method that omits unsupplied optional arguments."""
-    ordered = sorted(operation.parameters, key=lambda parameter: not parameter.required)
-    declarations = [parameter.python + ": " + SCALAR_TYPES[parameter.type] + ("" if parameter.required else " = _OMITTED") for parameter in ordered]
+    required_first = sorted(operation.parameters, key=lambda parameter: not parameter.required)
+    declarations = [render_parameter(parameter) for parameter in required_first]
     signature = ", *, " + ", ".join(declarations) if declarations else ""
     arguments = ", ".join(repr(parameter.python) + ": " + parameter.python for parameter in operation.parameters)
     return template(
@@ -122,6 +123,13 @@ def render_method(operation):
     )
 
 
+def render_parameter(parameter):
+    """Declare one scalar argument, preserving omission for optional values."""
+    annotation = SCALAR_TYPES[parameter.type]
+    default = "" if parameter.required else " = _OMITTED"
+    return f"{parameter.python}: {annotation}{default}"
+
+
 def write_public_sources(project, website, operations):
     """Install the public runtime, operation inventory and generated Python exports in the project."""
     target = project.directory / project.package_name
@@ -135,7 +143,8 @@ def write_public_sources(project, website, operations):
         for operation in operations
     }
     (target / "_public.json").write_text(json.dumps({"website": website, "operations": inventory}, indent=2) + "\n")
-    imports = "\n".join("from " + operation.module + " import " + ", ".join(operation.imports) for operation in operations if operation.imports)
+    operation_imports = (f"from {operation.module} import {', '.join(operation.imports)}" for operation in operations if operation.imports)
+    imports = "\n".join(operation_imports)
     (target / "_public.py").write_text(
         template(
             "public_client.py.tmpl",
@@ -153,7 +162,8 @@ def write_public_readme(project, name, website, operations):
     for operation in operations:
         arguments = ", ".join(parameter.python + "=" + EXAMPLES[parameter.type] for parameter in operation.parameters)
         python_examples.append(f"result = client.{operation.name}({arguments})")
-        flags = " ".join("--" + parameter.python.replace("_", "-") + " " + EXAMPLES[parameter.type].strip("'").lower() for parameter in operation.parameters)
+        parameter_flags = (render_example_flag(parameter) for parameter in operation.parameters)
+        flags = " ".join(parameter_flags)
         cli_examples.append(f"{name} {operation.name.replace('_', '-')} {flags}".rstrip())
     readme = project.directory / "README.md"
     previous = readme.read_text()
@@ -169,3 +179,10 @@ def write_public_readme(project, name, website, operations):
     )
     if set(project.operations) - {operation.name for operation in operations}:
         readme.write_text(readme.read_text() + "\n# Other upstream endpoint commands\n\n" + previous)
+
+
+def render_example_flag(parameter):
+    """Pair the generated CLI flag with an example value for its scalar type."""
+    flag = "--" + parameter.python.replace("_", "-")
+    value = EXAMPLES[parameter.type].strip("'").lower()
+    return f"{flag} {value}"
