@@ -62,9 +62,13 @@ def test_two_query_parameters_keep_their_wire_names(tmp_path, monkeypatch):
     assert metadata["dependencies"]["platformdirs"] == ">=4,<5"
     monkeypatch.syspath_prepend(str(output))
     module = importlib.import_module("query_record_client")
+    method_help = module.Client.get_record.__doc__
+    assert "GET /record" in method_help
+    assert module.Client.get_record.__annotations__["return"].__name__ in method_help
     seen = {}
 
     def execute(self, name, arguments):
+        """Record the outgoing wire arguments so the test can compare them with the Python call."""
         seen.update(arguments)
         return name
 

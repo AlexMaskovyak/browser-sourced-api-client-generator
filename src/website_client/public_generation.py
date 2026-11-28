@@ -22,6 +22,7 @@ class Parameter:
 @dataclass(frozen=True)
 class PublicOperation:
     name: str
+    path: str
     module: str
     parameters: tuple[Parameter, ...]
     annotation: str
@@ -29,6 +30,7 @@ class PublicOperation:
 
 
 def template(filename, **values):
+    """Substitute required values into a bundled source or README template."""
     return Template((TEMPLATES / filename).read_text()).substitute(values)
 
 
@@ -50,7 +52,8 @@ def query_mapping(function):
     return mapping
 
 
-def describe_operation(project, operation, parameters):
+def describe_operation(project, path, operation, parameters):
+    """Map a supported scalar-query operation to verified SDK names, or return None."""
     identifier = operation.get("operationId", "")
     if (
         identifier not in project.operations
@@ -66,8 +69,8 @@ def describe_operation(project, operation, parameters):
     ):
         return None
     module = project.operations[identifier]["module"]
-    path = (project.directory / Path(*module.split("."))).with_suffix(".py")
-    tree = ast.parse(path.read_text())
+    module_path = (project.directory / Path(*module.split("."))).with_suffix(".py")
+    tree = ast.parse(module_path.read_text())
     functions = {
         node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)
     }
@@ -95,11 +98,12 @@ def describe_operation(project, operation, parameters):
         )
     )
     return PublicOperation(
-        identifier, module, mapped, ast.unparse(response_type), imports
+        identifier, path, module, mapped, ast.unparse(response_type), imports
     )
 
 
 def public_operations(project, spec):
+    """Select GET operations with JSON object responses supported by the typed public interface."""
     selected = []
     for path, item in sorted(spec.get("paths", {}).items()):
         operation = item.get("get", {})
@@ -111,6 +115,7 @@ def public_operations(project, spec):
             continue
         described = describe_operation(
             project,
+            path,
             operation,
             item.get("parameters", []) + operation.get("parameters", []),
         )
@@ -120,6 +125,7 @@ def public_operations(project, spec):
 
 
 def render_method(operation):
+    """Render a typed keyword-only read method that omits unsupplied optional arguments."""
     ordered = sorted(operation.parameters, key=lambda parameter: not parameter.required)
     declarations = [
         parameter.python
@@ -140,10 +146,15 @@ def render_method(operation):
         annotation=operation.annotation,
         arguments=arguments,
         quoted_name=repr(operation.name),
+        docstring=repr(
+            f"Read GET {operation.path} using the recorded website and private login profile.\n\n"
+            f"Returns the parsed upstream response model ({operation.annotation})."
+        ),
     )
 
 
 def write_public_sources(project, website, operations):
+    """Install the public runtime, operation inventory and generated Python exports in the project."""
     target = project.directory / project.package_name
     for module in ("runtime_profile.py", "public_runtime.py", "public_cli.py"):
         (target / module).write_text(Path(__file__).with_name(module).read_text())
@@ -173,6 +184,7 @@ def write_public_sources(project, website, operations):
 
 
 def write_public_readme(project, name, website, operations):
+    """Write typed-read examples and retain upstream instructions for any remaining operations."""
     python_examples = []
     cli_examples = []
     for operation in operations:
