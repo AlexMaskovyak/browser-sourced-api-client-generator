@@ -174,15 +174,19 @@ the login client is ready to use. If you cancel or login fails, the client files
 available for retry. Without `--output`, each run creates a new directory under
 `~/website-clients/`.
 
-To sign in from the generated client itself:
+Sign in with the installed client whether the dashboard has zero links or one link.
+From the repository root, enter the directory created above and install the package.
 
 ```sh
 cd my-login-client
+python3 -m venv .venv
+. .venv/bin/activate
 python3 -m pip install -r requirements.txt
-python3 client.py login
+login-client login
 ```
 
-This opens a fresh browser at the website's origin. Use `--url` if you need a
+The generated directory also contains the standalone `python3 client.py login` launcher.
+Either command opens a fresh browser at the website's origin. Use `--url` if you need a
 specific login path. Credentials stay in the temporary browser. Login requires an
 interactive terminal. Completion reports user confirmation, not API verification.
 
@@ -557,6 +561,6 @@ HTML source can differ from browser-rendered content.
 If the command reports an empty operations list, the directory contains a
 login client. From that directory, install it with
 `python3 -m pip install -r requirements.txt` and
-run `python3 client.py login --url "$login_url"`. An interrupted sign-in also
+run `login-client login --url "$login_url"` in that environment. An interrupted sign-in also
 leaves a login client. To try discovery again, rerun the generator with a new
 directory.
