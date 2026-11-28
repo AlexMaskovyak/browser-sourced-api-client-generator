@@ -211,11 +211,22 @@ def test_pagination_uses_request_progress_without_reading_page_contents(monkeypa
     page.content.assert_not_called()
 
 
-@pytest.mark.parametrize("settings", [(0, 60, 3, 120), (20, 0, 3, 120), (20, 60, -1, 120), (20, 60, 3, 0)])
-def test_exploration_budgets_are_validated(settings):
+@pytest.mark.parametrize(
+    "invalid_setting",
+    [
+        pytest.param({"max_pages": 0}, id="zero-pages"),
+        pytest.param({"max_actions": 0}, id="zero-actions"),
+        pytest.param({"max_depth": -1}, id="negative-depth"),
+        pytest.param({"duration_seconds": 0}, id="zero-duration"),
+    ],
+)
+def test_exploration_budgets_are_validated(invalid_setting):
     """Nonpositive exploration limits and negative depth raise BrowserError."""
+    settings = {"max_pages": 20, "max_actions": 60, "max_depth": 3, "duration_seconds": 120}
+    settings.update(invalid_setting)
+
     with pytest.raises(BrowserError):
-        validate_exploration(*settings)
+        validate_exploration(**settings)
 
 
 @pytest.mark.parametrize(
