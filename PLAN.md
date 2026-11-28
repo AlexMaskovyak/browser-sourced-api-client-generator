@@ -59,3 +59,9 @@ Each stage has a named input and an observable output. The primary implementer m
 A zero-link dashboard with no observed API read still produces a login client. Add another capability only after the installed-client example passes. The total count of tests is never a milestone result.
 
 The page-link regressions from PR #15 also apply here. With no observed API read, a 24-character hexadecimal record ID as the only link leaves the login client with empty OpenAPI paths. When an ordinary link follows it, the client exposes only that link.
+
+## Maintainability checks
+
+1. Check package generation for each client variant. Preserve upstream metadata and configure the installed command and its dependencies together. Verify the emitted package metadata and run installed-client tests.
+2. Inspect converter, browser, capture and runtime limits. Give policy values names with units and make invalid-result checks explain the failure. Preserve the current limits and error behavior.
+3. Apply the same review to test fixtures and generated source. Verify the affected tests first, then run the Docker message-client acceptance tests and the full regression suite.
