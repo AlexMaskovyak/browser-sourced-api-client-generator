@@ -83,5 +83,7 @@ For a dashboard on a subdomain, verify the browser and installed clients can bot
 ## Apply the standards to browser sign-in
 
 1. Record the sign-in contract on the merged baseline. A caller supplies an HTTPS URL, a browser and an interactive terminal. The website handles password and MFA. Confirmation accepts a live page on the requested origin after login. Cancellation or failure releases the temporary browser and profile.
-2. Refactor the shared browser session and its authentication tests. Preserve confirmation, error messages, cancellation, event delivery and cleanup for both the generator and the generated client. Leave discovery, inference and request execution to their existing stages.
+2. Apply the naming, spacing, helper placement and guard-clause conventions within the existing sign-in methods. Use explicit scenarios in the authentication tests. Preserve confirmation, error messages, cancellation, event delivery and cleanup for both the generator and the generated client. Leave discovery, inference and request execution to their existing stages.
 3. Run the authentication tests and full Docker suite. Generate a zero-operation client on the disposable site and give the package and README to a fresh user. Verify a second password and MFA sign-in, a protected dashboard visit and browser closure.
+
+The installed login command is a sign-in interface for every dashboard, including dashboards with zero links and dashboards with one link. Both packages must list `login` in command help and run `login-client login` through browser confirmation and cleanup. Keep the delivered Python launcher available. For one link, also execute the existing protected page read.

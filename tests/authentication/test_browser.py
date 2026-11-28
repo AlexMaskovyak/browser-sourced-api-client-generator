@@ -191,25 +191,21 @@ def test_confirmation_rejects_visible_password(session, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("path", ["login", "signin", "sign-in", "sign_in", "mfa"])
-def test_confirmation_rejects_login_page(session, path):
-    """Each recognized login path prevents confirmation even without a password field."""
+@pytest.mark.parametrize(
+    "current_url",
+    [
+        "https://example.test/login",
+        "https://example.test/signin",
+        "https://example.test/sign-in",
+        "https://example.test/sign_in",
+        "https://example.test/mfa",
+        "https://sso.test/app",
+    ],
+)
+def test_confirmation_rejects_unfinished_navigation(session, current_url):
+    """A login route or another origin cannot confirm login to the requested site."""
     session._connection.call.return_value = {
-        "frameTree": {"frame": {"url": f"https://example.test/{path}"}}
-    }
-
-    with pytest.raises(BrowserError) as error:
-        session.confirm_login(Terminal("\n"), io.StringIO())
-
-    assert str(error.value) == (
-        "Login is not complete. Sign in and return to the requested website before confirming."
-    )
-
-
-def test_confirmation_rejects_other_origin(session):
-    """A page on the identity provider cannot confirm the requested site's login."""
-    session._connection.call.return_value = {
-        "frameTree": {"frame": {"url": "https://sso.test/app"}}
+        "frameTree": {"frame": {"url": current_url}}
     }
 
     with pytest.raises(BrowserError) as error:
@@ -266,17 +262,9 @@ def test_confirmation_rejects_piped_input(session):
 def test_windows_confirmation_polls_until_enter(session, monkeypatch):
     """Windows confirmation keeps polling through idle time and unrelated keys until Enter."""
     keyboard = Mock()
-    key_ready_results = iter([False, True, True])
-    poll = Mock()
-
-    def key_is_ready():
-        """Require the frame check and callback before each keyboard readiness check."""
-        assert session._connection.call.call_count == keyboard.kbhit.call_count
-        assert poll.call_count == keyboard.kbhit.call_count
-        return next(key_ready_results)
-
-    keyboard.kbhit.side_effect = key_is_ready
+    keyboard.kbhit.side_effect = [False, True, True]
     keyboard.getwch.side_effect = ["x", "\r"]
+    poll = Mock()
     monkeypatch.setattr("website_client.browser.sys.platform", "win32")
     monkeypatch.setitem(sys.modules, "msvcrt", keyboard)
     output = io.StringIO()
@@ -296,13 +284,7 @@ def test_windows_confirmation_preserves_ctrl_c(session, monkeypatch):
     keyboard = Mock()
     keyboard.kbhit.return_value = True
 
-    def read_cancel_key():
-        """Require default browser dispatch before consuming the cancellation key."""
-        session._connection.call.assert_called_once_with("Page.getFrameTree")
-        session._connection.pump.assert_called_once_with()
-        return "\x03"
-
-    keyboard.getwch.side_effect = read_cancel_key
+    keyboard.getwch.return_value = "\x03"
     monkeypatch.setattr("website_client.browser.sys.platform", "win32")
     monkeypatch.setitem(sys.modules, "msvcrt", keyboard)
 

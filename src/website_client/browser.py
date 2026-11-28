@@ -181,9 +181,37 @@ class BrowserSession:
         profile, driver and signal handlers before reporting a bounded error.
         """
         try:
-            self._install_signal_handlers()
-            self._open_browser()
-            self._prepare_page()
+            if threading.current_thread() is threading.main_thread():
+                for event in (signal.SIGINT, signal.SIGTERM):
+                    self._signals[event] = signal.signal(event, self._cancel)
+
+            self._profile = tempfile.TemporaryDirectory(prefix="website-client-browser-")
+            self._playwright = sync_playwright().start()
+            self._context = self._playwright.chromium.launch_persistent_context(
+                self._profile.name,
+                executable_path=self._executable,
+                headless=False,
+                chromium_sandbox=True,
+                accept_downloads=False,
+                service_workers="block" if self._block_service_workers else "allow",
+                timeout=BROWSER_START_TIMEOUT_MILLISECONDS,
+                handle_sigint=False,
+                handle_sigterm=False,
+                handle_sighup=False,
+            )
+
+            self._page = (
+                self._context.pages[0]
+                if self._context.pages
+                else self._context.new_page()
+            )
+
+            self._connection = self.connection_for(self._page)
+            self._connection.call("Browser.setDownloadBehavior", {"behavior": "deny"})
+            if self._on_event:
+                self._connection.on_event = self._on_event
+                self._connection.call("Network.enable")
+
             self._page.goto(
                 self._url,
                 wait_until="domcontentloaded",
@@ -199,46 +227,9 @@ class BrowserSession:
                 "Could not start the browser session. Check the browser installation and retry."
             ) from None
 
-    def _install_signal_handlers(self):
-        """Defer process signals to browser checks when running on the main thread."""
-        if threading.current_thread() is not threading.main_thread():
-            return
-        for event in (signal.SIGINT, signal.SIGTERM):
-            self._signals[event] = signal.signal(event, self._cancel)
-
     def _cancel(self, *_args):
         """Defer signal cancellation to the next browser liveness check."""
         self._cancelled = True
-
-    def _open_browser(self):
-        """Create the temporary profile and launch its visible persistent context."""
-        self._profile = tempfile.TemporaryDirectory(prefix="website-client-browser-")
-        self._playwright = sync_playwright().start()
-        self._context = self._playwright.chromium.launch_persistent_context(
-            self._profile.name,
-            executable_path=self._executable,
-            headless=False,
-            chromium_sandbox=True,
-            accept_downloads=False,
-            service_workers="block" if self._block_service_workers else "allow",
-            timeout=BROWSER_START_TIMEOUT_MILLISECONDS,
-            handle_sigint=False,
-            handle_sigterm=False,
-            handle_sighup=False,
-        )
-
-    def _prepare_page(self):
-        """Deny downloads and attach capture before the first page navigation."""
-        self._page = (
-            self._context.pages[0]
-            if self._context.pages
-            else self._context.new_page()
-        )
-        self._connection = self.connection_for(self._page)
-        self._connection.call("Browser.setDownloadBehavior", {"behavior": "deny"})
-        if self._on_event:
-            self._connection.on_event = self._on_event
-            self._connection.call("Network.enable")
 
     def connection_for(self, page):
         """Create a page-specific CDP adapter within this session's owned browser context."""
@@ -290,54 +281,49 @@ class BrowserSession:
             raise BrowserError(
                 "Login requires an interactive terminal, without piped input."
             )
+
         print(prompt, file=outgoing, flush=True)
         try:
             if sys.platform == "win32":
-                self._wait_for_windows_enter(poll)
-                return
-            self._wait_for_terminal_enter(incoming, poll)
+                import msvcrt
+
+                while True:
+                    self.current_url()
+                    if poll:
+                        poll()
+                    else:
+                        self._connection.pump()
+
+                    if not msvcrt.kbhit():
+                        continue
+                    key = msvcrt.getwch()
+                    if key == "\x03":
+                        raise KeyboardInterrupt()
+                    if key in {"\r", "\n"}:
+                        return
+            else:
+                with selectors.DefaultSelector() as terminal:
+                    terminal.register(incoming, selectors.EVENT_READ)
+                    while True:
+                        self.current_url()
+                        if poll:
+                            poll()
+                        else:
+                            self._connection.pump()
+
+                        if not terminal.select(timeout=EVENT_POLL_SECONDS):
+                            continue
+                        if not incoming.readline():
+                            raise BrowserError(
+                                "Terminal input closed. Start a fresh command to retry."
+                            )
+                        return
         except (BrowserError, KeyboardInterrupt):
             raise
         except Exception:
             raise BrowserError(
                 "The browser session ended unexpectedly. Start a fresh command to retry."
             ) from None
-
-    def _wait_for_windows_enter(self, poll):
-        """Keep dispatching browser events until Enter or Windows terminal cancellation."""
-        import msvcrt
-
-        while True:
-            self._poll_browser(poll)
-            if not msvcrt.kbhit():
-                continue
-            key = msvcrt.getwch()
-            if key == "\x03":
-                raise KeyboardInterrupt()
-            if key in {"\r", "\n"}:
-                return
-
-    def _wait_for_terminal_enter(self, incoming, poll):
-        """Wait for a readable POSIX terminal and reject closure before confirmation."""
-        with selectors.DefaultSelector() as terminal:
-            terminal.register(incoming, selectors.EVENT_READ)
-            while True:
-                self._poll_browser(poll)
-                if not terminal.select(timeout=EVENT_POLL_SECONDS):
-                    continue
-                if not incoming.readline():
-                    raise BrowserError(
-                        "Terminal input closed. Start a fresh command to retry."
-                    )
-                return
-
-    def _poll_browser(self, poll):
-        """Check page liveness before advancing the caller's poll or browser events."""
-        self.current_url()
-        if poll:
-            poll()
-            return
-        self._connection.pump()
 
     def confirm_login(self, input_stream=None, output_stream=None, prompt=None):
         """Accept user confirmation only on the website origin outside recognizable login UI.
