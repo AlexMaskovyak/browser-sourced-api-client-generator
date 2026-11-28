@@ -1,0 +1,15 @@
+# Upstream build metadata must survive adaptation.
+[build-system]
+requires = ["poetry-core>=2"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.poetry]
+name = "example-client"
+description = "Documentation mentions example_client._cli:entrypoint"
+
+[tool.poetry.dependencies] # This table has an inline comment and unusual spacing.
+python=">=3.11,<4"
+httpx = {version = ">=0.28,<0.29", extras = ["http2"]} # Retain extras.
+
+[tool.poetry.scripts]
+upstream-command = "example_client.upstream:main" # Retain upstream commands.

@@ -15,6 +15,8 @@ from playwright.sync_api import sync_playwright
 BROWSER_START_TIMEOUT_MILLISECONDS = 20_000
 NAVIGATION_TIMEOUT_MILLISECONDS = 30_000
 EVENT_POLL_SECONDS = 0.1
+MAX_ORIGIN_URL_CHARACTERS = 8192
+ASCII_SPACE_CODEPOINT = 32
 
 
 class BrowserError(Exception):
@@ -25,8 +27,8 @@ def origin(value):
     try:
         if (
             not isinstance(value, str)
-            or len(value) > 8192
-            or any(ord(c) <= 32 for c in value)
+            or len(value) > MAX_ORIGIN_URL_CHARACTERS
+            or any(ord(c) <= ASCII_SPACE_CODEPOINT for c in value)
         ):
             raise ValueError()
         parsed = urlsplit(value)
@@ -220,10 +222,8 @@ class BrowserSession:
 
     def dashboard_links(self):
         """Snapshot the document address and resolved anchor URLs without following them."""
-        return self._page.evaluate("""() => [
-            document.URL,
-            Array.from(document.querySelectorAll('a[href]:not([download])'), a => a.href)
-        ]""")
+        snapshot_script = Path(__file__).with_name("dashboard_links.js").read_text(encoding="utf-8")
+        return self._page.evaluate(snapshot_script)
 
     def save_session_state(self, directory):
         """Save this fresh site's confirmed authentication outside generated code."""
@@ -274,7 +274,7 @@ class BrowserSession:
                             poll()
                         else:
                             self._connection.pump()
-                        if terminal.select(timeout=0.1):
+                        if terminal.select(timeout=EVENT_POLL_SECONDS):
                             if not incoming.readline():
                                 raise BrowserError(
                                     "Terminal input closed. Start a fresh command to retry."

@@ -59,7 +59,7 @@ def operation_docstring(operation):
             "No automatic retry occurs. Check the service before retrying an uncertain write.",
         ]
     )
-    return '        """' + "\n        ".join(lines) + '\n        """\n'
+    return '        """' + "\n        ".join(lines) + '\n        """'
 
 
 def generate_operation_client(
@@ -120,10 +120,14 @@ def generate_operation_client(
             + "}"
         )
         methods.append(
-            f"    def {operation.method}({signature}) -> dict[str, Any]:\n"
-            + operation_docstring(operation)
-            + f"        values = {arguments}\n"
-            f"        return self._execute({operation.name!r}, {{key: value for key, value in values.items() if value is not UNSET}})\n"
+            render_template(
+                "operations_method.py.tmpl",
+                method=operation.method,
+                signature=signature,
+                docstring=operation_docstring(operation),
+                arguments=arguments,
+                operation_name=repr(operation.name),
+            )
         )
     with tempfile.TemporaryDirectory(prefix="website-client-operations-") as directory:
         # Build a standalone package in staging. Runtime modules are copied as
@@ -131,16 +135,9 @@ def generate_operation_client(
         project = Path(directory) / "project"
         module = project / package
         module.mkdir(parents=True)
-        (module / "__init__.py").write_text("from .client import Client\n")
+        (module / "__init__.py").write_text(render_template("operations_init.py.tmpl"))
         (module / "client.py").write_text(
-            '"""Methods generated from captured operation documents."""\n\n'
-            "from typing import Any\nfrom .operation_runtime import OperationClient, UNSET\n\n\n"
-            "class Client(OperationClient):\n"
-            '    """Call captured operations using the shared authenticated HTTP client.\n\n'
-            "    Use as a context manager. See OperationClient for connection ownership,\n"
-            "    authentication inputs and write permission. Operation methods document\n"
-            "    declared variables; they do not assert complete server API coverage.\n"
-            '    """\n\n' + "\n".join(methods)
+            render_template("operations_client.py.tmpl", methods="\n".join(methods))
         )
         for filename in ("operation_contracts.py", "operation_runtime.py"):
             (module / filename).write_text(
@@ -159,15 +156,7 @@ def generate_operation_client(
         sources.mkdir()
         for operation in operations:
             (sources / (operation.method + ".graphql")).write_text(operation.document)
-        (project / "README.md").write_text(
-            "## Operation documents and optional schemas\n\n"
-            "This client uses captured operation documents. It checks declared variable names, "
-            "required values, nullability, list elements and standard GraphQL scalars. "
-            "Custom input types remain JSON values; their fields and response shapes are not schema-validated. "
-            "Responses are JSON dictionaries. Generation does not prove live compatibility.\n\n"
-            "Python mutation methods require `Client(..., allow_writes=True)`. "
-            "The CLI requires `--confirm-write OPERATION`. No automatic retries occur.\n"
-        )
+        (project / "README.md").write_text(render_template("operations_readme.md.tmpl"))
         write_project_readme(generated, name)
         # Source hashes describe what was generated. They cannot establish server
         # compatibility, and operation documents cannot validate unknown server types.

@@ -3,6 +3,7 @@
 import importlib
 import json
 import sys
+import tomllib
 
 from website_client.generation import generate_openapi_client
 
@@ -53,6 +54,12 @@ def test_two_query_parameters_keep_their_wire_names(tmp_path, monkeypatch):
         json.dumps(definition),
         website="https://example.com",
     )
+    metadata = tomllib.loads((output / "pyproject.toml").read_text())["tool"]["poetry"]
+    assert metadata["scripts"] == {
+        "query-record-client": "query_record_client.public_cli:entrypoint"
+    }
+    assert metadata["dependencies"]["filelock"] == ">=3.20,<4"
+    assert metadata["dependencies"]["platformdirs"] == ">=4,<5"
     monkeypatch.syspath_prepend(str(output))
     module = importlib.import_module("query_record_client")
     seen = {}

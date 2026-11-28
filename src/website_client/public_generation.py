@@ -169,10 +169,7 @@ def write_public_sources(project, website, operations):
             methods="\n".join(map(render_method, operations)),
         )
     )
-    (target / "__init__.py").write_text(
-        "from ._public import Client\nfrom .client import AuthenticatedClient\n\n"
-        '__all__ = ["Client", "AuthenticatedClient"]\n'
-    )
+    (target / "__init__.py").write_text(template("public_init.py.tmpl"))
 
 
 def write_public_readme(project, name, website, operations):

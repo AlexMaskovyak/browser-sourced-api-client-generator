@@ -96,9 +96,13 @@ def test_real_upstream_generators_emit_standalone_packages(generated):
     rest, graphql, rest_report, graphql_report = generated
     assert rest_report["generator"] == "openapi-python-client"
     assert graphql_report["generator"] == "ariadne-codegen"
-    for project in (rest, graphql):
+    # BrowserSession uses this bundled script to read the URL and links in one DOM snapshot.
+    snapshot_source = Path(__file__).resolve().parents[2] / "src/website_client/dashboard_links.js"
+    for project, package_name in ((rest, "sample_rest"), (graphql, "sample_graphql")):
         assert (project / "pyproject.toml").exists()
-        assert not list(project.rglob("*.js"))
+        bundled_snapshot = project / package_name / "dashboard_links.js"
+        assert list(project.rglob("*.js")) == [bundled_snapshot]
+        assert bundled_snapshot.read_bytes() == snapshot_source.read_bytes()
         assert all(
             "import website_client" not in path.read_text()
             for path in project.rglob("*.py")

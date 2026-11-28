@@ -1430,6 +1430,18 @@ files = [
 ]
 
 [[package]]
+name = "tomlkit"
+version = "0.15.3"
+description = "Style preserving TOML library"
+optional = false
+python-versions = ">=3.9"
+groups = ["main"]
+files = [
+    {file = "tomlkit-0.15.3-py3-none-any.whl", hash = "sha256:a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1"},
+    {file = "tomlkit-0.15.3.tar.gz", hash = "sha256:b3c3020ec1a4bd469d12e31fb4da938e7f6ba758cdbec3fd9047db63120eaf81"},
+]
+
+[[package]]
 name = "typer"
 version = "0.27.3"
 description = "Typer, build great CLIs. Easy to code. Based on Python type hints."
@@ -1477,4 +1489,4 @@ typing-extensions = ">=4.15.0"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<4.0"
-content-hash = "d55b34512b9888d4f579177730c7d148421d464274f08bdccff0477b5240d62c"
+content-hash = "d73a3cba7a382d9001c1dbc7f1b602ac2ac8925d0067f96e618e21f825acb439"
