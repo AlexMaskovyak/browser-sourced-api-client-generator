@@ -57,11 +57,13 @@ def complete_login(command, site):
 
 
 def assert_no_credentials(value, site):
+    """Fail if output or exported content contains any fixture credential."""
     for secret in site.secrets.values():
         assert secret not in value
 
 
 def close_browser(command):
+    """Close the owned browser, tolerating the disconnect caused by shutdown."""
     try:
         command.connection.call("Browser.close")
     except Exception:
@@ -70,6 +72,7 @@ def close_browser(command):
 
 
 def verify_login_scenario(site, scenario):
+    """Exercise one login outcome and check exit status, redaction and browser cleanup."""
     site.counts = dict.fromkeys(site.counts, 0)
     command = Command(site)
     try:
@@ -106,6 +109,7 @@ def verify_login_scenario(site, scenario):
 
 
 def capture_urls(site):
+    """Return fixture read URLs covering schemas, operations and a secret query value."""
     base_url = site.url.rsplit("/", 1)[0]
     query_parameters = {
         "operationName": "GetItem",
@@ -125,6 +129,7 @@ def capture_urls(site):
 
 
 def verify_capture(site, root):
+    """Return a capture directory after proving passive recording, redaction and HAR import."""
     capture_output = root / "capture"
     command = Command(site, discover_output=capture_output)
     try:
@@ -134,6 +139,7 @@ def verify_capture(site, root):
         os.write(command.terminal, b"\n")
 
         def capturing():
+            """Poll terminal output for capture startup while asserting the process remains alive."""
             command.pump()
             assert command.status is None, command.output
             return "Capture started." in command.output
@@ -286,6 +292,7 @@ def install_generated_wheel(project, environment):
 
 
 def verify_self_discovery(site, root, *, disabled=False):
+    """Return discovery output after checking schema probes, budgets and absence of writes."""
     output = root / ("automatic-disabled" if disabled else "automatic")
     site.self_discovery = True
     site.introspection_disabled = disabled
@@ -349,6 +356,7 @@ def verify_self_discovery(site, root, *, disabled=False):
 
 
 def operation_inputs(kind, scenario):
+    """Return the operation name and JSON inputs for a protocol-specific fixture scenario."""
     if scenario == "write":
         if kind == "openapi":
             return "create_item", {"body": {"name": "Created"}}
@@ -362,6 +370,7 @@ def operation_inputs(kind, scenario):
 
 
 def verify_exploration(site, root, *, limited=False):
+    """Return exploration output after checking navigation limits, blocked writes and redaction."""
     output = root / ("explore-limited" if limited else "explore")
     site.exploration = True
     writes_before = site.api_writes
@@ -462,6 +471,7 @@ def verify_exploration(site, root, *, limited=False):
 
 
 def generated_arguments(client, site, scenario, root):
+    """Write scenario inputs and return CLI arguments, verifying writes need confirmation."""
     operation, inputs = operation_inputs(client.kind, scenario)
     input_path = root / f"{client.kind}-{scenario}.json"
     input_path.write_text(json.dumps(inputs))
@@ -492,6 +502,7 @@ def generated_arguments(client, site, scenario, root):
 
 
 def assert_generated_request_counts(site, scenario, reads_before, writes_before):
+    """Assert scenario-specific read/write counts and that redirects were never followed."""
     expected_reads = 1 if scenario in {"read", "redirect"} else 0
     expected_writes = 1 if scenario == "write" else 0
     assert site.api_reads == reads_before + expected_reads
@@ -500,6 +511,7 @@ def assert_generated_request_counts(site, scenario, reads_before, writes_before)
 
 
 def verify_generated_scenario(client, site, scenario, root):
+    """Run a generated client through login and verify its result, request counts and cleanup."""
     arguments = generated_arguments(client, site, scenario, root)
     reads_before = site.api_reads
     writes_before = site.api_writes
@@ -539,6 +551,7 @@ def verify_generated_scenario(client, site, scenario, root):
 
 
 def assert_container_environment():
+    """Require an unprivileged Linux container using the installed package without Docker access."""
     assert sys.platform == "linux"
     assert os.getuid() != 0
     assert not Path("/var/run/docker.sock").exists()
@@ -546,6 +559,7 @@ def assert_container_environment():
 
 
 def main():
+    """Run installed-command, browser, generated-client and pipeline checks against one HTTPS fixture."""
     assert_container_environment()
     with tempfile.TemporaryDirectory(prefix="website-client-fixture-") as directory:
         root = Path(directory)

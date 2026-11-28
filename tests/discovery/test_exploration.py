@@ -25,6 +25,7 @@ def request(
     navigation=False,
     resource_type="fetch",
 ):
+    """Expose the Playwright request fields the exploration policy uses to classify traffic."""
     return SimpleNamespace(
         url=url,
         method=method,

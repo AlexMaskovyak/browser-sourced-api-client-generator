@@ -16,6 +16,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 def graphql_bundle(
     endpoint="https://example.test/graphql", *, schema=True, operations=True
 ):
+    """Build a service bundle from the sample schema, operations, or both."""
     artifacts = []
     definition = (
         artifact(
@@ -52,6 +53,7 @@ def graphql_bundle(
 
 
 def openapi_bundle(*, inferred=False, paths=None):
+    """Build a bundle with the requested paths and mark its definition as external or inferred."""
     spec = json.loads((FIXTURES / "openapi.json").read_text())
     if paths is not None:
         spec["paths"] = paths

@@ -18,10 +18,12 @@ SERVICE_ID_HEX_CHARACTERS = 16
 
 
 def digest(value):
+    """Return the SHA-256 hex digest of UTF-8 text for content and identity hashes."""
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def main():
+    """Read local API definitions and print a portable manifest with a validated HTTPS endpoint."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--protocol", choices=["openapi", "graphql"], required=True)
     parser.add_argument("--schema", type=Path, required=True)
@@ -49,6 +51,7 @@ def main():
     producer = {"name": "standalone-example-producer", "version": "1"}
 
     def artifact(name, kind, path):
+        """Read a definition file and return its embedded content, hashes and external provenance."""
         content = path.read_text(encoding="utf-8")
         return {
             "id": "artifact-" + digest(kind + "\0" + name + "\0" + content),

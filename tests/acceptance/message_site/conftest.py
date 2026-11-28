@@ -12,6 +12,7 @@ from .support import BROWSER_PATH, GeneratedApplication, run_browser_sign_in
 
 @pytest.fixture
 def site(tmp_path, monkeypatch):
+    """Serve an isolated HTTPS dashboard with a unique message subject for leak checks."""
     if not Path("/work/docker/test-chromium.sh").is_file():
         pytest.skip("Requires the installed-wheel Chromium test container")
     monkeypatch.syspath_prepend("/work/docker")
@@ -30,6 +31,7 @@ def site(tmp_path, monkeypatch):
 
 @pytest.fixture
 def http_client(site, tmp_path):
+    """Yield a client that trusts the fixture certificate for direct backend checks."""
     trust = ssl.create_default_context(cafile=str(tmp_path / "ca.crt"))
     with httpx.Client(base_url=site.url.rsplit("/", 1)[0], verify=trust) as client:
         yield client
@@ -51,6 +53,7 @@ def signed_in_client(site, http_client):
 
 @pytest.fixture
 def generated_application(site, tmp_path):
+    """Run the generator through browser sign-in and return its package and session paths."""
     project = tmp_path / "message-client"
     profile = tmp_path / "private-runtime-profile"
     arguments = [

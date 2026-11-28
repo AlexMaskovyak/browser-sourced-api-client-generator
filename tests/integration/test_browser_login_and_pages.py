@@ -20,6 +20,7 @@ BROWSER = ["--browser", "chromium", "--browser-path", "/work/docker/test-chromiu
 
 @pytest.fixture
 def site(tmp_path, monkeypatch):
+    """Serve the login fixture with a fresh home directory for browser state."""
     monkeypatch.syspath_prepend("/work/docker")
     from fixture_site import Site
     from test_login import assert_container_environment
@@ -53,6 +54,7 @@ def test_generated_client_opens_its_own_login_browser(tmp_path, site):
 
 
 def login_and_read_paths(site, output):
+    """Check the reported link against the generated OpenAPI paths and return those paths."""
     console = sign_in(site, ["login", "--url", site.url, "--output", str(output), *BROWSER])
     result = json.loads(console.splitlines()[-1])
     paths = json.loads((output / "openapi.json").read_text())["paths"]
@@ -124,6 +126,7 @@ def test_record_link_before_help_generates_only_help_endpoint(tmp_path, site):
 
 
 def sign_in(site, args, *, executable=None, finish=True):
+    """Confirm the browser at the chosen login stage and return the terminal output after cleanup."""
     from terminal_command import Command, eventually
     from test_login import complete_login
 

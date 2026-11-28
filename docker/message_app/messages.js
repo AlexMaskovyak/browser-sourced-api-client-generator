@@ -1,3 +1,4 @@
+/** Fetch the protected message so the dashboard displays data from the backend. */
 async function loadMessage() {
   const subject = document.querySelector("#subject");
   try {

@@ -78,11 +78,13 @@ def test_playwright_events_are_forwarded_and_detached():
 
 class Terminal(io.StringIO):
     def isatty(self):
+        """Report an interactive terminal so confirmation can consume the supplied input."""
         return True
 
 
 @pytest.fixture
 def session(monkeypatch):
+    """Attach browser doubles to a same-origin session so confirmation runs without Chrome."""
     monkeypatch.setattr("website_client.browser.find_browser", lambda *_a: "/browser")
     owned = BrowserSession("https://example.test/app")
     owned._page = Mock()

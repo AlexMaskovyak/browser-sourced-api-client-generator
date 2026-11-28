@@ -27,6 +27,7 @@ def test_repeat_generation_is_identical_and_excludes_login_query(tmp_path):
 
 
 def project_files(root):
+    """Index generated file bytes by relative path so runs in separate directories can be compared."""
     return {
         path.relative_to(root).as_posix(): path.read_bytes()
         for path in root.rglob("*") if path.is_file()
@@ -110,6 +111,7 @@ def test_interrupted_login_leaves_runnable_client(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
 
     def fail_to_open(*args):
+        """Interrupt browser startup after checking the client README already exists."""
         assert (output / "README.md").is_file()
         raise error
 

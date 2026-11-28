@@ -16,6 +16,7 @@ SECRET = "private-value-never-persist"
 
 
 def entry(url="https://example.test/api/items/123?search=" + SECRET, payload=None, response=None):
+    """Build an exchange containing known secret values so redaction can be verified."""
     request = {"url": url, "method": "GET" if payload is None else "POST", "headers": [{"name": "Authorization", "value": SECRET}],
                "cookies": [{"name": "session", "value": SECRET}]}
     if payload is not None: request["postData"] = {"text": json.dumps(payload)}

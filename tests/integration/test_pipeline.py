@@ -28,6 +28,7 @@ PRODUCER_FAILURE_EXIT_CODE = 7
 
 
 def command(arguments, stdin=None):
+    """Run the generator CLI with optional piped input and capture its output and exit status."""
     return subprocess.run(
         [sys.executable, "-m", "website_client.cli", *arguments],
         input=stdin,

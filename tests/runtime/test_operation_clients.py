@@ -22,6 +22,7 @@ DOC = (Path(__file__).resolve().parents[1] / "fixtures/captured-operations.graph
 
 
 def manifest(tmp_path, text=DOC, *, observed=False):
+    """Write an operation-only bundle, optionally including an observation of the Find request."""
     item = artifact("operations.graphql", "graphql-operations", text, "external")
     documents = [item]
     if observed:
@@ -69,6 +70,7 @@ def test_generated_methods_send_exact_requests_and_guard_mutations(
     calls = []
 
     def respond(request):
+        """Record the request and return a successful GraphQL result for the generated method."""
         calls.append(request)
         return httpx.Response(200, json={"data": {"result": {"id": "7"}}})
 
@@ -178,6 +180,7 @@ def test_get_requests_preserve_variables_and_do_not_follow_redirects(
     calls = []
 
     def respond(request):
+        """Return a cross-origin redirect so any follow-up request appears in the call log."""
         calls.append(request)
         return httpx.Response(302, headers={"location": "https://other.test/"})
 
@@ -201,6 +204,7 @@ def test_partial_graphql_errors_fail_without_retry_or_server_message_leaks(
     calls = []
 
     def respond(request):
+        """Return partial data and a private error message to exercise GraphQL failure handling."""
         calls.append(request)
         return httpx.Response(
             200,

@@ -40,6 +40,7 @@ def observe_natural_message(command, site):
 
 
 def run_browser_sign_in(site, arguments, *, executable=None, environment=None):
+    """Return the command report after verifying one sign-in and one dashboard fetch."""
     from terminal_command import Command, eventually
     from test_login import assert_no_credentials
 
@@ -94,6 +95,7 @@ class InstalledApplication:
 
 
 def install_application(generated_application, tmp_path):
+    """Install the wheel in isolation and prepare a consumer with only its saved profile."""
     from test_login import install_generated_wheel
 
     environment_directory = tmp_path / "installed-application"
@@ -120,6 +122,7 @@ def install_application(generated_application, tmp_path):
 
 
 def run_installed_consumer(application, interface, message_id):
+    """Invoke Python or the CLI without terminal input and return its exit status and output."""
     if interface == "python":
         arguments = [str(application.python_executable), "-I", str(application.consumer_script), message_id]
     else:
@@ -131,6 +134,7 @@ def run_installed_consumer(application, interface, message_id):
 
 
 def assert_single_message_request(site, requests_before, message_id, status, authenticated):
+    """Return the backend response body after checking the sole request made by this call."""
     new_requests = site.message_requests[requests_before:]
     assert len(new_requests) == 1, "Installed call must make exactly one backend request."
     actual_request = new_requests[0]

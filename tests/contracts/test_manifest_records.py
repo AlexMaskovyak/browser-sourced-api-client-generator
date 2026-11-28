@@ -15,6 +15,7 @@ from website_client.normalization import normalize_manifest
 
 
 def example_manifest():
+    """Create an OpenAPI service whose definition refers to the packaged sample document."""
     item = artifact(
         "api.json", "openapi",
         (Path(__file__).resolve().parents[1] / "fixtures/openapi.json").read_text(),

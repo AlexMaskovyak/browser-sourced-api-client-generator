@@ -51,6 +51,7 @@ def test_caller_cannot_select_browser_managed_session_headers(name):
 
 
 def prepare(monkeypatch, status=200):
+    """Stage the browser request and response events needed to exercise the login transport."""
     parent = Mock()
     parent.call.return_value = {"targetId": "target"}
     connection = Mock()
@@ -83,6 +84,7 @@ def prepare(monkeypatch, status=200):
     target = Mock()
 
     def navigate(*_args, **_kwargs):
+        """Deliver queued interception events while the mock browser navigates."""
         while events:
             connection.pump()
 
@@ -214,6 +216,7 @@ def test_aborted_navigation_keeps_intercepted_api_result(monkeypatch):
     navigate = parent.target.goto.side_effect
 
     def aborted_after_response(*args, **kwargs):
+        """Deliver the response before raising the navigation error seen after interception."""
         navigate(*args, **kwargs)
         raise RuntimeError("navigation aborted after response interception")
 

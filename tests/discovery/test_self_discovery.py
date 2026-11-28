@@ -69,6 +69,7 @@ def test_observer_keeps_headers_scoped_and_discovers_only_after_login():
 
 
 def session():
+    """Represent an authenticated browser on the fixture origin with an empty link list."""
     page = Mock()
     page.locator.return_value.count.return_value = 0
     return SimpleNamespace(
@@ -111,6 +112,7 @@ def test_unsuccessful_introspection_is_reported_without_inventing_schema(
     requests = []
 
     def respond(request):
+        """Record the outgoing probe and return the status and body supplied by the test."""
         requests.append(request)
         return httpx.Response(status, json=body)
 

@@ -19,6 +19,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 @pytest.fixture(scope="module")
 def generated(tmp_path_factory):
+    """Run both upstream generators once and share the resulting packages and reports."""
     root = tmp_path_factory.mktemp("real-generators")
     rest, graphql = root / "rest", root / "graphql"
     rest_report = generate(rest, "sample-rest", openapi=FIXTURES / "openapi.json")
@@ -33,6 +34,7 @@ def generated(tmp_path_factory):
 
 @pytest.fixture
 def service():
+    """Serve REST and GraphQL responses locally and expose counters for actual reads and writes."""
     counts = {"reads": 0, "writes": 0}
     schema = build_schema((FIXTURES / "schema.graphql").read_text())
     root = {
@@ -42,19 +44,23 @@ def service():
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_args):
+            """Keep routine HTTP server logs out of the test output."""
             pass
 
         def send(self, value, status=200):
+            """Encode the fixture response as JSON with the supplied HTTP status."""
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps(value).encode())
 
         def do_GET(self):
+            """Record a read and return the numeric item ID from the requested path."""
             counts["reads"] += 1
             self.send({"id": int(self.path.rsplit("/", 1)[-1]), "name": "Example"})
 
         def do_POST(self):
+            """Execute GraphQL against the fixture schema or verify and count a REST create request."""
             value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if self.path == "/graphql":
                 key = "writes" if "mutation" in value["query"] else "reads"
@@ -81,6 +87,7 @@ def service():
 
 
 def command(project, package, args, stdin=None):
+    """Run the generated CLI in a subprocess with its project on the import path."""
     environment = {**os.environ, "PYTHONPATH": str(project)}
     return subprocess.run(
         [sys.executable, "-m", package + "._cli", *args],

@@ -17,6 +17,7 @@ ROUTES = {
 
 
 def response(path):
+    """Return the content type and text for a known exploration route, or None."""
     asset_name = ROUTES.get(path)
     if asset_name is None:
         return None

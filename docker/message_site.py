@@ -8,15 +8,18 @@ from fixture_site import SITE_PAGES, Site, SiteRequestHandler
 class MessageRequestHandler(SiteRequestHandler):
     @property
     def authenticated(self):
+        """Return whether the cookie is valid and fixture sessions remain enabled."""
         return self.site.sessions_active and super().authenticated
 
     def do_POST(self):
+        """Allow only login and verification forms; return JSON 404 for other writes."""
         if self.path in {"/login", "/mfa"}:
             super().do_POST()
         else:
             self.send_json({"error": "Not found"}, 404)
 
     def do_GET(self):
+        """Dispatch message reads, dashboard assets and sign-in pages for the fixture."""
         target = urlsplit(self.path)
         if target.path == "/message":
             message_id = parse_qs(target.query).get("message_id", [None])[0]
@@ -37,6 +40,7 @@ class MessageRequestHandler(SiteRequestHandler):
             self.send_json({"error": "Not found"}, 404)
 
     def serve_dashboard(self):
+        """Serve and count an authenticated dashboard view, or redirect to sign-in."""
         if self.authenticated:
             self.site.counts["app"] += 1
             self.send_html((SITE_PAGES / "dashboard.html").read_text())
@@ -44,6 +48,7 @@ class MessageRequestHandler(SiteRequestHandler):
             self.redirect("/login")
 
     def serve_message(self, message_id):
+        """Record every message attempt and return its data, 401 or 404 as appropriate."""
         if not self.authenticated:
             status, body = 401, {"error": "Sign-in required"}
         elif message_id not in self.site.messages:
@@ -65,6 +70,7 @@ class MessageSite(Site):
     """Provide fresh message records and revocable sessions for each test."""
 
     def __init__(self, root):
+        """Seed two messages and a request log before starting the revocable-session fixture."""
         self.messages = {
             "m1": {"id": "m1", "subject": "First fixture message"},
             "m2": {"id": "m2", "subject": "Second fixture message"},

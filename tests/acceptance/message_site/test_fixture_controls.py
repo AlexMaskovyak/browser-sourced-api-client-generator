@@ -20,6 +20,7 @@ def test_fixture_denies_messages_before_login_after_password_and_after_wrong_mfa
 
 
 def test_fixture_controls_and_schema_absence(site, signed_in_client):
+    """Check the fixture directly so discovery cannot pass by downloading a published schema."""
     client = signed_in_client
     original_first_message = dict(site.messages["m1"])
     site.messages["m2"]["subject"] = "Updated second fixture message"

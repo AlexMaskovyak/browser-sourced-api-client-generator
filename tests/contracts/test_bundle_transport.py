@@ -10,6 +10,7 @@ from website_client.discovery_manifest import read_bundle, read_text, validate_b
 
 
 def independent_bundle():
+    """Build a wire-format bundle without calling the generator’s own serialization code."""
     content = '{"forms": []}'
     producer = {"name": "separate-tool", "version": "1"}
     return {

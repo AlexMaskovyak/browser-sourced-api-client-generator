@@ -4,6 +4,7 @@ from website_client.login_capture import _public_definition
 
 
 def definition(paths):
+    """Give each supplied path the same upstream operation name to exercise public naming."""
     return {
         "openapi": "3.1.0",
         "info": {"title": "Observed", "version": "1"},
@@ -71,6 +72,7 @@ def test_observed_json_and_selected_html_link_survive_the_same_generation(
     generated = []
 
     def generate(output, name, document, **kwargs):
+        """Collect the OpenAPI document handed to generation without building another wheel."""
         generated.append(json.loads(document))
         return {"operations": []}
 
