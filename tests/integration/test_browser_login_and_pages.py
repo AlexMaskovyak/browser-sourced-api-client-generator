@@ -35,40 +35,45 @@ def site(tmp_path, monkeypatch):
 
 
 def test_generated_client_opens_its_own_login_browser(tmp_path, site):
-    unfinished = tmp_path / "unfinished-client"
-    output = tmp_path / "confirmed-client"
-    attempt = ["login", "--url", site.url, "--output", str(unfinished), *BROWSER]
-    sign_in(site, attempt, finish=False)
-    assert (unfinished / "README.md").is_file()
+    """An interrupted generation leaves a client that can complete its own fresh browser sign-in."""
+    unfinished_project = tmp_path / "unfinished-client"
+    project_directory = tmp_path / "confirmed-client"
+    unfinished_login_arguments = ["login", "--url", site.url, "--output", str(unfinished_project), *BROWSER]
+    sign_in(site, unfinished_login_arguments, finish=False)
+    assert (unfinished_project / "README.md").is_file()
     assert site.counts == {"password": 0, "mfa": 0, "app": 0}
 
-    generate = ["login", "--url", site.url, "--output", str(output), *BROWSER]
-    assert '"clientGenerated": true' in sign_in(site, generate)
-    assert site.counts == {"password": 1, "mfa": 1, "app": 1}
-    assert (output / "README.md").is_file()
+    confirmed_login_arguments = ["login", "--url", site.url, "--output", str(project_directory), *BROWSER]
+    confirmed_generation_output = sign_in(site, confirmed_login_arguments)
 
-    generated = [str(unfinished / "client.py"), "login", *BROWSER]
-    console = sign_in(site, generated, executable=sys.executable)
+    assert '"clientGenerated": true' in confirmed_generation_output
+    assert site.counts == {"password": 1, "mfa": 1, "app": 1}
+    assert (project_directory / "README.md").is_file()
+
+    client_login_arguments = [str(unfinished_project / "client.py"), "login", *BROWSER]
+    console = sign_in(site, client_login_arguments, executable=sys.executable)
     assert '"authentication": "user-confirmed"' in console
     assert site.counts == {"password": 2, "mfa": 2, "app": 2}
 
 
-def login_and_read_paths(site, output):
+def login_and_read_paths(site, project_directory):
     """Check the reported link against the generated OpenAPI paths and return those paths."""
-    console = sign_in(site, ["login", "--url", site.url, "--output", str(output), *BROWSER])
+    console = sign_in(site, ["login", "--url", site.url, "--output", str(project_directory), *BROWSER])
     result = json.loads(console.splitlines()[-1])
-    paths = json.loads((output / "openapi.json").read_text())["paths"]
+    paths = json.loads((project_directory / "openapi.json").read_text())["paths"]
     assert result["linkedPath"] == next(iter(paths), None)
     return paths
 
 
 def test_installed_client_reads_the_discovered_protected_page(tmp_path, site):
+    """The installed client signs in and fetches updated HTML from the discovered protected link."""
     from test_login import install_generated_wheel
 
     site.dashboard_hrefs = ["team/guide"]
     origin = site.url.rsplit("/", 1)[0]
-    trust = ssl.create_default_context(cafile=str(tmp_path / "ca.crt"))
-    assert httpx.get(origin + "/team/guide", verify=trust).status_code == 401
+    tls_context = ssl.create_default_context(cafile=str(tmp_path / "ca.crt"))
+    unauthenticated_response = httpx.get(origin + "/team/guide", verify=tls_context)
+    assert unauthenticated_response.status_code == 401
 
     project = tmp_path / "one-link"
     paths = login_and_read_paths(site, project)
@@ -80,20 +85,23 @@ def test_installed_client_reads_the_discovered_protected_page(tmp_path, site):
     install_generated_wheel(project, installed)
     # Change the page after generation. Only a fresh authenticated GET can return it.
     site.guide_html = "<main>Updated team guide</main>"
-    response = tmp_path / "page.json"
+    response_path = tmp_path / "page.json"
     sign_in(
         site,
-        ["read_linked_page", "--url", origin, "--login", *BROWSER, "--output", str(response)],
+        ["read_linked_page", "--url", origin, "--login", *BROWSER, "--output", str(response_path)],
         executable=str(installed / "bin/login-client"),
     )
-    assert json.loads(response.read_text()) == site.guide_html
+    assert json.loads(response_path.read_text()) == site.guide_html
     assert site.guide_reads == 1
     assert site.counts["mfa"] == 2
 
 
 def test_dashboard_without_links_generates_a_working_login_client(tmp_path, site):
+    """A dashboard without links produces no operations and a client that can sign in again."""
     project = tmp_path / "no-links"
-    assert login_and_read_paths(site, project) == {}
+    paths = login_and_read_paths(site, project)
+
+    assert paths == {}
     report = json.loads((project / "generation.json").read_text())
     assert report["operations"] == []
     assert (project / "README.md").is_file()
@@ -104,6 +112,7 @@ def test_dashboard_without_links_generates_a_working_login_client(tmp_path, site
 
 
 def test_only_record_link_generates_login_client_without_endpoints(tmp_path, site):
+    """A record-specific dashboard link produces a login client with zero endpoints."""
     site.dashboard_hrefs = ["/records/507f1f77bcf86cd799439011"]
     project = tmp_path / "record-only"
 
@@ -116,6 +125,7 @@ def test_only_record_link_generates_login_client_without_endpoints(tmp_path, sit
 
 
 def test_record_link_before_help_generates_only_help_endpoint(tmp_path, site):
+    """Discovery skips a record-specific link and exposes the following help link as a GET."""
     site.dashboard_hrefs = ["/records/507f1f77bcf86cd799439011", "/help"]
     project = tmp_path / "record-then-help"
 

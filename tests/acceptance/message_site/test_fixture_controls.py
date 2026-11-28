@@ -2,6 +2,7 @@
 
 
 def test_fixture_denies_messages_before_login_after_password_and_after_wrong_mfa(site, http_client):
+    """Message reads remain unauthorized before login, after password entry and after an incorrect MFA code."""
     unauthenticated_response = http_client.get("/message?message_id=m1")
     assert unauthenticated_response.status_code == 401
     assert site.message_requests[-1]["authenticated"] is False
@@ -11,27 +12,37 @@ def test_fixture_denies_messages_before_login_after_password_and_after_wrong_mfa
     })
     assert password_response.status_code == 303
     assert password_response.headers["location"] == "/mfa"
-    assert http_client.get("/message?message_id=m1").status_code == 401
+    password_only_response = http_client.get("/message?message_id=m1")
+    assert password_only_response.status_code == 401
 
     rejected_response = http_client.post("/mfa", data={"code": "incorrect"})
     assert rejected_response.status_code == 401
-    assert http_client.get("/message?message_id=m1").status_code == 401
+    rejected_mfa_message_response = http_client.get("/message?message_id=m1")
+    assert rejected_mfa_message_response.status_code == 401
     assert site.counts == {"password": 1, "mfa": 0, "app": 0}
 
 
 def test_fixture_controls_and_schema_absence(site, signed_in_client):
-    """Check the fixture directly so discovery cannot pass by downloading a published schema."""
+    """The fixture distinguishes changed, missing and expired-session reads and exposes no API schema."""
     client = signed_in_client
     original_first_message = dict(site.messages["m1"])
     site.messages["m2"]["subject"] = "Updated second fixture message"
-    assert client.get("/message?message_id=m2").json() == site.messages["m2"]
-    assert client.get("/message?message_id=m1").json() == original_first_message
-    assert client.get("/message?message_id=unknown").status_code == 404
+    changed_message_response = client.get("/message?message_id=m2")
+    original_message_response = client.get("/message?message_id=m1")
+    missing_message_response = client.get("/message?message_id=unknown")
+
+    assert changed_message_response.json() == site.messages["m2"]
+    assert original_message_response.json() == original_first_message
+    assert missing_message_response.status_code == 404
     for path in ("/openapi.json", "/swagger.json", "/api-docs", "/graphql", "/unknown"):
         missing_response = client.get(path)
         assert missing_response.status_code == 404
         assert missing_response.json() == {"error": "Not found"}
-    assert client.post("/graphql", json={"query": "{ __typename }"}).status_code == 404
-    assert client.post("/items", json={"name": "Unused"}).status_code == 404
+    missing_graphql_response = client.post("/graphql", json={"query": "{ __typename }"})
+    missing_create_response = client.post("/items", json={"name": "Unused"})
+    assert missing_graphql_response.status_code == 404
+    assert missing_create_response.status_code == 404
+
     site.sessions_active = False
-    assert client.get("/message?message_id=m2").status_code == 401
+    expired_session_response = client.get("/message?message_id=m2")
+    assert expired_session_response.status_code == 401

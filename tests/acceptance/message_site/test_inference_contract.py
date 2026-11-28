@@ -6,7 +6,7 @@ from .support import resolve_local_schema
 
 
 def test_inference_describes_the_observed_message_argument_and_response(generated_application):
-    """Milestone: the generator discovers the operation without endpoint hints."""
+    """Observed traffic generates a message GET with a string query argument and string response fields."""
     specification = json.loads((generated_application.project_directory / "openapi.json").read_text())
     message_path = specification["paths"].get("/message", {})
     assert "get" in message_path, (

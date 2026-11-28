@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 
 
 def test_capture_pairs_the_natural_exchange_without_private_values(site, generated_application):
-    """Compare the retained field types and redacted values with the backend record."""
+    """The captured dashboard exchange preserves request and response structure while redacting private values."""
     capture_text = (generated_application.project_directory / "capture.har").read_text()
     capture = json.loads(capture_text)
     message_entries = [

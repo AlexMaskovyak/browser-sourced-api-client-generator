@@ -39,6 +39,7 @@ def command(arguments, stdin=None):
 
 
 def test_cli_import_and_normalize_accept_standard_input_and_merge(tmp_path):
+    """Piped OpenAPI input retains its producer and normalizes to a ready service with diagnostics on stderr."""
     imported = command(
         [
             "import",
@@ -52,18 +53,17 @@ def test_cli_import_and_normalize_accept_standard_input_and_merge(tmp_path):
         (FIXTURES / "openapi.json").read_text(),
     )
     assert imported.returncode == 0, imported.stderr
-    raw = json.loads(imported.stdout)
-    assert raw["producer"]["name"] == "upstream-tool"
+    source_bundle = json.loads(imported.stdout)
+    assert source_bundle["producer"]["name"] == "upstream-tool"
     normalized = command(["normalize", "--input", "-"], imported.stdout)
     assert normalized.returncode == 0, normalized.stderr
     assert json.loads(normalized.stdout)["services"][0]["status"] == "ready"
-    assert (
-        "Normalized services" in normalized.stderr
-        and "Normalized services" not in normalized.stdout
-    )
+    assert "Normalized services" in normalized.stderr
+    assert "Normalized services" not in normalized.stdout
 
 
 def test_generate_from_manifest_preserves_an_api_with_zero_endpoints(tmp_path):
+    """An empty OpenAPI manifest produces a package with login support and no operations."""
     manifest = tmp_path / "manifest.json"
     write_bundle(openapi_bundle(paths={}), manifest)
     output = tmp_path / "empty-client"
@@ -77,23 +77,25 @@ def test_generate_from_manifest_preserves_an_api_with_zero_endpoints(tmp_path):
 
 
 def test_generation_from_only_a_manifest_is_offline_and_records_hashes(tmp_path):
-    raw = graphql_bundle()
+    """A saved GraphQL manifest produces operations and source hashes without browser exploration output."""
+    source_bundle = graphql_bundle()
     manifest = tmp_path / "manifest.json"
-    write_bundle(raw, manifest)
+    write_bundle(source_bundle, manifest)
     report = generate_bundle(manifest, tmp_path / "client", "bundle-client")
     assert report["operations"] == ["CreateItem", "GetItem"]
-    assert report["lineage"]["inputBundleSha256"] == digest(raw)
+    assert report["lineage"]["inputBundleSha256"] == digest(source_bundle)
     assert report["operationsSha256"] == sha256(
         (tmp_path / "client/operations.graphql").read_text()
     )
     assert (
         report["lineage"]["sourceSchemaArtifact"]["sha256"]
-        == raw["artifacts"][0]["sha256"]
+        == source_bundle["artifacts"][0]["sha256"]
     )
     assert not (tmp_path / "client/exploration.json").exists()
 
 
 def test_generate_cli_reads_normalized_bundle_from_stdin(tmp_path):
+    """The generate command accepts a normalized bundle on stdin and publishes both REST operations."""
     result = command(
         [
             "generate",
@@ -113,6 +115,7 @@ def test_generate_cli_reads_normalized_bundle_from_stdin(tmp_path):
 
 
 def test_tampered_bundle_does_not_publish_a_client(tmp_path):
+    """A bundle whose content no longer matches its hash fails without publishing a client directory."""
     bundle = openapi_bundle()
     bundle["artifacts"][0]["content"] += "tampered"
     result = command(
@@ -124,7 +127,7 @@ def test_tampered_bundle_does_not_publish_a_client(tmp_path):
 
 
 def run_producer_pipeline(tmp_path, payload, exit_code):
-    """Use separate processes and pipefail, not a simulated stream handoff."""
+    """Pipe a producer through normalization and generation while preserving upstream exit failures."""
     import shlex
 
     payload_path = tmp_path / "producer-output.json"
@@ -143,7 +146,7 @@ def run_producer_pipeline(tmp_path, payload, exit_code):
     return subprocess.run(
         [
             "/bin/bash", "-o", "pipefail", "-c",
-            " | ".join(shlex.join(c) for c in commands),
+            " | ".join(shlex.join(arguments) for arguments in commands),
         ],
         capture_output=True, text=True, timeout=PIPELINE_TIMEOUT_SECONDS,
     )
@@ -151,6 +154,7 @@ def run_producer_pipeline(tmp_path, payload, exit_code):
 
 def test_truncated_producer_output_stops_generation(tmp_path):
     # Drop the closing JSON structure to simulate a producer interrupted mid-write.
+    """An interrupted JSON producer makes the pipeline fail without output or a generated client."""
     truncated_payload = encoded(openapi_bundle())[:-20]
     result = run_producer_pipeline(tmp_path, truncated_payload, PRODUCER_FAILURE_EXIT_CODE)
     assert result.returncode != 0
@@ -159,6 +163,7 @@ def test_truncated_producer_output_stops_generation(tmp_path):
 
 
 def test_pipefail_reports_late_producer_failure_but_cannot_undo_generation(tmp_path):
+    """A producer failure after valid output remains visible even when downstream generation completes."""
     result = run_producer_pipeline(
         tmp_path, encoded(openapi_bundle()), PRODUCER_FAILURE_EXIT_CODE
     )
@@ -167,6 +172,7 @@ def test_pipefail_reports_late_producer_failure_but_cannot_undo_generation(tmp_p
 
 
 def test_normalize_success_reports_blocked_apis_without_claiming_generation(tmp_path):
+    """Missing GraphQL schema and operations yield a blocked service without generating a client."""
     result = command(["normalize"], encoded(graphql_bundle(schema=False, operations=False)))
     assert result.returncode == 0
     assert json.loads(result.stdout)["services"][0]["status"] == "blocked"
@@ -174,6 +180,7 @@ def test_normalize_success_reports_blocked_apis_without_claiming_generation(tmp_
 
 
 def test_cli_combines_piped_operations_with_a_file_schema(tmp_path):
+    """Normalization merges piped operations with a saved schema into a ready GraphQL service."""
     source = tmp_path / "registry.json"
     write_bundle(graphql_bundle(operations=False), source)
     result = command(
@@ -181,26 +188,27 @@ def test_cli_combines_piped_operations_with_a_file_schema(tmp_path):
         encoded(graphql_bundle(schema=False)),
     )
     assert result.returncode == 0, result.stderr
-    target = json.loads(result.stdout)["services"][0]
-    assert target["status"] == "ready"
-    assert target["operationNames"] == ["CreateItem", "GetItem"]
+    service = json.loads(result.stdout)["services"][0]
+    assert service["status"] == "ready"
+    assert service["operationNames"] == ["CreateItem", "GetItem"]
 
 
 def test_merge_input_budget_stops_reading_before_all_inputs_accumulate(tmp_path, monkeypatch):
+    """Two individually valid bundles exceeding the combined byte limit produce no merged output."""
     from types import SimpleNamespace
 
     from website_client import pipeline
 
     content = encoded(graphql_bundle())
-    first, second = tmp_path / "first.json", tmp_path / "second.json"
-    first.write_text(content)
-    second.write_text(content)
+    first_bundle_path, second_bundle_path = tmp_path / "first.json", tmp_path / "second.json"
+    first_bundle_path.write_text(content)
+    second_bundle_path.write_text(content)
     # One bundle fits; two must exceed the aggregate input limit.
     single_bundle_with_headroom_bytes = len(content.encode()) + 10
     monkeypatch.setattr(pipeline, "MAX_BUNDLE_BYTES", single_bundle_with_headroom_bytes)
     output = tmp_path / "merged.json"
     options = SimpleNamespace(
-        command="normalize", input=[str(first), str(second)],
+        command="normalize", input=[str(first_bundle_path), str(second_bundle_path)],
         output=str(output), bind_schema=[], bind_operations=[],
     )
     with pytest.raises(BrowserError, match="size limit"):
@@ -209,10 +217,11 @@ def test_merge_input_budget_stops_reading_before_all_inputs_accumulate(tmp_path,
 
 
 def test_discovery_manifest_preserves_schemas_and_frontend_documents_beyond_har():
+    """Captured schema and frontend operations survive export and become ready after explicit association."""
     discovery = Discovery()
     endpoint = "https://example.test/graphql"
     query = get_introspection_query()
-    data = graphql_sync(
+    introspection_response = graphql_sync(
         build_schema((FIXTURES / "schema.graphql").read_text()), query
     ).formatted
     discovery.add(
@@ -228,20 +237,20 @@ def test_discovery_manifest_preserves_schemas_and_frontend_documents_beyond_har(
             },
             "response": {
                 "status": 200,
-                "content": {"mimeType": "application/json", "text": json.dumps(data)},
+                "content": {"mimeType": "application/json", "text": json.dumps(introspection_response)},
             },
         }
     )
-    text = (FIXTURES / "operations.graphql").read_text()
-    discovery.documents[sha256(text)] = text
-    discovery.document_declarations[sha256(text)] = {"https://example.test/app.js"}
+    operations_text = (FIXTURES / "operations.graphql").read_text()
+    discovery.documents[sha256(operations_text)] = operations_text
+    discovery.document_declarations[sha256(operations_text)] = {"https://example.test/app.js"}
     files = discovery.files("browser")
     bundle = capture_bundle(discovery, files)
     assert {item["name"] for item in bundle["artifacts"]} == set(files)
     assert any(item["kind"] == "graphql-schema" for item in bundle["artifacts"])
-    target = bundle["services"][0]
+    service = bundle["services"][0]
     assert normalize_bundle(bundle)["services"][0]["status"] == "blocked"
     normalized = normalize_bundle(
-        bundle, bind_operations=[target["id"] + "=operations-0001.graphql"]
+        bundle, bind_operations=[service["id"] + "=operations-0001.graphql"]
     )
     assert normalized["services"][0]["status"] == "ready"

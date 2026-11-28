@@ -13,15 +13,16 @@ from website_client.page_link import PageLink
 
 
 def test_repeat_generation_is_identical_and_excludes_login_query(tmp_path):
-    first = tmp_path / "first"
-    second = tmp_path / "second"
-    for directory in (first, second):
+    """Repeated login generation emits identical files that retain the origin and omit the private query."""
+    first_directory = tmp_path / "first"
+    second_directory = tmp_path / "second"
+    for project_directory in (first_directory, second_directory):
         generate_login_client(
-            "https://app.example.test/sign-in?token=PRIVATE_TEST_VALUE", directory
+            "https://app.example.test/sign-in?token=PRIVATE_TEST_VALUE", project_directory
         )
 
-    first_files = project_files(first)
-    assert first_files == project_files(second)
+    first_files = project_files(first_directory)
+    assert first_files == project_files(second_directory)
     assert b"https://app.example.test" in first_files["login_client/_login.py"]
     assert all(b"PRIVATE_TEST_VALUE" not in data for data in first_files.values())
 
@@ -44,6 +45,7 @@ def project_files(root):
 def test_linked_page_readme_has_one_concrete_request_and_isolated_install(
     tmp_path, website, shell_website
 ):
+    """Linked-page instructions contain one runnable request and isolated installation without private login data."""
     output = tmp_path / "linked-client"
     generate_login_client(
         website + "/private-sign-in?token=PRIVATE_TEST_VALUE",
@@ -54,12 +56,12 @@ def test_linked_page_readme_has_one_concrete_request_and_isolated_install(
     readme = (output / "README.md").read_text()
     [operation] = json.loads((output / "generation.json").read_text())["operations"]
     assert "`GET /team/guide`" in readme
-    command = (
+    expected_command = (
         f'.venv/bin/login-client {operation} '
         f'--url {shell_website} --login '
         '--login-url "$login_url" --output page.json'
     )
-    assert command in readme
+    assert expected_command in readme
     assert readme.count(f"{operation} --url") == 1
     assert website + "/team/guide" not in readme
     assert 'read -r login_url' in readme
@@ -68,9 +70,11 @@ def test_linked_page_readme_has_one_concrete_request_and_isolated_install(
         in readme
     )
     assert "Python 3.11 or newer" in readme
-    assert "JSON string" in readme and "raw HTML" in readme
+    assert "JSON string" in readme
+    assert "raw HTML" in readme
     assert "HTML source can differ from browser-rendered content" in readme
-    assert "poetry run" not in readme and "OPERATION" not in readme
+    assert "poetry run" not in readme
+    assert "OPERATION" not in readme
     assert "from login_client" not in readme
     assert all(
         b"PRIVATE_TEST_VALUE" not in data and b"private-sign-in" not in data
@@ -81,6 +85,7 @@ def test_linked_page_readme_has_one_concrete_request_and_isolated_install(
 
 
 def test_login_generates_an_openapi_package_with_no_endpoints(tmp_path):
+    """Login-only generation emits an importable upstream client with an empty endpoint inventory."""
     output = tmp_path / "client"
     generate_login_client("https://example.test", output)
 
@@ -107,6 +112,7 @@ def test_login_generates_an_openapi_package_with_no_endpoints(tmp_path):
 def test_interrupted_login_leaves_runnable_client(
     tmp_path, monkeypatch, error, expected_exit
 ):
+    """Browser cancellation or startup failure returns its expected status and leaves a runnable client."""
     output = tmp_path / "retry-client"
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
 
@@ -116,17 +122,19 @@ def test_interrupted_login_leaves_runnable_client(
         raise error
 
     monkeypatch.setattr("website_client.cli.BrowserSession", fail_to_open)
-    assert (
-        main(["login", "--url", "https://app.example.test", "--output", str(output)])
-        == expected_exit
-    )
+    actual_exit = main(["login", "--url", "https://app.example.test", "--output", str(output)])
+
+    assert actual_exit == expected_exit
     subprocess.run([sys.executable, str(output / "client.py"), "--help"], check=True)
 
 
 def test_invalid_url_still_creates_client_in_default_directory(tmp_path, monkeypatch):
+    """An invalid login URL returns failure but leaves a runnable client without retaining the private URL."""
     monkeypatch.setenv("HOME", str(tmp_path))
-    assert main(["login", "--url", "bad-url-PRIVATE_TEST_VALUE"]) == 1
-    [directory] = (tmp_path / "website-clients").iterdir()
-    assert (directory / "README.md").is_file()
-    assert all(b"PRIVATE_TEST_VALUE" not in data for data in project_files(directory).values())
-    subprocess.run([sys.executable, str(directory / "client.py"), "--help"], check=True)
+    actual_exit = main(["login", "--url", "bad-url-PRIVATE_TEST_VALUE"])
+
+    assert actual_exit == 1
+    [project_directory] = (tmp_path / "website-clients").iterdir()
+    assert (project_directory / "README.md").is_file()
+    assert all(b"PRIVATE_TEST_VALUE" not in data for data in project_files(project_directory).values())
+    subprocess.run([sys.executable, str(project_directory / "client.py"), "--help"], check=True)

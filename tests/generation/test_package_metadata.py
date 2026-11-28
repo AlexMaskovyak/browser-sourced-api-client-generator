@@ -12,23 +12,24 @@ from website_client.generation import configure_openapi_package, render_template
 def test_openapi_metadata_preserves_upstream_settings_and_comments(
     tmp_path, public_client
 ):
-    metadata = tmp_path / "pyproject.toml"
+    """Package adaptation retains upstream metadata and comments while adding the selected runtime dependencies."""
+    metadata_path = tmp_path / "pyproject.toml"
     upstream_metadata = (
         Path(__file__).resolve().parents[1] / "fixtures/upstream-pyproject.toml"
     )
-    metadata.write_bytes(upstream_metadata.read_bytes())
-    before = tomllib.loads(metadata.read_text())
+    metadata_path.write_bytes(upstream_metadata.read_bytes())
+    original_metadata = tomllib.loads(metadata_path.read_text())
 
     configure_openapi_package(
         tmp_path, "example-client", "example_client", public_client=public_client
     )
 
-    text = metadata.read_text()
-    result = tomllib.loads(text)
-    poetry = result["tool"]["poetry"]
+    updated_metadata_text = metadata_path.read_text()
+    updated_metadata = tomllib.loads(updated_metadata_text)
+    poetry = updated_metadata["tool"]["poetry"]
     dependencies = poetry["dependencies"]
-    assert result["build-system"] == before["build-system"]
-    assert poetry["description"] == before["tool"]["poetry"]["description"]
+    assert updated_metadata["build-system"] == original_metadata["build-system"]
+    assert poetry["description"] == original_metadata["tool"]["poetry"]["description"]
     assert dependencies["httpx"] == {"version": ">=0.28,<0.29", "extras": ["http2"]}
     assert dependencies["python"] == ">=3.11,<4"
     assert dependencies["playwright"] == ">=1.58,<2"
@@ -41,14 +42,15 @@ def test_openapi_metadata_preserves_upstream_settings_and_comments(
         assert dependencies["filelock"] == ">=3.20,<4"
         assert dependencies["platformdirs"] == ">=4,<5"
     else:
-        assert "filelock" not in dependencies and "platformdirs" not in dependencies
+        assert "filelock" not in dependencies
+        assert "platformdirs" not in dependencies
     for comment in (
         "# Upstream build metadata must survive adaptation.",
         "# This table has an inline comment and unusual spacing.",
         "# Retain extras.",
         "# Retain upstream commands.",
     ):
-        assert comment in text
+        assert comment in updated_metadata_text
 
 
 @pytest.mark.parametrize(
@@ -61,12 +63,13 @@ def test_openapi_metadata_preserves_upstream_settings_and_comments(
 def test_graphql_templates_declare_their_complete_runtime(
     template, protocol_dependency
 ):
-    metadata = tomllib.loads(
+    """Each GraphQL package template declares shared and protocol-specific runtime dependencies and its CLI."""
+    rendered_metadata = tomllib.loads(
         render_template(template, name="example-client", package="example_client")
     )
-    dependencies = metadata["project"]["dependencies"]
+    dependencies = rendered_metadata["project"]["dependencies"]
     for dependency in ("httpx", "playwright", protocol_dependency):
         assert any(value.startswith(dependency + ">=") for value in dependencies)
-    assert metadata["project"]["scripts"] == {
+    assert rendered_metadata["project"]["scripts"] == {
         "example-client": "example_client._cli:entrypoint"
     }

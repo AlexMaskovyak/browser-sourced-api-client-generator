@@ -10,7 +10,7 @@ from .support import BROWSER, run_browser_sign_in
 def test_generator_and_installed_client_complete_separate_browser_sign_ins(
     site, tmp_path, generated_application,
 ):
-    """Keep the existing real standalone login proof, separate from API execution."""
+    """The generated package installs and completes a separate browser sign-in with its session closed afterward."""
     environment = tmp_path / "installed-login"
     subprocess.run([sys.executable, "-m", "venv", str(environment)], check=True)
     runtime_python = environment / "bin/python"

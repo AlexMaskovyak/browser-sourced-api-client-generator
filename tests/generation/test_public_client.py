@@ -2,6 +2,7 @@
 
 import importlib
 import json
+from pathlib import Path
 import sys
 import tomllib
 
@@ -9,49 +10,13 @@ from website_client.generation import generate_openapi_client
 
 
 def test_two_query_parameters_keep_their_wire_names(tmp_path, monkeypatch):
-    definition = {
-        "openapi": "3.0.3",
-        "info": {"title": "Records", "version": "1"},
-        "paths": {
-            "/record": {
-                "get": {
-                    "operationId": "get_record",
-                    "parameters": [
-                        {
-                            "name": "z-last",
-                            "in": "query",
-                            "required": False,
-                            "schema": {"type": "string"},
-                        },
-                        {
-                            "name": "a-first",
-                            "in": "query",
-                            "required": True,
-                            "schema": {"type": "integer"},
-                        },
-                    ],
-                    "responses": {
-                        "200": {
-                            "description": "Record",
-                            "content": {
-                                "application/json": {
-                                    "schema": {
-                                        "type": "object",
-                                        "properties": {"subject": {"type": "string"}},
-                                    }
-                                }
-                            },
-                        }
-                    },
-                }
-            }
-        },
-    }
+    """A public method preserves both query wire names despite required-argument reordering."""
+    definition_path = Path(__file__).resolve().parents[1] / "fixtures/query-parameter-order.openapi.json"
     output = tmp_path / "client"
     generate_openapi_client(
         output,
         "query-record-client",
-        json.dumps(definition),
+        definition_path.read_text(),
         website="https://example.com",
     )
     metadata = tomllib.loads((output / "pyproject.toml").read_text())["tool"]["poetry"]
@@ -61,27 +26,31 @@ def test_two_query_parameters_keep_their_wire_names(tmp_path, monkeypatch):
     assert metadata["dependencies"]["filelock"] == ">=3.20,<4"
     assert metadata["dependencies"]["platformdirs"] == ">=4,<5"
     monkeypatch.syspath_prepend(str(output))
-    module = importlib.import_module("query_record_client")
-    method_help = module.Client.get_record.__doc__
+    client_module = importlib.import_module("query_record_client")
+    method_help = client_module.Client.get_record.__doc__
     assert "GET /record" in method_help
-    assert module.Client.get_record.__annotations__["return"].__name__ in method_help
-    seen = {}
+    assert client_module.Client.get_record.__annotations__["return"].__name__ in method_help
+    captured_arguments = {}
 
-    def execute(self, name, arguments):
+    def execute(self, operation_name, arguments):
         """Record the outgoing wire arguments so the test can compare them with the Python call."""
-        seen.update(arguments)
-        return name
+        captured_arguments.update(arguments)
+        return operation_name
 
-    monkeypatch.setattr(module.Client, "_execute", execute)
-    assert module.Client().get_record(a_first=7, z_last="second") == "get_record"
-    upstream = importlib.import_module("query_record_client.api.default.get_record")
-    request = upstream._get_kwargs(**seen)
-    assert request["params"] == {"z-last": "second", "a-first": 7}
+    monkeypatch.setattr(client_module.Client, "_execute", execute)
+    actual_operation_name = client_module.Client().get_record(a_first=7, z_last="second")
+
+    assert actual_operation_name == "get_record"
+    upstream_operation = importlib.import_module("query_record_client.api.default.get_record")
+    request_arguments = upstream_operation._get_kwargs(**captured_arguments)
+    assert request_arguments["params"] == {"z-last": "second", "a-first": 7}
     inventory = json.loads((output / "query_record_client/_public.json").read_text())
-    assert {
+    actual_parameter_names = {
         parameter["wire"]: parameter["python"]
         for parameter in inventory["operations"]["get_record"]["parameters"]
-    } == {"z-last": "z_last", "a-first": "a_first"}
-    for name in list(sys.modules):
-        if name.startswith("query_record_client"):
-            sys.modules.pop(name)
+    }
+    expected_parameter_names = {"z-last": "z_last", "a-first": "a_first"}
+    assert actual_parameter_names == expected_parameter_names
+    for module_name in list(sys.modules):
+        if module_name.startswith("query_record_client"):
+            sys.modules.pop(module_name)
