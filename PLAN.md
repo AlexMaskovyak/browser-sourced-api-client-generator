@@ -92,3 +92,8 @@ The installed login command is a sign-in interface for every dashboard, includin
 
 1. Add a GitHub pull request template and link it from the contributor and assistant instructions. Cover the reader’s problem, resulting behavior, usage and verification.
 2. Write this PR with the template. Check that the links resolve, the assistant instructions match, and the published description gives a reviewer enough information to verify the change.
+
+## Enforce contributor standards on pull requests
+
+1. Run Black, isort and Flake8 against edited Python code. Check added and modified functions for docstrings and compare the three contributor instruction files. Use the same Poetry lock locally and on GitHub. Verify an expression between 88 and 160 columns stays on one line and a breakable expression over 160 columns wraps.
+2. Remove a docstring on the PR branch and observe the required job fail. Restore it and observe the same job pass. Require the check and one independent approval on `main`. Reviewers own naming, justified nesting, helper placement, scope and the usability of generated interfaces.

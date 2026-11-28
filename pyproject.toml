@@ -28,10 +28,24 @@ requires-poetry = ">=2.2,<3.0"
 packages = [{ include = "website_client", from = "src" }]
 
 [dependency-groups]
-dev = ["pytest>=8,<10"]
+dev = [
+    "black==26.3.1",
+    "darker[isort]==2.1.1",
+    "flake8==7.5.0",
+    "isort==5.13.2",
+    "pytest>=8,<10",
+]
 
 [project.scripts]
 website-client = "website_client.cli:entrypoint"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.isort]
+profile = "black"
+line_length = 160
+
+[tool.black]
+line-length = 160
+target-version = ["py311"]

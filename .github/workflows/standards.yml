@@ -1,0 +1,31 @@
+name: Contributor standards
+
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  standards:
+    name: Contributor standards
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install check tools
+        run: |
+          pipx install --python "$(command -v python)" poetry==2.5.1
+          poetry check --lock
+          poetry sync --only dev --no-root
+      - name: Check the proposed changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: poetry run python scripts/check-standards.py "$BASE_SHA"
