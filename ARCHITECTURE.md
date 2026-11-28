@@ -76,7 +76,8 @@ control request authorization. This policy belongs to `exploration_policy.py`.
 The website remains authoritative for authentication and business records. A
 human signs in through a temporary browser. Discovery exports sanitized evidence.
 For a generated application read the runtime saves the confirmed session in a
-private profile tied to the website origin, outside the generated directory.
+private profile tied to the website origin, outside the generated directory. The profile retains host-only cookies for that exact hostname
+and domain cookies that apply to it, including a session issued by a parent domain.
 
 Login starts with a valid OpenAPI document with empty paths. The same
 `openapi-python-client` generation function handles that document and imported
@@ -115,7 +116,7 @@ Identical saved manifests and generator versions must produce identical output.
 
 The login milestone uses a fresh temporary browser. The recorder attaches before its first navigation. On confirmation it supplies sanitized, same-origin HTTP exchanges to har2sdk for offline inference. The publisher gives an eligible JSON GET to OpenAPI Python Client, which owns query serialization and response models. The public `Client` method calls that generated operation. Its CLI adapter selects the method from the command name. Endpoint flags supply only method arguments, including a query argument named `operation`. An interrupted login leaves the initial package available.
 
-The website owns account records and session validity. The local runtime profile holds only the selected origin's authorization from the user's explicit sign-in. It lives outside the package. A new consumer process opens a Playwright API request context using that profile. The transport restricts the destination, applies TLS verification, and serializes updates to the local session state. An authentication rejection ends the call. The caller signs in again explicitly.
+The website owns account records and session validity. The local runtime profile holds only the selected origin's authorization from the user's explicit sign-in. It lives outside the package. A new consumer process opens a Playwright API request context using that profile. Playwright supplies decoded response bytes. The shared HTTP response builder removes transfer encoding, content encoding and the original wire length before handing those bytes to the SDK. The transport restricts the destination, applies TLS verification, and serializes updates to the local session state. An authentication rejection ends the call. The caller signs in again explicitly.
 
 ## Failure and recovery
 

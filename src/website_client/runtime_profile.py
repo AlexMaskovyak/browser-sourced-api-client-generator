@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import hashlib
+from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
@@ -66,6 +67,26 @@ def private_path(path, directory=False):
         raise ProfileError("unsafe_profile_permissions")
 
 
+def cookie_applies_to_host(cookie_domain: str, host: str) -> bool:
+    """Match a Playwright cookie domain to the hostname used for generated reads.
+
+    Playwright marks domain cookies with a leading dot. A host-only cookie
+    stays on its exact host, even when the service is one of its subdomains.
+    """
+    cookie_domain = cookie_domain.lower()
+    if host == cookie_domain.removeprefix("."):
+        return True
+    if not cookie_domain.startswith(".") or not host.endswith(cookie_domain):
+        return False
+
+    # A suffix match is valid for DNS labels only. IP literals require equality.
+    try:
+        ip_address(host)
+    except ValueError:
+        return True
+    return False
+
+
 class ProfileStore:
     """Lock the load, request and atomic credential renewal as one operation."""
 
@@ -123,7 +144,7 @@ class ProfileStore:
             "cookies": [
                 cookie
                 for cookie in state.get("cookies", [])
-                if cookie.get("domain", "").lstrip(".") == host
+                if cookie_applies_to_host(cookie.get("domain", ""), host)
             ],
             "origins": [
                 item
