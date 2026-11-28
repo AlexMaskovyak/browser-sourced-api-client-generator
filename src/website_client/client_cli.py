@@ -406,23 +406,30 @@ def show_failure(error, state):
         if not message.startswith(SAFE_INPUT_ERROR_PREFIXES):
             message = "Input validation failed. Check operation help."
         print(message, file=sys.stderr)
-    elif type(error).__name__ == "OperationError" and type(getattr(error, "http_status", None)) is int:
+        return
+
+    if type(error).__name__ == "OperationError" and type(getattr(error, "http_status", None)) is int:
         print(
             f"Endpoint returned HTTP {error.http_status}. " "No automatic retry occurred; check the service before retrying.",
             file=sys.stderr,
         )
-    elif type(error).__name__ == "BrowserError":
+        return
+
+    if type(error).__name__ == "BrowserError":
         print(str(error), file=sys.stderr)
-    elif not state.started:
+        return
+
+    if not state.started:
         print(
             "Command setup failed before the endpoint method ran. " "Check the generated package and dependencies.",
             file=sys.stderr,
         )
-    else:
-        print(
-            "Endpoint call failed. A request may have succeeded; check the " "service before retrying. No automatic retry occurred.",
-            file=sys.stderr,
-        )
+        return
+
+    print(
+        "Endpoint call failed. A request may have succeeded; check the " "service before retrying. No automatic retry occurred.",
+        file=sys.stderr,
+    )
 
 
 def main(args=None):

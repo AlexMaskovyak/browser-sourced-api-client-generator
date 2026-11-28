@@ -147,16 +147,18 @@ class OperationClient:
                     "Endpoint returned a non-success status; no automatic retry occurred.",
                     http_status=response.status_code,
                 )
-            chunks, size = [], 0
+            response_chunks = []
+            response_size_bytes = 0
             for chunk in response.iter_bytes():
-                size += len(chunk)
-                if size > MAX_DOCUMENT_BYTES:
+                response_size_bytes += len(chunk)
+                if response_size_bytes > MAX_DOCUMENT_BYTES:
                     raise RuntimeError("Endpoint response exceeds the 8 MiB limit.")
-                chunks.append(chunk)
+                response_chunks.append(chunk)
+
             try:
-                result = json.loads(b"".join(chunks))
+                response_payload = json.loads(b"".join(response_chunks))
             except Exception:
                 raise RuntimeError("Endpoint returned invalid JSON.") from None
-        if not isinstance(result, dict) or result.get("errors") or not isinstance(result.get("data"), dict):
+        if not isinstance(response_payload, dict) or response_payload.get("errors") or not isinstance(response_payload.get("data"), dict):
             raise RuntimeError("GraphQL response failed; partial results were not marked successful.")
-        return result["data"]
+        return response_payload["data"]
