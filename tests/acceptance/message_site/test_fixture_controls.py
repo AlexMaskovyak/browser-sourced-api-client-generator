@@ -37,9 +37,7 @@ def test_fixture_denies_messages_before_login_after_password_and_after_wrong_mfa
     assert unauthenticated_response.status_code == 401
     assert site.message_requests[-1]["authenticated"] is False
 
-    password_response = http_client.post("/login", data={
-        key: site.secrets[key] for key in ("username", "password")
-    })
+    password_response = http_client.post("/login", data={key: site.secrets[key] for key in ("username", "password")})
     assert password_response.status_code == 303
     assert password_response.headers["location"] == "/mfa"
     password_only_response = http_client.get("/message?message_id=m1")

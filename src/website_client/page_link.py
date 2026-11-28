@@ -1,8 +1,8 @@
 """Describe one ordinary page link from the authenticated dashboard."""
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-import re
 from urllib.parse import urlsplit
 
 from .browser import origin

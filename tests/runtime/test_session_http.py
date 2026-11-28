@@ -63,9 +63,7 @@ def prepare(monkeypatch, status=200):
     parent.call.return_value = {"targetId": "target"}
     connection = Mock()
     connection.call.side_effect = lambda method, params=None: (
-        {"body": base64.b64encode(b'{"id":7}').decode(), "base64Encoded": True}
-        if method == "Fetch.getResponseBody"
-        else {}
+        {"body": base64.b64encode(b'{"id":7}').decode(), "base64Encoded": True} if method == "Fetch.getResponseBody" else {}
     )
     events = [
         {
@@ -85,9 +83,7 @@ def prepare(monkeypatch, status=200):
             ],
         },
     ]
-    connection.pump.side_effect = lambda **_kwargs: connection.on_event(
-        "Fetch.requestPaused", events.pop(0)
-    )
+    connection.pump.side_effect = lambda **_kwargs: connection.on_event("Fetch.requestPaused", events.pop(0))
     target = Mock()
 
     def navigate(*_args, **_kwargs):
@@ -115,19 +111,13 @@ def test_typed_request_uses_browser_interception_and_aborts_response_rendering(
 ):
     """Interception sends the typed body and session headers, aborts rendering, and rejects a second request."""
     transport, connection, parent = prepare(monkeypatch)
-    request = httpx.Request(
-        "POST", "https://example.test/items", json={"name": "Created"}
-    )
+    request = httpx.Request("POST", "https://example.test/items", json={"name": "Created"})
     response = transport.handle_request(request)
 
     assert response.json() == {"id": 7}
 
     protocol_calls = connection.call.call_args_list
-    continued_request = next(
-        call.args[1]
-        for call in protocol_calls
-        if call.args[0] == "Fetch.continueRequest"
-    )
+    continued_request = next(call.args[1] for call in protocol_calls if call.args[0] == "Fetch.continueRequest")
 
     assert continued_request["method"] == "POST"
     assert json.loads(base64.b64decode(continued_request["postData"])) == {"name": "Created"}
@@ -139,11 +129,7 @@ def test_typed_request_uses_browser_interception_and_aborts_response_rendering(
     assert headers["origin"] == "https://example.test"
     assert "content-encoding" not in response.headers
 
-    aborted_request_reasons = [
-        call.args[1]["errorReason"]
-        for call in protocol_calls
-        if call.args[0] == "Fetch.failRequest"
-    ]
+    aborted_request_reasons = [call.args[1]["errorReason"] for call in protocol_calls if call.args[0] == "Fetch.failRequest"]
 
     assert "Aborted" in aborted_request_reasons
     parent.target.close.assert_called_once()
@@ -155,9 +141,7 @@ def test_typed_request_uses_browser_interception_and_aborts_response_rendering(
 def test_redirect_response_is_returned_without_following(monkeypatch):
     """A browser redirect returns its status without reading a body or continuing another request."""
     transport, connection, _parent = prepare(monkeypatch, status=302)
-    response = transport.handle_request(
-        httpx.Request("POST", "https://example.test/items", json={})
-    )
+    response = transport.handle_request(httpx.Request("POST", "https://example.test/items", json={}))
 
     assert response.status_code == 302
 
@@ -202,9 +186,7 @@ def test_encoded_response_is_rejected_before_base64_decoding(monkeypatch):
     decoder = Mock(side_effect=AssertionError("Must reject before decoding"))
     monkeypatch.setattr("website_client.session_http.base64.b64decode", decoder)
     with pytest.raises(BrowserError, match="Encoded browser response"):
-        transport.handle_request(
-            httpx.Request("POST", "https://example.test/items", json={})
-        )
+        transport.handle_request(httpx.Request("POST", "https://example.test/items", json={}))
 
     decoder.assert_not_called()
 
@@ -216,9 +198,7 @@ def test_decoded_response_has_its_own_byte_limit(monkeypatch):
     # budget, but the decoded payload must still obey the separate byte limit.
     monkeypatch.setattr("website_client.session_http.MAX_RESPONSE_BODY_BYTES", 7)
     with pytest.raises(BrowserError, match="8 MiB limit"):
-        transport.handle_request(
-            httpx.Request("POST", "https://example.test/items", json={})
-        )
+        transport.handle_request(httpx.Request("POST", "https://example.test/items", json={}))
 
 
 def test_interception_failure_is_returned_after_navigation_and_cleans_up(monkeypatch):
@@ -245,9 +225,7 @@ def test_aborted_navigation_keeps_intercepted_api_result(monkeypatch):
         raise RuntimeError("navigation aborted after response interception")
 
     parent.target.goto.side_effect = aborted_after_response
-    response = transport.handle_request(
-        httpx.Request("POST", "https://example.test/items")
-    )
+    response = transport.handle_request(httpx.Request("POST", "https://example.test/items"))
 
     assert response.json() == {"id": 7}
     parent.target.close.assert_called_once()
@@ -298,9 +276,7 @@ def test_selected_protocol_identification_headers_follow_the_scoped_request(
 ):
     """Selected Apollo identification headers observed on the site reach the intercepted API request."""
     transport, connection, _parent = prepare(monkeypatch)
-    transport._allowed_headers.update(
-        {"apollographql-client-name", "apollographql-client-version"}
-    )
+    transport._allowed_headers.update({"apollographql-client-name", "apollographql-client-version"})
     transport._observe(
         "Network.requestWillBeSent",
         {
@@ -315,11 +291,7 @@ def test_selected_protocol_identification_headers_follow_the_scoped_request(
         },
     )
     transport.handle_request(httpx.Request("POST", "https://example.test/items"))
-    continued_request = next(
-        call.args[1]
-        for call in connection.call.call_args_list
-        if call.args[0] == "Fetch.continueRequest"
-    )
+    continued_request = next(call.args[1] for call in connection.call.call_args_list if call.args[0] == "Fetch.continueRequest")
     headers = {item["name"]: item["value"] for item in continued_request["headers"]}
 
     assert headers["apollographql-client-name"] == "example-ui"

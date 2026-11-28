@@ -1,18 +1,17 @@
 """Keep explicitly created login state private and scoped to one service origin."""
 
-from contextlib import contextmanager
 import hashlib
-from ipaddress import ip_address
 import json
 import os
-from pathlib import Path
 import stat
 import tempfile
+from contextlib import contextmanager
+from ipaddress import ip_address
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from filelock import FileLock
 from platformdirs import user_state_path
-
 
 # A profile contains browser credentials; limit reads and serialize renewals so
 # concurrent calls cannot replace each other's refreshed state.
@@ -59,11 +58,7 @@ def private_path(path, directory=False):
     """Reject paths with the wrong type, another owner or group/other access."""
     info = path.lstat()
     expected = stat.S_ISDIR if directory else stat.S_ISREG
-    if (
-        not expected(info.st_mode)
-        or info.st_mode & 0o077
-        or (hasattr(os, "getuid") and info.st_uid != os.getuid())
-    ):
+    if not expected(info.st_mode) or info.st_mode & 0o077 or (hasattr(os, "getuid") and info.st_uid != os.getuid()):
         raise ProfileError("unsafe_profile_permissions")
 
 
@@ -95,11 +90,7 @@ class ProfileStore:
         self.origin = service_origin(endpoint)
         self.root = profile_directory(endpoint, directory)
         module_directory = Path(__file__).resolve().parent
-        package_root = (
-            module_directory.parent
-            if (module_directory.parent / "pyproject.toml").is_file()
-            else module_directory
-        )
+        package_root = module_directory.parent if (module_directory.parent / "pyproject.toml").is_file() else module_directory
         if self.root.resolve().is_relative_to(package_root):
             raise ProfileError("profile_inside_package")
         self.path = self.root / "state.json"
@@ -141,16 +132,8 @@ class ProfileStore:
             self.load()
         host = urlsplit(self.origin).hostname
         state = {
-            "cookies": [
-                cookie
-                for cookie in state.get("cookies", [])
-                if cookie_applies_to_host(cookie.get("domain", ""), host)
-            ],
-            "origins": [
-                item
-                for item in state.get("origins", [])
-                if service_origin(item["origin"]) == self.origin
-            ],
+            "cookies": [cookie for cookie in state.get("cookies", []) if cookie_applies_to_host(cookie.get("domain", ""), host)],
+            "origins": [item for item in state.get("origins", []) if service_origin(item["origin"]) == self.origin],
         }
         descriptor, temporary = tempfile.mkstemp(prefix=".state-", dir=self.root)
         try:

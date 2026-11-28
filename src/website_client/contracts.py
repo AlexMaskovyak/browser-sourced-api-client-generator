@@ -37,17 +37,12 @@ def inspect_forms(page):
     for index in range(min(forms.count(), MAX_FORMS)):
         form = forms.nth(index)
         native_form = form.locator("xpath=self::form").count() > 0
-        method = (
-            form.get_attribute("method") or ("get" if native_form else "unknown")
-        ).upper()
+        method = (form.get_attribute("method") or ("get" if native_form else "unknown")).upper()
         fields = form.locator("input, select, textarea, button")
         row = {
-            "action": safe_address(
-                urljoin(page.url, form.get_attribute("action") or page.url)
-            ),
+            "action": safe_address(urljoin(page.url, form.get_attribute("action") or page.url)),
             "method": method,
-            "enctype": form.get_attribute("enctype")
-            or "application/x-www-form-urlencoded",
+            "enctype": form.get_attribute("enctype") or "application/x-www-form-urlencoded",
             "source": "declared_form",
             "executed": False,
             "apiContractVerified": False,
@@ -72,14 +67,10 @@ def inspect_forms(page):
                             "action": safe_address(
                                 urljoin(
                                     page.url,
-                                    field.get_attribute("formaction")
-                                    or form.get_attribute("action")
-                                    or page.url,
+                                    field.get_attribute("formaction") or form.get_attribute("action") or page.url,
                                 )
                             ),
-                            "method": (
-                                field.get_attribute("formmethod") or method
-                            ).upper(),
+                            "method": (field.get_attribute("formmethod") or method).upper(),
                             "executed": False,
                         }
                     )
@@ -99,15 +90,9 @@ def inspect_forms(page):
                 }
                 row["fields"].append(
                     {
-                        "name": name
-                        if FIELD.fullmatch(name)
-                        else "[field name omitted]",
+                        "name": name if FIELD.fullmatch(name) else "[field name omitted]",
                         "element": element,
-                        **{
-                            key: value[:MAX_VALIDATION_ATTRIBUTE_CHARACTERS]
-                            for key, value in attributes.items()
-                            if value is not None
-                        },
+                        **{key: value[:MAX_VALIDATION_ATTRIBUTE_CHARACTERS] for key, value in attributes.items() if value is not None},
                         "required": field.get_attribute("required") is not None,
                         "multiple": field.get_attribute("multiple") is not None,
                         "disabled": field.get_attribute("disabled") is not None,
@@ -165,15 +150,9 @@ class FrontendContracts:
         if method == "Network.responseReceived":
             response = params.get("response", {})
             try:
-                if (
-                    params.get("type") != "Script"
-                    or origin(response["url"]) != self.allowed_origin
-                ):
+                if params.get("type") != "Script" or origin(response["url"]) != self.allowed_origin:
                     return
-                if (
-                    len(self.modules) + len(self.pending) + len(self.ready)
-                    >= MAX_MODULES
-                ):
+                if len(self.modules) + len(self.pending) + len(self.ready) >= MAX_MODULES:
                     self.omitted += 1
                     return
                 self.pending[identifier] = response["url"]
@@ -195,9 +174,7 @@ class FrontendContracts:
         completed, self.ready = self.ready, []
         for identifier, url in completed:
             try:
-                body = self.connection.call(
-                    "Network.getResponseBody", {"requestId": identifier}
-                )
+                body = self.connection.call("Network.getResponseBody", {"requestId": identifier})
                 source = body.get("body", "")
                 if (
                     body.get("base64Encoded")
@@ -211,14 +188,9 @@ class FrontendContracts:
                 names = []
                 for text in documents:
                     for definition in parse(text).definitions:
-                        if (
-                            definition.kind != "operation_definition"
-                            or definition.name is None
-                        ):
+                        if definition.kind != "operation_definition" or definition.name is None:
                             continue
-                        item = operation(
-                            {"query": text, "operationName": definition.name.value}
-                        )
+                        item = operation({"query": text, "operationName": definition.name.value})
                         if item:
                             names.append(
                                 {
@@ -232,11 +204,7 @@ class FrontendContracts:
                                 }
                             )
                             if item["document"]:
-                                self.discovery.documents[
-                                    hashlib.sha256(
-                                        item["document"].encode()
-                                    ).hexdigest()
-                                ] = item["document"]
+                                self.discovery.documents[hashlib.sha256(item["document"].encode()).hexdigest()] = item["document"]
                                 digest = hashlib.sha256(item["document"].encode()).hexdigest()
                                 self.discovery.document_declarations.setdefault(digest, set()).add(url)
                 self.modules.append({"url": safe_address(url), "operations": names})

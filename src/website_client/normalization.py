@@ -5,12 +5,9 @@ from dataclasses import dataclass, replace
 from graphql import GraphQLError, build_schema, parse, print_ast, validate
 
 from .browser import BrowserError
-from .discovery_manifest import digest, encoded
-from .discovery_manifest.records import (
-    Artifact, Confidence, Kind, Manifest, Normalization, Protocol,
-    Service, Source, SourceBundle, Stage, Status,
-)
 from .definitions import MAX_API_DOCUMENT_BYTES, graphql_schema, openapi_document, openapi_operations
+from .discovery_manifest import digest, encoded
+from .discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Normalization, Protocol, Service, Source, SourceBundle, Stage, Status
 from .operation_contracts import MAX_DOCUMENT_TOKENS, compile_operations
 
 
@@ -25,9 +22,7 @@ class ArtifactIndex:
 
         Reuse identical content, merge provenance and reject content collisions rather
         than overwrite an existing document that happens to share an identifier."""
-        item = Artifact.create(
-            name, kind, content, Source.NORMALIZED, derived_from=parents
-        )
+        item = Artifact.create(name, kind, content, Source.NORMALIZED, derived_from=parents)
         prior = self.items.get(item.id)
         if prior is not None:
             if (prior.kind, prior.content) != (item.kind, item.content):
@@ -46,17 +41,13 @@ class ArtifactIndex:
 
 def resolve_artifact(artifacts: ArtifactIndex, reference: str, kind: Kind) -> Artifact:
     """Select exactly one document by ID or name and require its expected kind."""
-    matches = [
-        item for item in artifacts.items.values() if reference in {item.id, item.name}
-    ]
+    matches = [item for item in artifacts.items.values() if reference in {item.id, item.name}]
     if len(matches) != 1 or matches[0].kind is not kind:
         raise BrowserError("Artifact selection is missing, ambiguous or has the wrong kind.")
     return matches[0]
 
 
-def apply_bindings(
-    targets: dict[str, Service], artifacts: ArtifactIndex, bindings, *, schema: bool
-) -> None:
+def apply_bindings(targets: dict[str, Service], artifacts: ArtifactIndex, bindings, *, schema: bool) -> None:
     """Apply explicit service-to-document assignments to the working record index.
 
     Schema replacement clears the old source-schema reference. Operation assignment
@@ -66,16 +57,14 @@ def apply_bindings(
         if not separator or identifier not in targets:
             raise BrowserError("Use an existing SERVICE_ID=ARTIFACT_ID_OR_NAME binding.")
         target = targets[identifier]
-        expected = (
-            (Kind.OPENAPI if target.protocol is Protocol.OPENAPI else Kind.GRAPHQL_SCHEMA)
-            if schema else Kind.GRAPHQL_OPERATIONS
-        )
+        expected = (Kind.OPENAPI if target.protocol is Protocol.OPENAPI else Kind.GRAPHQL_SCHEMA) if schema else Kind.GRAPHQL_OPERATIONS
         item = resolve_artifact(artifacts, reference, expected)
         if schema:
             target = replace(
-                target, schema_artifact=item.id, source_schema_artifact=None,
-                confidence=(Confidence.INFERRED if item.provenance.source is Source.INFERRED
-                            else Confidence.EXTERNAL),
+                target,
+                schema_artifact=item.id,
+                source_schema_artifact=None,
+                confidence=(Confidence.INFERRED if item.provenance.source is Source.INFERRED else Confidence.EXTERNAL),
             )
         elif target.protocol is not Protocol.GRAPHQL:
             raise BrowserError("Operation documents can only be bound to GraphQL services.")
@@ -95,38 +84,20 @@ def combined_operations(items: tuple[Artifact, ...], schema_sdl: str):
             raise BrowserError("Operation document exceeds the 8 MiB limit.")
         document = parse(item.content, max_tokens=MAX_DOCUMENT_TOKENS)
         for definition in document.definitions:
-            if (
-                definition.kind not in {"fragment_definition", "operation_definition"}
-                or definition.name is None
-            ):
-                raise BrowserError(
-                    "GraphQL documents must contain named operations and fragments."
-                )
-            if (
-                definition.kind == "operation_definition"
-                and definition.operation.value == "subscription"
-            ):
-                raise BrowserError(
-                    "Subscriptions are not supported by this client backend."
-                )
+            if definition.kind not in {"fragment_definition", "operation_definition"} or definition.name is None:
+                raise BrowserError("GraphQL documents must contain named operations and fragments.")
+            if definition.kind == "operation_definition" and definition.operation.value == "subscription":
+                raise BrowserError("Subscriptions are not supported by this client backend.")
             key = (definition.kind, definition.name.value)
             text = print_ast(definition)
             if key in definitions and definitions[key] != text:
-                raise BrowserError(
-                    "Conflicting GraphQL definitions; select the intended source documents."
-                )
+                raise BrowserError("Conflicting GraphQL definitions; select the intended source documents.")
             definitions[key] = text
     text = "\n\n".join(definitions[key] for key in sorted(definitions)) + "\n"
     document = parse(text, max_tokens=MAX_DOCUMENT_TOKENS)
-    names = [
-        item.name.value
-        for item in document.definitions
-        if item.kind == "operation_definition"
-    ]
+    names = [item.name.value for item in document.definitions if item.kind == "operation_definition"]
     if not names or validate(build_schema(schema_sdl), document):
-        raise BrowserError(
-            "GraphQL operations do not match this schema or contain no operations."
-        )
+        raise BrowserError("GraphQL operations do not match this schema or contain no operations.")
     return text, names
 
 
@@ -137,14 +108,16 @@ def normalize_openapi(target: Service, source: Artifact, artifacts: ArtifactInde
     spec = openapi_document(source.content)
     methods = openapi_operations(spec)
     schema_id = artifacts.derive(
-        "normalized-openapi.json", Kind.OPENAPI, encoded(spec), (source.id,),
+        "normalized-openapi.json",
+        Kind.OPENAPI,
+        encoded(spec),
+        (source.id,),
     )
     return replace(
-        target, schema_artifact=schema_id,
+        target,
+        schema_artifact=schema_id,
         operation_names=tuple(sorted(item["operationId"] for item in methods if item.get("operationId"))),
-        status=(Status.REVIEW_REQUIRED
-                if spec.get("x-discovery-inferred") or target.confidence is Confidence.INFERRED
-                else Status.READY),
+        status=(Status.REVIEW_REQUIRED if spec.get("x-discovery-inferred") or target.confidence is Confidence.INFERRED else Status.READY),
     )
 
 
@@ -152,7 +125,10 @@ def normalize_graphql(target: Service, source: Artifact, artifacts: ArtifactInde
     """Canonicalize a full schema and compile its assigned operations into one document."""
     schema_sdl = graphql_schema(source.content)
     schema_id = artifacts.derive(
-        "normalized-schema.graphql", Kind.GRAPHQL_SCHEMA, schema_sdl, (source.id,),
+        "normalized-schema.graphql",
+        Kind.GRAPHQL_SCHEMA,
+        schema_sdl,
+        (source.id,),
     )
     documents = tuple(artifacts.items[ref] for ref in dict.fromkeys(target.operation_artifacts))
     if any(item.kind is not Kind.GRAPHQL_OPERATIONS for item in documents):
@@ -161,12 +137,17 @@ def normalize_graphql(target: Service, source: Artifact, artifacts: ArtifactInde
         raise BrowserError("Missing operation documents for this GraphQL endpoint.")
     text, names = combined_operations(documents, schema_sdl)
     compiled_id = artifacts.derive(
-        "normalized-operations.graphql", Kind.GRAPHQL_OPERATIONS, text,
+        "normalized-operations.graphql",
+        Kind.GRAPHQL_OPERATIONS,
+        text,
         tuple(item.id for item in documents),
     )
     return replace(
-        target, schema_artifact=schema_id, compiled_operations_artifact=compiled_id,
-        operation_names=tuple(names), status=Status.READY,
+        target,
+        schema_artifact=schema_id,
+        compiled_operations_artifact=compiled_id,
+        operation_names=tuple(names),
+        status=Status.READY,
     )
 
 
@@ -178,8 +159,12 @@ def normalize_service(target: Service, artifacts: ArtifactIndex) -> Service:
     Preserve failures as blocked-service issues so other services remain inspectable."""
     source_id = target.source_schema_artifact or target.schema_artifact
     target = replace(
-        target, compiled_operations_artifact=None, status=Status.BLOCKED,
-        issues=(), operation_names=(), source_schema_artifact=source_id,
+        target,
+        compiled_operations_artifact=None,
+        status=Status.BLOCKED,
+        issues=(),
+        operation_names=(),
+        source_schema_artifact=source_id,
     )
     if source_id is None:
         if target.protocol is Protocol.GRAPHQL and target.operation_artifacts:
@@ -189,7 +174,8 @@ def normalize_service(target: Service, artifacts: ArtifactIndex) -> Service:
                     raise ValueError("A GraphQL service references a non-operation artifact.")
                 operations = compile_operations(tuple(item.content for item in documents))
                 return replace(
-                    target, status=Status.READY,
+                    target,
+                    status=Status.READY,
                     operation_names=tuple(item.name for item in operations),
                 )
             except ValueError as error:
@@ -215,18 +201,23 @@ def unassigned_documents(artifacts: ArtifactIndex, services: tuple[Service, ...]
     for target in services:
         used.update(target.operation_artifacts)
         used.update(
-            reference for reference in (
-                target.schema_artifact, target.source_schema_artifact,
+            reference
+            for reference in (
+                target.schema_artifact,
+                target.source_schema_artifact,
                 target.compiled_operations_artifact,
-            ) if reference is not None
+            )
+            if reference is not None
         )
-    return tuple(sorted(
-        item.id for item in artifacts.items.values()
-        if item.kind in {Kind.OPENAPI, Kind.GRAPHQL_SCHEMA, Kind.GRAPHQL_OPERATIONS}
-        and item.id not in used
-        and not (item.provenance.derived_from
-                 and all(parent in used for parent in item.provenance.derived_from))
-    ))
+    return tuple(
+        sorted(
+            item.id
+            for item in artifacts.items.values()
+            if item.kind in {Kind.OPENAPI, Kind.GRAPHQL_SCHEMA, Kind.GRAPHQL_OPERATIONS}
+            and item.id not in used
+            and not (item.provenance.derived_from and all(parent in used for parent in item.provenance.derived_from))
+        )
+    )
 
 
 def normalize_manifest(manifest: Manifest, *, bind_schema=(), bind_operations=()) -> Manifest:
@@ -249,12 +240,18 @@ def normalize_manifest(manifest: Manifest, *, bind_schema=(), bind_operations=()
     apply_bindings(targets, artifacts, bind_operations, schema=False)
     services = tuple(normalize_service(target, artifacts) for target in targets.values())
     return replace(
-        manifest, stage=Stage.NORMALIZED, source_bundles=sources,
-        artifacts=tuple(artifacts.items.values()), services=services,
+        manifest,
+        stage=Stage.NORMALIZED,
+        source_bundles=sources,
+        artifacts=tuple(artifacts.items.values()),
+        services=services,
         normalization=Normalization(
-            1, unassigned_documents(artifacts, services),
-            ("Form inventories and blocked request shapes remain evidence, not manufactured API contracts.",
-             "Readiness means a structurally valid generation input, not live compatibility."),
+            1,
+            unassigned_documents(artifacts, services),
+            (
+                "Form inventories and blocked request shapes remain evidence, not manufactured API contracts.",
+                "Readiness means a structurally valid generation input, not live compatibility.",
+            ),
         ),
     )
 
@@ -262,7 +259,9 @@ def normalize_manifest(manifest: Manifest, *, bind_schema=(), bind_operations=()
 def normalize_bundle(value, *, bind_schema=(), bind_operations=()):
     """JSON compatibility boundary for existing producers and command pipelines."""
     return normalize_manifest(
-        Manifest.from_dict(value), bind_schema=bind_schema, bind_operations=bind_operations,
+        Manifest.from_dict(value),
+        bind_schema=bind_schema,
+        bind_operations=bind_operations,
     ).to_dict()
 
 
@@ -277,18 +276,10 @@ def select_service(manifest: Manifest, identifier=None, *, allow_inferred=False)
     if identifier:
         candidates = [item for item in targets if item.id == identifier]
     else:
-        candidates = [
-            item for item in targets
-            if item.status is Status.READY
-            or allow_inferred and item.status is Status.REVIEW_REQUIRED
-        ]
+        candidates = [item for item in targets if item.status is Status.READY or allow_inferred and item.status is Status.REVIEW_REQUIRED]
     if len(candidates) != 1:
-        choices = ", ".join(item.id + ":" + (item.status.value if item.status else "not_normalized")
-                            for item in targets)
-        raise BrowserError(
-            "Select one service with --service. Available services: "
-            + (choices or "none; import or bind an API contract first")
-        )
+        choices = ", ".join(item.id + ":" + (item.status.value if item.status else "not_normalized") for item in targets)
+        raise BrowserError("Select one service with --service. Available services: " + (choices or "none; import or bind an API contract first"))
     target = candidates[0]
     if target.status is None:
         raise BrowserError("Normalize the manifest before selecting a service.")
@@ -302,5 +293,7 @@ def select_service(manifest: Manifest, identifier=None, *, allow_inferred=False)
 def choose_service(bundle, identifier=None, *, allow_inferred=False):
     """Compatibility adapter for callers supplying manifest JSON."""
     return select_service(
-        Manifest.from_dict(bundle), identifier, allow_inferred=allow_inferred,
+        Manifest.from_dict(bundle),
+        identifier,
+        allow_inferred=allow_inferred,
     ).to_dict()

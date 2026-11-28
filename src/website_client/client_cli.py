@@ -1,19 +1,19 @@
 """Standalone command wrapper copied into generated packages."""
 
 import argparse
+import importlib
+import inspect
+import json
+import os
+import sys
+import types
+import typing
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import Enum
-import importlib
 from importlib.resources import files
-import inspect
-import json
-import os
 from pathlib import Path
-import sys
-import types
-import typing
 from urllib.parse import urlsplit
 
 BYTES_PER_KIBIBYTE = 1024
@@ -50,6 +50,7 @@ SAFE_INPUT_ERROR_PREFIXES = (
 @dataclass
 class RequestState:
     """Track whether an endpoint method started so failure messages preserve uncertainty."""
+
     started: bool = False
 
 
@@ -89,9 +90,7 @@ def convert(value, annotation):
             raise ValueError()
         return annotation.fromisoformat(value)
     if annotation in {str, int, float, bool}:
-        if type(value) is not annotation and not (
-            annotation is float and type(value) is int
-        ):
+        if type(value) is not annotation and not (annotation is float and type(value) is int):
             raise ValueError()
         return value
     if inspect.isclass(annotation) and issubclass(annotation, Enum):
@@ -136,8 +135,7 @@ def input_parameters(function):
     return {
         name: parameter
         for name, parameter in inspect.signature(function).parameters.items()
-        if name not in CLIENT_ARGUMENT_NAMES
-        and parameter.kind not in VARIADIC_PARAMETER_KINDS
+        if name not in CLIENT_ARGUMENT_NAMES and parameter.kind not in VARIADIC_PARAMETER_KINDS
     }
 
 
@@ -158,14 +156,7 @@ def describe_operation_inputs(operation, function):
         return describe_inputs(function)
     return (
         "; ".join(
-            item["parameter"]
-            + ": "
-            + item["type"]
-            + (
-                " (required)"
-                if item["required"]
-                else " (optional; omitted unless supplied)"
-            )
+            item["parameter"] + ": " + item["type"] + (" (required)" if item["required"] else " (optional; omitted unless supplied)")
             for item in operation["variables"]
         )
         or "none"
@@ -179,24 +170,16 @@ def add_operation_arguments(command):
         required=True,
         help="Service base URL for OpenAPI; exact endpoint URL for GraphQL.",
     )
-    command.add_argument(
-        "--input", help="JSON object file containing the input fields shown below."
-    )
+    command.add_argument("--input", help="JSON object file containing the input fields shown below.")
     command.add_argument(
         "--headers-stdin",
         action="store_true",
-        help=(
-            "Read temporary header values as a JSON object from standard input, "
-            f"up to {MAX_RUNTIME_HEADERS_BYTES // BYTES_PER_KIBIBYTE} KiB."
-        ),
+        help=("Read temporary header values as a JSON object from standard input, " f"up to {MAX_RUNTIME_HEADERS_BYTES // BYTES_PER_KIBIBYTE} KiB."),
     )
     command.add_argument(
         "--login",
         action="store_true",
-        help=(
-            "Open a temporary browser, sign in, then press Enter to run "
-            "this endpoint through that session."
-        ),
+        help=("Open a temporary browser, sign in, then press Enter to run " "this endpoint through that session."),
     )
     command.add_argument(
         "--login-url",
@@ -215,24 +198,15 @@ def add_operation_arguments(command):
         "--session-header",
         action="append",
         default=[],
-        help=(
-            "Additional header name to observe during login; its value stays "
-            "in memory. Requires --login."
-        ),
+        help=("Additional header name to observe during login; its value stays " "in memory. Requires --login."),
     )
-    command.add_argument(
-        "--confirm-write", help="For writes, repeat this exact operation name."
-    )
-    command.add_argument(
-        "--output", help="Save JSON to a new private file instead of stdout."
-    )
+    command.add_argument("--confirm-write", help="For writes, repeat this exact operation name.")
+    command.add_argument("--output", help="Save JSON to a new private file instead of stdout.")
 
 
 def build_parser(operations):
     """List the available commands without opening a browser or sending requests."""
-    parser = argparse.ArgumentParser(
-        description="Call generated endpoint methods. Help is local and sends no requests."
-    )
+    parser = argparse.ArgumentParser(description="Call generated endpoint methods. Help is local and sends no requests.")
     commands = parser.add_subparsers(dest="operation", required=True)
     # Preserve an imported API endpoint that already owns the login command.
     if "login" not in operations and files(__package__).joinpath("_login.py").is_file():
@@ -252,9 +226,7 @@ def build_parser(operations):
             help=label,
             description=label + ". " + operation.get("description", ""),
             epilog=(
-                "JSON input fields: "
-                + describe_operation_inputs(operation, function)
-                + ". Models use JSON objects; complex types may require "
+                "JSON input fields: " + describe_operation_inputs(operation, function) + ". Models use JSON objects; complex types may require "
                 "the generated Python API."
             ),
         )
@@ -268,12 +240,7 @@ def validate_execution_options(options, operation):
         raise ValueError("This write requires --confirm-write " + options.operation)
     if options.login and options.headers_stdin:
         raise ValueError("Browser login cannot be combined with --headers-stdin")
-    has_browser_options = (
-        options.login_url
-        or options.browser
-        or options.browser_path
-        or options.session_header
-    )
+    has_browser_options = options.login_url or options.browser or options.browser_path or options.session_header
     if not options.login and has_browser_options:
         raise ValueError("Browser options require --login")
     if options.login and not sys.stdin.isatty():
@@ -292,16 +259,8 @@ def validate_service_url(url):
         "127.0.0.1",
         "::1",
     }
-    if (
-        (parsed.scheme != "https" and not local_http)
-        or not parsed.hostname
-        or parsed.username
-        or parsed.password
-        or parsed.fragment
-    ):
-        raise ValueError(
-            "Use HTTPS, or HTTP on a loopback address, without embedded credentials."
-        )
+    if (parsed.scheme != "https" and not local_http) or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
+        raise ValueError("Use HTTPS, or HTTP on a loopback address, without embedded credentials.")
 
 
 def read_input_json(input_path):
@@ -351,10 +310,7 @@ def bind_input_arguments(function, data):
         raise ValueError("Input has unknown fields; check operation help")
 
     hints = typing.get_type_hints(function)
-    arguments = {
-        name: convert(value, hints.get(name, typing.Any))
-        for name, value in data.items()
-    }
+    arguments = {name: convert(value, hints.get(name, typing.Any)) for name, value in data.items()}
     for name, parameter in parameters.items():
         if parameter.default is inspect.Parameter.empty and name not in arguments:
             raise ValueError("A required input is missing: " + name)
@@ -383,9 +339,7 @@ def enter_generated_client(stack, options, operation, headers, transport):
     """Inject authentication transport while retaining the upstream client."""
     module = importlib.import_module(__package__ + ".client")
     if operation["kind"] == "openapi":
-        client = module.Client(
-            base_url=options.url, headers=headers, follow_redirects=False
-        )
+        client = module.Client(base_url=options.url, headers=headers, follow_redirects=False)
         if transport is not None:
             import httpx
 
@@ -401,9 +355,7 @@ def enter_generated_client(stack, options, operation, headers, transport):
         if transport is not None:
             import httpx
 
-            client_options["http_client"] = stack.enter_context(
-                httpx.Client(transport=transport, follow_redirects=False)
-            )
+            client_options["http_client"] = stack.enter_context(httpx.Client(transport=transport, follow_redirects=False))
         if operation["kind"] == "graphql-operation":
             client_options["allow_writes"] = operation["write"]
         client = module.Client(**client_options)
@@ -437,9 +389,7 @@ def write_result(result, output_path):
     if not output_path:
         print(text, end="")
         return
-    descriptor = os.open(
-        output_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE_MODE
-    )
+    descriptor = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE_MODE)
     with os.fdopen(descriptor, "w") as stream:
         stream.write(text)
 
@@ -456,27 +406,21 @@ def show_failure(error, state):
         if not message.startswith(SAFE_INPUT_ERROR_PREFIXES):
             message = "Input validation failed. Check operation help."
         print(message, file=sys.stderr)
-    elif (
-        type(error).__name__ == "OperationError"
-        and type(getattr(error, "http_status", None)) is int
-    ):
+    elif type(error).__name__ == "OperationError" and type(getattr(error, "http_status", None)) is int:
         print(
-            f"Endpoint returned HTTP {error.http_status}. "
-            "No automatic retry occurred; check the service before retrying.",
+            f"Endpoint returned HTTP {error.http_status}. " "No automatic retry occurred; check the service before retrying.",
             file=sys.stderr,
         )
     elif type(error).__name__ == "BrowserError":
         print(str(error), file=sys.stderr)
     elif not state.started:
         print(
-            "Command setup failed before the endpoint method ran. "
-            "Check the generated package and dependencies.",
+            "Command setup failed before the endpoint method ran. " "Check the generated package and dependencies.",
             file=sys.stderr,
         )
     else:
         print(
-            "Endpoint call failed. A request may have succeeded; check the "
-            "service before retrying. No automatic retry occurred.",
+            "Endpoint call failed. A request may have succeeded; check the " "service before retrying. No automatic retry occurred.",
             file=sys.stderr,
         )
 
@@ -502,9 +446,7 @@ def main(args=None):
             from .operation_runtime import validate_arguments
 
             validate_arguments(__package__, options.operation, arguments)
-        result = execute_operation(
-            options, operation, function, arguments, headers, state
-        )
+        result = execute_operation(options, operation, function, arguments, headers, state)
         write_result(result, options.output)
         return 0
     except KeyboardInterrupt:

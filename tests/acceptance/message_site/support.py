@@ -1,14 +1,13 @@
 """Drive real browser login and independent installed consumers without API hints."""
 
-from dataclasses import dataclass
 import gzip
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
+from dataclasses import dataclass
+from pathlib import Path
 from uuid import uuid4
-
 
 BROWSER_PATH = "/work/docker/test-chromium.sh"
 BROWSER = ["--browser", "chromium", "--browser-path", BROWSER_PATH]
@@ -23,9 +22,7 @@ def observe_natural_message(command, site):
     origin = site.url.rsplit("/", 1)[0]
     expected_message = dict(site.messages["m1"])
     message_path = f"/message?{site.query_parameter}=m1"
-    with page.expect_response(site.url) as dashboard_response, page.expect_response(
-        origin + message_path
-    ) as message_response:
+    with page.expect_response(site.url) as dashboard_response, page.expect_response(origin + message_path) as message_response:
         complete_login(command, site)
 
     assert dashboard_response.value.headers["content-type"] == "text/html"
@@ -34,23 +31,21 @@ def observe_natural_message(command, site):
     assert response.request.method == "GET"
     assert response.status == 200
     assert response.headers["content-type"] == "application/json"
-    assert response.headers.get("content-encoding", "identity") == (
-        "gzip" if site.gzip_json else "identity"
-    )
+    assert response.headers.get("content-encoding", "identity") == ("gzip" if site.gzip_json else "identity")
     assert response.json() == expected_message
     eventually(lambda: page.locator("#subject").inner_text() == expected_message["subject"])
     if site.parent_domain_cookie:
-        session_cookies = [
-            cookie for cookie in page.context.cookies(site.url)
-            if cookie["name"] == "session"
-        ]
+        session_cookies = [cookie for cookie in page.context.cookies(site.url) if cookie["name"] == "session"]
         assert len(session_cookies) == 1
         assert session_cookies[0]["domain"] == ".fixture.test"
         assert session_cookies[0]["value"] == site.secrets["cookie"]
         assert session_cookies[0]["secure"] is True
     return {
-        "method": "GET", "path": message_path,
-        "authenticated": True, "status": 200, "body": expected_message,
+        "method": "GET",
+        "path": message_path,
+        "authenticated": True,
+        "status": 200,
+        "body": expected_message,
     }
 
 
@@ -78,13 +73,8 @@ def run_browser_sign_in(site, arguments, *, executable=None, environment=None):
         new_requests = site.message_requests[requests_before:]
         for request in new_requests:
             assert_message_wire_response(site, request)
-        natural_requests = [
-            {key: request[key] for key in expected_natural_request}
-            for request in new_requests
-        ]
-        assert natural_requests == [expected_natural_request], (
-            "Generation or login replayed the dashboard request."
-        )
+        natural_requests = [{key: request[key] for key in expected_natural_request} for request in new_requests]
+        assert natural_requests == [expected_natural_request], "Generation or login replayed the dashboard request."
         return json.loads(command.output.splitlines()[-1])
     finally:
         command.stop()
@@ -126,20 +116,22 @@ def install_application(generated_application, tmp_path, *, consumer_filename="c
     clean_directory.mkdir()
     consumer = clean_directory / "consume_message.py"
     shutil.copyfile(Path(__file__).with_name(consumer_filename), consumer)
-    environment = {
-        key: value for key, value in os.environ.items()
-        if key not in {"PYTHONPATH", "PYTHONHOME"} and not key.startswith("WEBSITE_CLIENT_")
-    }
-    environment.update({
-        "PATH": str(environment_directory / "bin") + ":/usr/bin:/bin",
-        "WEBSITE_CLIENT_PROFILE": str(generated_application.profile_directory),
-        # API execution must not start another browser or prompt for credentials.
-        "WEBSITE_CLIENT_BROWSER_PATH": str(tmp_path / "no-browser-executable"),
-        "NODE_EXTRA_CA_CERTS": str(tmp_path / "ca.crt"),
-    })
+    environment = {key: value for key, value in os.environ.items() if key not in {"PYTHONPATH", "PYTHONHOME"} and not key.startswith("WEBSITE_CLIENT_")}
+    environment.update(
+        {
+            "PATH": str(environment_directory / "bin") + ":/usr/bin:/bin",
+            "WEBSITE_CLIENT_PROFILE": str(generated_application.profile_directory),
+            # API execution must not start another browser or prompt for credentials.
+            "WEBSITE_CLIENT_BROWSER_PATH": str(tmp_path / "no-browser-executable"),
+            "NODE_EXTRA_CA_CERTS": str(tmp_path / "ca.crt"),
+        }
+    )
     return InstalledApplication(
-        environment_directory / "bin/python", environment_directory / "bin/login-client",
-        consumer, clean_directory, environment,
+        environment_directory / "bin/python",
+        environment_directory / "bin/login-client",
+        consumer,
+        clean_directory,
+        environment,
     )
 
 
@@ -151,8 +143,13 @@ def run_installed_consumer(application, interface, message_id, *, query_paramete
         flag = "--" + query_parameter.replace("_", "-")
         arguments = [str(application.cli_executable), "get-message", flag, message_id]
     return subprocess.run(
-        arguments, cwd=application.working_directory, env=application.environment,
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        arguments,
+        cwd=application.working_directory,
+        env=application.environment,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
 
 
@@ -170,7 +167,13 @@ def assert_message_wire_response(site, request):
 
 
 def assert_single_message_request(
-    site, requests_before, message_id, status, authenticated, *, query_parameter="message_id",
+    site,
+    requests_before,
+    message_id,
+    status,
+    authenticated,
+    *,
+    query_parameter="message_id",
 ):
     """Return the backend response body after checking the sole request made by this call."""
     new_requests = site.message_requests[requests_before:]
@@ -189,7 +192,11 @@ def assert_single_message_request(
 
 
 def assert_installed_read_returns_fresh_subject(
-    application, site, interface, *, query_parameter="message_id",
+    application,
+    site,
+    interface,
+    *,
+    query_parameter="message_id",
 ):
     """Change the backend, call one installed interface and verify its output and sole authenticated request."""
     login_counts = site.counts.copy()
@@ -198,17 +205,22 @@ def assert_installed_read_returns_fresh_subject(
     requests_before = len(site.message_requests)
 
     result = run_installed_consumer(
-        application, interface, "m2", query_parameter=query_parameter,
+        application,
+        interface,
+        "m2",
+        query_parameter=query_parameter,
     )
 
     backend_body = assert_single_message_request(
-        site, requests_before, "m2", 200, True, query_parameter=query_parameter,
+        site,
+        requests_before,
+        "m2",
+        200,
+        True,
+        query_parameter=query_parameter,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    actual_subject = (
-        result.stdout.strip() if interface == "python" else
-        json.loads(result.stdout)["subject"]
-    )
+    actual_subject = result.stdout.strip() if interface == "python" else json.loads(result.stdout)["subject"]
     assert actual_subject == expected_subject
     assert backend_body == site.messages["m2"]
     assert backend_body["subject"] == expected_subject

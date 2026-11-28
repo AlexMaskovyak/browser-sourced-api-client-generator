@@ -1,19 +1,19 @@
 """Local HTTPS service for browser login and generated endpoint tests."""
 
 import http.server
-from html import escape
 import json
-from pathlib import Path
 import secrets
 import ssl
-from string import Template
 import subprocess
 import threading
-from urllib.parse import parse_qs, urlsplit, urlencode
 import uuid
+from html import escape
+from pathlib import Path
+from string import Template
+from urllib.parse import parse_qs, urlencode, urlsplit
 
-from graphql import build_schema, graphql_sync, get_operation_ast, parse
 from exploration_site import response as exploration_response
+from graphql import build_schema, get_operation_ast, graphql_sync, parse
 
 # The fixture accepts only small login forms and example JSON requests.
 MAX_FIXTURE_REQUEST_BODY_BYTES = 4 * 1024
@@ -41,10 +41,7 @@ def run_certificate_command(*args):
 
 def prepare_tls(root):
     """Trust a fixture CA inside the container instead of bypassing TLS checks."""
-    ca, key, cert, csr, cakey = [
-        root / name
-        for name in ("ca.crt", "server.key", "server.crt", "server.csr", "ca.key")
-    ]
+    ca, key, cert, csr, cakey = [root / name for name in ("ca.crt", "server.key", "server.crt", "server.csr", "ca.key")]
     run_certificate_command(
         "openssl",
         "req",
@@ -220,21 +217,14 @@ class SiteRequestHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
         elif self.authenticated:
             self.site.counts["app"] += 1
-            linked_pages = "\n".join(
-                DASHBOARD_LINK_TEMPLATE.substitute(href=escape(href, quote=True))
-                for href in self.site.dashboard_hrefs
-            )
+            linked_pages = "\n".join(DASHBOARD_LINK_TEMPLATE.substitute(href=escape(href, quote=True)) for href in self.site.dashboard_hrefs)
             self_discovery = ""
             if self.site.self_discovery:
                 # The fixture page makes an ordinary GraphQL read without
                 # project JavaScript. Discovery must observe it, not replay it.
                 query = urlencode({"query": "query AutomaticRead { __typename }"})
                 self_discovery = SELF_DISCOVERY_TEMPLATE.substitute(query=query)
-            self.send_html(
-                DASHBOARD_TEMPLATE.substitute(
-                    linked_pages=linked_pages, self_discovery=self_discovery
-                )
-            )
+            self.send_html(DASHBOARD_TEMPLATE.substitute(linked_pages=linked_pages, self_discovery=self_discovery))
         else:
             self.redirect("/login")
 
@@ -251,9 +241,7 @@ class SiteRequestHandler(http.server.BaseHTTPRequestHandler):
                     self.site.api_reads += 1
                     self.send_json({"errors": [{"message": "Introspection disabled"}]})
                     return
-            operation = get_operation_ast(
-                parse(data["query"]), data.get("operationName")
-            )
+            operation = get_operation_ast(parse(data["query"]), data.get("operationName"))
             if operation is not None and operation.operation.value == "mutation":
                 self.site.api_writes += 1
             else:
@@ -286,14 +274,9 @@ class SiteRequestHandler(http.server.BaseHTTPRequestHandler):
             return
 
         fields = parse_qs(payload_text)
-        password_matches = all(
-            fields.get(key) == [self.site.secrets[key]]
-            for key in ("username", "password")
-        )
+        password_matches = all(fields.get(key) == [self.site.secrets[key]] for key in ("username", "password"))
         challenge_cookie = "challenge=" + self.site.secrets["challenge"]
-        verification_matches = fields.get("code") == [
-            self.site.secrets["code"]
-        ] and challenge_cookie in self.headers.get("Cookie", "")
+        verification_matches = fields.get("code") == [self.site.secrets["code"]] and challenge_cookie in self.headers.get("Cookie", "")
 
         if self.path == "/login" and password_matches:
             self.site.counts["password"] += 1

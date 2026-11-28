@@ -1,7 +1,7 @@
 """Provide a disposable site and generator output to each acceptance stage."""
 
-from pathlib import Path
 import ssl
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -47,9 +47,7 @@ def http_client(site, tmp_path):
 @pytest.fixture
 def signed_in_client(site, http_client):
     """Fixture controls authenticate separately from all browser acceptance work."""
-    password_response = http_client.post("/login", data={
-        key: site.secrets[key] for key in ("username", "password")
-    })
+    password_response = http_client.post("/login", data={key: site.secrets[key] for key in ("username", "password")})
     assert password_response.status_code == 303
     assert password_response.headers["location"] == "/mfa"
     mfa_response = http_client.post("/mfa", data={"code": site.secrets["code"]})
@@ -64,10 +62,18 @@ def generated_application(site, tmp_path):
     project = tmp_path / "message-client"
     profile = tmp_path / "private-runtime-profile"
     arguments = [
-        "login", "--url", site.url, "--output", str(project), "--profile", str(profile),
+        "login",
+        "--url",
+        site.url,
+        "--output",
+        str(project),
+        "--profile",
+        str(profile),
     ]
     generated = run_browser_sign_in(
-        site, arguments, environment={"WEBSITE_CLIENT_BROWSER_PATH": BROWSER_PATH},
+        site,
+        arguments,
+        environment={"WEBSITE_CLIENT_BROWSER_PATH": BROWSER_PATH},
     )
     assert generated["clientGenerated"] is True
     return GeneratedApplication(project, profile)

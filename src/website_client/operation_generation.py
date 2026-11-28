@@ -1,23 +1,15 @@
 """Generate callable Python methods and CLI commands from operation contracts."""
 
-from dataclasses import asdict
 import hashlib
 import importlib.metadata
-from pathlib import Path
 import tempfile
+from dataclasses import asdict
+from pathlib import Path
 
 from .browser import BrowserError
-from .discovery_manifest.records import Kind, Manifest, Service
 from .discovery_manifest.model import encoded
-from .generation import (
-    GeneratedProject,
-    package_name_for,
-    publish_tree,
-    render_template,
-    write_json,
-    write_project_readme,
-    write_runtime_files,
-)
+from .discovery_manifest.records import Kind, Manifest, Service
+from .generation import GeneratedProject, package_name_for, publish_tree, render_template, write_json, write_project_readme, write_runtime_files
 from .operation_contracts import compile_operations
 from .operation_requests import RequestMethod, RequestStyle, request_styles
 
@@ -35,14 +27,8 @@ def operation_docstring(operation):
     if operation.variables:
         lines.append("Args:")
         for variable in operation.variables:
-            requirement = (
-                "Required."
-                if variable.required
-                else "Defaults to UNSET, leaving the variable for the server to resolve."
-            )
-            lines.append(
-                f"    {variable.parameter}: GraphQL ${variable.name}: {variable.type}. {requirement}"
-            )
+            requirement = "Required." if variable.required else "Defaults to UNSET, leaving the variable for the server to resolve."
+            lines.append(f"    {variable.parameter}: GraphQL ${variable.name}: {variable.type}. {requirement}")
         lines.append("")
     lines.extend(
         [
@@ -62,9 +48,7 @@ def operation_docstring(operation):
     return '        """' + "\n        ".join(lines) + '\n        """'
 
 
-def generate_operation_client(
-    manifest: Manifest, target: Service, output, name, lineage
-):
+def generate_operation_client(manifest: Manifest, target: Service, output, name, lineage):
     """Publish a standalone SDK from one service's captured operation documents.
 
     Compile and validate every document before writing a temporary project.
@@ -99,26 +83,14 @@ def generate_operation_client(
             "write": operation.write,
             "document": operation.document,
             "variables": [asdict(item) for item in operation.variables],
-            "description": "Captured GraphQL "
-            + operation.kind
-            + "; complete schema not required.",
+            "description": "Captured GraphQL " + operation.kind + "; complete schema not required.",
         }
         # Keyword-only arguments allow required variables after optional ones.
         # UNSET preserves omission, including non-null variables with server defaults;
         # None would instead send an explicit GraphQL null and can change behavior.
-        parameters = [
-            item.parameter + ": Any" + ("" if item.required else " = UNSET")
-            for item in operation.variables
-        ]
+        parameters = [item.parameter + ": Any" + ("" if item.required else " = UNSET") for item in operation.variables]
         signature = "self" + (", *, " + ", ".join(parameters) if parameters else "")
-        arguments = (
-            "{"
-            + ", ".join(
-                repr(item.parameter) + ": " + item.parameter
-                for item in operation.variables
-            )
-            + "}"
-        )
+        arguments = "{" + ", ".join(repr(item.parameter) + ": " + item.parameter for item in operation.variables) + "}"
         methods.append(
             render_template(
                 "operations_method.py.tmpl",
@@ -136,21 +108,11 @@ def generate_operation_client(
         module = project / package
         module.mkdir(parents=True)
         (module / "__init__.py").write_text(render_template("operations_init.py.tmpl"))
-        (module / "client.py").write_text(
-            render_template("operations_client.py.tmpl", methods="\n".join(methods))
-        )
+        (module / "client.py").write_text(render_template("operations_client.py.tmpl", methods="\n".join(methods)))
         for filename in ("operation_contracts.py", "operation_runtime.py"):
-            (module / filename).write_text(
-                Path(__file__).with_name(filename).read_text()
-            )
-        (project / "pyproject.toml").write_text(
-            render_template(
-                "operations_pyproject.toml.tmpl", name=name, package=package
-            )
-        )
-        generated = GeneratedProject(
-            project, package, metadata, "browser-sourced-api-client-generator"
-        )
+            (module / filename).write_text(Path(__file__).with_name(filename).read_text())
+        (project / "pyproject.toml").write_text(render_template("operations_pyproject.toml.tmpl", name=name, package=package))
+        generated = GeneratedProject(project, package, metadata, "browser-sourced-api-client-generator")
         write_runtime_files(generated)
         sources = project / "operations"
         sources.mkdir()
@@ -168,15 +130,10 @@ def generate_operation_client(
             "responseModels": "JSON dictionaries",
             "operations": [item.name for item in operations],
             "operationsSha256": hashlib.sha256(encoded(metadata).encode()).hexdigest(),
-            "operationDocumentSha256": {
-                item.name: hashlib.sha256(item.document.encode()).hexdigest()
-                for item in operations
-            },
+            "operationDocumentSha256": {item.name: hashlib.sha256(item.document.encode()).hexdigest() for item in operations},
             "liveVerified": False,
             "lineage": lineage,
-            "limitations": [
-                "Unknown custom input fields and response types require an optional schema or service validation."
-            ],
+            "limitations": ["Unknown custom input fields and response types require an optional schema or service validation."],
         }
         write_json(project / "generation.json", report)
         publish_tree(project, output)

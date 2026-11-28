@@ -5,7 +5,7 @@ import json
 import os
 import sys
 
-from .browser import BrowserSession, BrowserError, origin
+from .browser import BrowserError, BrowserSession, origin
 from .capture import NetworkCapture
 from .discovery import DEFAULT_MAX_ENTRIES, MAX_CAPTURE_ENTRIES, import_har, new_output, publish
 
@@ -18,7 +18,8 @@ def main(args=None):
     )
     commands = parser.add_subparsers(dest="command", required=True)
     login = commands.add_parser(
-        "login", aliases=["discover-link"],
+        "login",
+        aliases=["discover-link"],
         help="Sign in and generate a client for observed JSON reads and one dashboard link.",
         description="Open a temporary browser, sign in and complete verification codes there, "
         "then press Enter in the terminal when the dashboard is ready. The command selects one "
@@ -27,14 +28,10 @@ def main(args=None):
         "confirmed session in a private directory outside the package. "
         "A working login client is written before the browser opens. Ctrl+C cancels.",
     )
-    login.add_argument(
-        "--url", required=True, help="HTTPS address of the website to sign into."
-    )
+    login.add_argument("--url", required=True, help="HTTPS address of the website to sign into.")
     login.add_argument("--output", help="New directory for the login client (default: a new directory under ~/website-clients).")
     login.add_argument("--browser", choices=["chrome", "chromium"], default="chrome")
-    login.add_argument(
-        "--profile", help="Private directory for this site's reusable session, outside the generated package."
-    )
+    login.add_argument("--profile", help="Private directory for this site's reusable session, outside the generated package.")
     login.add_argument(
         "--browser-path",
         help="Absolute path to an installed browser executable, if needed.",
@@ -47,15 +44,9 @@ def main(args=None):
         "Manual capture never replays traffic. --auto sends definition reads after login.",
     )
     source = discover.add_mutually_exclusive_group(required=True)
-    source.add_argument(
-        "--url", help="HTTPS website to open for manual login, then capture."
-    )
-    source.add_argument(
-        "--har", help="Existing HAR file to analyze offline, up to 32 MiB."
-    )
-    discover.add_argument(
-        "--output", required=True, help="New output directory; its parent must exist."
-    )
+    source.add_argument("--url", help="HTTPS website to open for manual login, then capture.")
+    source.add_argument("--har", help="Existing HAR file to analyze offline, up to 32 MiB.")
+    discover.add_argument("--output", required=True, help="New output directory; its parent must exist.")
     discover.add_argument(
         "--max-entries",
         type=int,
@@ -90,17 +81,13 @@ def main(args=None):
         action="store_true",
         help="Walk pages, menus, tabs and pagination algorithmically, inventory forms and loaded frontend operations, then discover schemas. Implies --auto; no model or API key.",
     )
-    discover.add_argument(
-        "--max-pages", type=int, help="Exploration page limit, 1 to 100 (default 20)."
-    )
+    discover.add_argument("--max-pages", type=int, help="Exploration page limit, 1 to 100 (default 20).")
     discover.add_argument(
         "--max-actions",
         type=int,
         help="Exploration control-click limit, 1 to 500 (default 60).",
     )
-    discover.add_argument(
-        "--max-depth", type=int, help="Exploration link depth, 0 to 10 (default 3)."
-    )
+    discover.add_argument("--max-depth", type=int, help="Exploration link depth, 0 to 10 (default 3).")
     discover.add_argument(
         "--explore-seconds",
         type=int,
@@ -141,7 +128,7 @@ def main(args=None):
         default="service-client",
         help="Generated package and CLI name, lowercase with hyphens (default service-client).",
     )
-    from .pipeline import add_commands, run_offline, generate_bundle
+    from .pipeline import add_commands, generate_bundle, run_offline
 
     add_commands(commands, generate_command, definition)
     options = parser.parse_args(args)
@@ -152,9 +139,7 @@ def main(args=None):
         if options.command == "generate":
             if options.bundle:
                 if options.operations:
-                    raise BrowserError(
-                        "--operations is not used with --bundle; bind operations during normalization."
-                    )
+                    raise BrowserError("--operations is not used with --bundle; bind operations during normalization.")
                 report = generate_bundle(
                     options.bundle,
                     options.output,
@@ -182,29 +167,16 @@ def main(args=None):
         if options.command == "discover":
             exploration_options = None
             if options.explore:
-                from .exploration import (
-                    DEFAULT_MAX_PAGES, DEFAULT_MAX_ACTIONS, DEFAULT_MAX_DEPTH,
-                    DEFAULT_EXPLORE_SECONDS, SiteExplorer, validate_exploration,
-                )
+                from .exploration import DEFAULT_EXPLORE_SECONDS, DEFAULT_MAX_ACTIONS, DEFAULT_MAX_DEPTH, DEFAULT_MAX_PAGES, SiteExplorer, validate_exploration
 
                 if options.observe_seconds is not None:
-                    raise BrowserError(
-                        "--observe-seconds is for the starting-page --auto scan. Use --explore-seconds for exploration."
-                    )
+                    raise BrowserError("--observe-seconds is for the starting-page --auto scan. Use --explore-seconds for exploration.")
                 options.auto = True
                 exploration_options = {
-                    "max_pages": options.max_pages
-                    if options.max_pages is not None
-                    else DEFAULT_MAX_PAGES,
-                    "max_actions": options.max_actions
-                    if options.max_actions is not None
-                    else DEFAULT_MAX_ACTIONS,
-                    "max_depth": options.max_depth
-                    if options.max_depth is not None
-                    else DEFAULT_MAX_DEPTH,
-                    "duration_seconds": options.explore_seconds
-                    if options.explore_seconds is not None
-                    else DEFAULT_EXPLORE_SECONDS,
+                    "max_pages": options.max_pages if options.max_pages is not None else DEFAULT_MAX_PAGES,
+                    "max_actions": options.max_actions if options.max_actions is not None else DEFAULT_MAX_ACTIONS,
+                    "max_depth": options.max_depth if options.max_depth is not None else DEFAULT_MAX_DEPTH,
+                    "duration_seconds": options.explore_seconds if options.explore_seconds is not None else DEFAULT_EXPLORE_SECONDS,
                 }
                 validate_exploration(**exploration_options)
             elif any(
@@ -216,40 +188,20 @@ def main(args=None):
                     options.explore_seconds,
                 )
             ):
-                raise BrowserError(
-                    "Page, action, depth and exploration time options require --explore."
-                )
+                raise BrowserError("Page, action, depth and exploration time options require --explore.")
             output = new_output(options.output)
             automatic_report = None
             if not 1 <= options.max_entries <= MAX_CAPTURE_ENTRIES:
                 raise BrowserError("--max-entries must be between 1 and 10000.")
             if options.auto and options.har:
                 raise BrowserError("--auto requires --url; HAR import stays offline.")
-            if not options.auto and (
-                options.max_probes is not None
-                or options.observe_seconds is not None
-                or options.graphql_endpoint
-            ):
+            if not options.auto and (options.max_probes is not None or options.observe_seconds is not None or options.graphql_endpoint):
                 raise BrowserError("Probe and observation options require --auto.")
             if options.auto:
-                from .self_discovery import (
-                    DEFAULT_MAX_PROBES,
-                    DEFAULT_OBSERVE_SECONDS,
-                    DiscoveryObserver,
-                    SelfDiscovery,
-                    validate_settings,
-                )
+                from .self_discovery import DEFAULT_MAX_PROBES, DEFAULT_OBSERVE_SECONDS, DiscoveryObserver, SelfDiscovery, validate_settings
 
-                max_probes = (
-                    options.max_probes
-                    if options.max_probes is not None
-                    else DEFAULT_MAX_PROBES
-                )
-                observe_seconds = (
-                    options.observe_seconds
-                    if options.observe_seconds is not None
-                    else DEFAULT_OBSERVE_SECONDS
-                )
+                max_probes = options.max_probes if options.max_probes is not None else DEFAULT_MAX_PROBES
+                observe_seconds = options.observe_seconds if options.observe_seconds is not None else DEFAULT_OBSERVE_SECONDS
                 validate_settings(max_probes, observe_seconds, options.graphql_endpoint)
                 observer = DiscoveryObserver(options.url)
             if options.har:
@@ -259,9 +211,7 @@ def main(args=None):
             else:
                 origin(options.url)
                 if not sys.stdin.isatty():
-                    raise BrowserError(
-                        "Browser discovery requires an interactive terminal, without piped input."
-                    )
+                    raise BrowserError("Browser discovery requires an interactive terminal, without piped input.")
                 with BrowserSession(
                     options.url,
                     options.browser or "chrome",
@@ -280,11 +230,7 @@ def main(args=None):
                             file=sys.stderr,
                             flush=True,
                         )
-                        explorer = (
-                            SiteExplorer(session, **exploration_options)
-                            if options.explore
-                            else None
-                        )
+                        explorer = SiteExplorer(session, **exploration_options) if options.explore else None
                         if explorer is not None:
                             explorer.prepare()
                         result, automatic_report = SelfDiscovery(
@@ -299,18 +245,12 @@ def main(args=None):
                     else:
                         result = NetworkCapture(session, options.max_entries).run()
             if not result.entries:
-                raise BrowserError(
-                    "No eligible requests were found. Reload and browse after capture starts, or check the HAR source."
-                )
+                raise BrowserError("No eligible requests were found. Reload and browse after capture starts, or check the HAR source.")
             files = result.files("har" if options.har else "browser")
             if automatic_report is not None:
-                files["self-discovery.json"] = (
-                    json.dumps(automatic_report, indent=2) + "\n"
-                )
+                files["self-discovery.json"] = json.dumps(automatic_report, indent=2) + "\n"
             if automatic_report is not None and "exploration" in automatic_report:
-                files["exploration.json"] = (
-                    json.dumps(automatic_report["exploration"], indent=2) + "\n"
-                )
+                files["exploration.json"] = json.dumps(automatic_report["exploration"], indent=2) + "\n"
             from .bundle_capture import capture_manifest
             from .discovery_manifest import encoded
 
@@ -352,21 +292,14 @@ def main(args=None):
 
 def login_and_generate(options):
     """Leave a runnable client, then infer the dashboard's natural JSON reads."""
-    from .login_generation import (
-        default_login_output,
-        generate_login_client,
-        project_snapshot,
-        upgrade_login_client,
-    )
+    from .login_generation import default_login_output, generate_login_client, project_snapshot, upgrade_login_client
 
     output = new_output(options.output or default_login_output())
     report = generate_login_client(options.url, output)
     print(f"Login client written to {output}", file=sys.stderr, flush=True)
     origin(options.url)
     if not sys.stdin.isatty():
-        raise BrowserError(
-            "Login requires an interactive terminal, without piped input."
-        )
+        raise BrowserError("Login requires an interactive terminal, without piped input.")
 
     initial = project_snapshot(output)
     result, link, captured = _capture_login(options, output)
@@ -401,14 +334,8 @@ def _capture_login(options, output):
 
     profile = profile_directory(options.url, options.profile)
     resolved_profile = profile.resolve()
-    if (
-        resolved_profile == output.resolve()
-        or resolved_profile in output.resolve().parents
-        or output.resolve() in resolved_profile.parents
-    ):
-        raise BrowserError(
-            "Keep the private session profile outside the generated client directory."
-        )
+    if resolved_profile == output.resolve() or resolved_profile in output.resolve().parents or output.resolve() in resolved_profile.parents:
+        raise BrowserError("Keep the private session profile outside the generated client directory.")
     session = BrowserSession(
         options.url,
         options.browser,

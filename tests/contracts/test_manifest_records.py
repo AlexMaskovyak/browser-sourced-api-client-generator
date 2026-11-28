@@ -1,21 +1,14 @@
 """Domain records reject invalid construction and preserve the public JSON."""
 
-from dataclasses import FrozenInstanceError, replace
 import json
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 
 import pytest
 
 from website_client.browser import BrowserError
 from website_client.discovery_manifest import artifact, new_bundle, service
-from website_client.discovery_manifest.records import (
-    Artifact,
-    Manifest,
-    Protocol,
-    Service,
-    Stage,
-    Status,
-)
+from website_client.discovery_manifest.records import Artifact, Manifest, Protocol, Service, Stage, Status
 from website_client.normalization import normalize_manifest
 
 
@@ -111,9 +104,7 @@ def test_record_manifest_checks_cross_document_references_and_boolean_versions()
     parsed = Manifest.from_dict(example_manifest())
 
     with pytest.raises(BrowserError, match="missing artifact"):
-        replace(
-            parsed, services=(replace(parsed.services[0], schema_artifact="absent"),)
-        )
+        replace(parsed, services=(replace(parsed.services[0], schema_artifact="absent"),))
     with pytest.raises(BrowserError, match="Manifest.version"):
         replace(parsed, version=True)
 
@@ -154,9 +145,7 @@ def test_typed_merging_preserves_immutable_inputs_and_combines_provenance():
     first = Manifest.from_dict(example_manifest())
     evidence = replace(
         first.artifacts[0],
-        provenance=replace(
-            first.artifacts[0].provenance, locations=("https://source.test/",)
-        ),
+        provenance=replace(first.artifacts[0].provenance, locations=("https://source.test/",)),
     )
     second = replace(first, artifacts=(evidence,))
 
@@ -188,17 +177,15 @@ def test_typed_factories_reject_mutable_or_mislabelled_inputs():
     with pytest.raises(BrowserError, match="Provenance.locations"):
         Artifact.create("api.json", Kind.REPORT, "{}", Source.EXTERNAL, locations=[])
     with pytest.raises(BrowserError, match="Service.operation_artifacts"):
-        Service.create(
-            Protocol.GRAPHQL, "https://example.test/graphql", operations="abc"
-        )
+        Service.create(Protocol.GRAPHQL, "https://example.test/graphql", operations="abc")
     with pytest.raises(BrowserError):
         Manifest.create(created_at="")
 
 
 def test_merge_rejects_colliding_document_ids_with_different_valid_hashes():
     """Different valid content sharing an artifact ID makes merging fail."""
-    from website_client.discovery_manifest.merging import merge_manifests
     from website_client.discovery_manifest import sha256
+    from website_client.discovery_manifest.merging import merge_manifests
 
     first = Manifest.from_dict(example_manifest())
     different = "a different source document"
@@ -246,15 +233,10 @@ def test_capture_transport_and_api_selection_exchange_records(tmp_path):
     """Captured records survive file transport and select a ready typed OpenAPI service."""
     from website_client.bundle_capture import capture_manifest
     from website_client.discovery import Discovery
-    from website_client.discovery_manifest.transport import (
-        read_manifest,
-        write_manifest,
-    )
+    from website_client.discovery_manifest.transport import read_manifest, write_manifest
     from website_client.normalization import select_service
 
-    spec = json.loads(
-        (Path(__file__).resolve().parents[1] / "fixtures/openapi.json").read_text()
-    )
+    spec = json.loads((Path(__file__).resolve().parents[1] / "fixtures/openapi.json").read_text())
     spec["servers"] = [{"url": "https://example.test/"}]
     content = json.dumps(spec)
 

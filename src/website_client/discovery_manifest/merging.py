@@ -5,10 +5,7 @@ from datetime import datetime, timezone
 
 from ..browser import BrowserError
 from .model import MAX_BUNDLE_BYTES, digest, encoded
-from .records import (
-    DEFAULT_PRODUCER, Artifact, Confidence, Manifest, Producer, Service, SourceBundle,
-)
-
+from .records import DEFAULT_PRODUCER, Artifact, Confidence, Manifest, Producer, Service, SourceBundle
 
 MAX_MERGE_BUNDLES = 20
 
@@ -45,7 +42,9 @@ def schema_document(target: Service, artifacts: dict[str, Artifact]) -> Artifact
 
 
 def select_schema(
-    prior: Service, incoming: Service, artifacts: dict[str, Artifact],
+    prior: Service,
+    incoming: Service,
+    artifacts: dict[str, Artifact],
 ) -> Service:
     """Prefer a complete source over inference; reject unresolved conflicts."""
     existing = schema_document(prior, artifacts)
@@ -60,9 +59,7 @@ def select_schema(
         return prior
     if prior.confidence is not Confidence.INFERRED and incoming.confidence is Confidence.INFERRED:
         return prior
-    raise BrowserError(
-        "Conflicting schemas for one service; select or rename the producer's service."
-    )
+    raise BrowserError("Conflicting schemas for one service; select or rename the producer's service.")
 
 
 def merge_service(prior: Service, incoming: Service, artifacts: dict[str, Artifact]) -> Service:
@@ -71,7 +68,9 @@ def merge_service(prior: Service, incoming: Service, artifacts: dict[str, Artifa
         raise BrowserError("Conflicting service IDs across producers.")
     selected = select_schema(prior, incoming, artifacts)
     return replace(
-        prior, schema_artifact=selected.schema_artifact, confidence=selected.confidence,
+        prior,
+        schema_artifact=selected.schema_artifact,
+        confidence=selected.confidence,
         operation_artifacts=unique(prior.operation_artifacts + incoming.operation_artifacts),
     )
 
@@ -80,10 +79,7 @@ def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:
     """Merge bounded validated inputs, preserving source digests and rejecting conflicting evidence."""
     if type(manifests) is not tuple or any(type(item) is not Manifest for item in manifests):
         raise BrowserError("Merge requires validated Manifest records.")
-    if (
-        not manifests or len(manifests) > MAX_MERGE_BUNDLES
-        or sum(len(encoded(item.to_dict()).encode()) for item in manifests) > MAX_BUNDLE_BYTES
-    ):
+    if not manifests or len(manifests) > MAX_MERGE_BUNDLES or sum(len(encoded(item.to_dict()).encode()) for item in manifests) > MAX_BUNDLE_BYTES:
         raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
     if len(manifests) == 1:
         return manifests[0]
@@ -100,17 +96,14 @@ def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:
         for target in manifest.services:
             incoming = target.without_normalization()
             prior = services.get(incoming.id)
-            services[incoming.id] = (
-                merge_service(prior, incoming, artifacts) if prior is not None else incoming
-            )
-    latest = max(
-        datetime.fromisoformat(item.created_at.upper()).astimezone(timezone.utc)
-        for item in manifests
-    ).isoformat()
+            services[incoming.id] = merge_service(prior, incoming, artifacts) if prior is not None else incoming
+    latest = max(datetime.fromisoformat(item.created_at.upper()).astimezone(timezone.utc) for item in manifests).isoformat()
     return Manifest.create(
-        tuple(artifacts.values()), tuple(services.values()),
+        tuple(artifacts.values()),
+        tuple(services.values()),
         Producer("website-client-merge", DEFAULT_PRODUCER.version),
-        created_at=latest, source_bundles=sources,
+        created_at=latest,
+        source_bundles=sources,
     )
 
 

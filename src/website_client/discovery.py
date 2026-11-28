@@ -1,18 +1,18 @@
 """Turn browser observations or HAR entries into bounded, sanitized definitions."""
 
 import base64
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
-from urllib.parse import parse_qsl, quote, urlencode, unquote, urlsplit, urlunsplit
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
+import yaml
 from graphql import parse, print_ast
 from graphql.language.ast import DocumentNode
 from graphql.language.visitor import Visitor, visit
-import yaml
 
 from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
@@ -54,11 +54,7 @@ def route(url):
             segments.append(segment)
             parameters.append(segment[1:-1])
         elif (
-            segment.isdigit()
-            or UUID.match(segment)
-            or HEX_RECORD_ID.fullmatch(segment)
-            or len(segment) >= MIN_ANONYMIZED_SEGMENT_CHARACTERS
-            or "@" in segment
+            segment.isdigit() or UUID.match(segment) or HEX_RECORD_ID.fullmatch(segment) or len(segment) >= MIN_ANONYMIZED_SEGMENT_CHARACTERS or "@" in segment
         ):
             name = f"id_{index}"
             segments.append("{" + name + "}")
@@ -82,11 +78,7 @@ def mime(value):
 
 def _sample_fields(value):
     """Yield valid field names only within the bounded prefix of a sampled object."""
-    return (
-        (name, field_value)
-        for name, field_value in list(value.items())[:MAX_SAMPLE_OBJECT_FIELDS]
-        if FIELD.fullmatch(name)
-    )
+    return ((name, field_value) for name, field_value in list(value.items())[:MAX_SAMPLE_OBJECT_FIELDS] if FIELD.fullmatch(name))
 
 
 def shape(value, depth=0):
@@ -104,10 +96,7 @@ def shape(value, depth=0):
     if isinstance(value, str):
         return {"type": "string"}
     if isinstance(value, list):
-        types = {
-            json.dumps(shape(item, depth + 1), sort_keys=True)
-            for item in value[:MAX_SAMPLE_ARRAY_ITEMS]
-        }
+        types = {json.dumps(shape(item, depth + 1), sort_keys=True) for item in value[:MAX_SAMPLE_ARRAY_ITEMS]}
         if not types:
             items = {}
         elif len(types) == 1:
@@ -118,9 +107,7 @@ def shape(value, depth=0):
     if isinstance(value, dict):
         return {
             "type": "object",
-            "properties": {
-                key: shape(item, depth + 1) for key, item in _sample_fields(value)
-            },
+            "properties": {key: shape(item, depth + 1) for key, item in _sample_fields(value)},
         }
     return {}
 
@@ -180,9 +167,7 @@ def operation(payload):
         return None
     try:
         document = parse(text, max_tokens=MAX_DOCUMENT_TOKENS)
-        operations = [
-            item for item in document.definitions if item.kind == "operation_definition"
-        ]
+        operations = [item for item in document.definitions if item.kind == "operation_definition"]
         if any(item.name is None for item in operations):
             return None
         name = payload.get("operationName")
@@ -196,11 +181,7 @@ def operation(payload):
         else:
             # Multiple operations require an explicit operationName to choose safely.
             selected = None
-        if (
-            selected is None
-            or selected.name is None
-            or AUTH_OPERATION.search(selected.name.value)
-        ):
+        if selected is None or selected.name is None or AUTH_OPERATION.search(selected.name.value):
             return None
         checker = LiteralCheck()
         visit(document, checker)
@@ -208,10 +189,7 @@ def operation(payload):
             "name": selected.name.value,
             "kind": selected.operation.value,
             "document": None if checker.found else print_ast(document),
-            "variables": {
-                item.variable.name.value: print_ast(item.type)
-                for item in selected.variable_definitions
-            },
+            "variables": {item.variable.name.value: print_ast(item.type) for item in selected.variable_definitions},
         }
     except Exception:
         return None
@@ -282,13 +260,15 @@ class Discovery:
             request, response = entry["request"], entry.get("response", {})
             base, path, path_params = route(request["url"])
             method = request["method"].upper()
-            if method not in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}: raise ValueError()
+            if method not in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}:
+                raise ValueError()
             query_names = safe_query(request["url"])
             post = request.get("postData", {})
             payload = json_body(post.get("text", ""))
             if method == "GET" and payload is None:
                 parts = dict(parse_qsl(urlsplit(request["url"]).query))
-                if "query" in parts: payload = parts
+                if "query" in parts:
+                    payload = parts
             graphql = operation(payload)
             graphql_unknown = not graphql and _contains_graphql_query(payload)
             if graphql or graphql_unknown:
@@ -300,42 +280,88 @@ class Discovery:
             response_mime = mime(content.get("mimeType"))
             body, raw = _response_body(content, response_mime)
             key = (base, path, method, graphql["name"] if graphql else "")
-            endpoint = self.endpoints.setdefault(key, {"origin": base, "path": path, "method": method,
-                "queryParameters": [], "pathParameters": path_params, "responses": {}, "observations": 0,
-                "graphql": graphql, "graphqlUnmodeled": bool(graphql_unknown), "liveVerified": False})
-            if post.get("text") and payload is None: endpoint["requestBodyUnmodeled"] = True
+            endpoint = self.endpoints.setdefault(
+                key,
+                {
+                    "origin": base,
+                    "path": path,
+                    "method": method,
+                    "queryParameters": [],
+                    "pathParameters": path_params,
+                    "responses": {},
+                    "observations": 0,
+                    "graphql": graphql,
+                    "graphqlUnmodeled": bool(graphql_unknown),
+                    "liveVerified": False,
+                },
+            )
+            if post.get("text") and payload is None:
+                endpoint["requestBodyUnmodeled"] = True
             endpoint["observations"] += 1
             endpoint["queryParameters"] = sorted(set(endpoint["queryParameters"]) | set(query_names))
-            if payload is not None and not graphql: endpoint["requestSchema"] = shape(payload)
+            if payload is not None and not graphql:
+                endpoint["requestSchema"] = shape(payload)
             if status:
-                endpoint["responses"][str(status)] = {"description": "Observed response; inferred from samples.", "content": {response_mime: {"schema": shape(body)}}}
+                endpoint["responses"][str(status)] = {
+                    "description": "Observed response; inferred from samples.",
+                    "content": {response_mime: {"schema": shape(body)}},
+                }
             if graphql and graphql["document"]:
                 digest = hashlib.sha256(graphql["document"].encode()).hexdigest()
                 self.documents[digest] = graphql["document"]
                 self.document_sources.setdefault(digest, set()).add(request["url"])
             safe_url = base + quote(path, safe="/%-._~")
-            if query_names: safe_url += "?" + urlencode([(key, "[REDACTED]") for key in query_names])
+            if query_names:
+                safe_url += "?" + urlencode([(key, "[REDACTED]") for key in query_names])
             request_version = str(request.get("httpVersion", ""))[:MAX_HTTP_VERSION_CHARACTERS]
             response_version = str(response.get("httpVersion", ""))[:MAX_HTTP_VERSION_CHARACTERS]
             versions = {"HTTP/1.0", "HTTP/1.1", "HTTP/2.0", "HTTP/3.0"}
-            safe_request = {"method": method, "url": safe_url, "httpVersion": request_version if request_version in versions else "", "headers": [], "cookies": [],
-                            "queryString": [{"name": key, "value": "[REDACTED]"} for key in query_names], "headersSize": -1, "bodySize": -1}
+            safe_request = {
+                "method": method,
+                "url": safe_url,
+                "httpVersion": request_version if request_version in versions else "",
+                "headers": [],
+                "cookies": [],
+                "queryString": [{"name": key, "value": "[REDACTED]"} for key in query_names],
+                "headersSize": -1,
+                "bodySize": -1,
+            }
             if payload is not None:
                 safe_payload = {"operationName": graphql["name"], "query": graphql["document"], "variables": {}} if graphql else redact(payload)
                 safe_request["postData"] = {"mimeType": "application/json", "text": json.dumps(safe_payload)}
             elif post.get("text"):
                 safe_request["_bodyOmitted"] = True
-            safe_response = {"status": status, "statusText": "", "httpVersion": response_version if response_version in versions else "", "headers": [], "cookies": [],
-                             "redirectURL": "", "headersSize": -1, "bodySize": -1,
-                             "content": {"size": 0, "mimeType": response_mime}}
-            if body is not None: safe_response["content"]["text"] = json.dumps(redact(body))
+            safe_response = {
+                "status": status,
+                "statusText": "",
+                "httpVersion": response_version if response_version in versions else "",
+                "headers": [],
+                "cookies": [],
+                "redirectURL": "",
+                "headersSize": -1,
+                "bodySize": -1,
+                "content": {"size": 0, "mimeType": response_mime},
+            }
+            if body is not None:
+                safe_response["content"]["text"] = json.dumps(redact(body))
             safe_response["content"]["size"] = len(safe_response["content"].get("text", "").encode())
             duration = max(0, min(float(entry.get("time", 0)), MAX_ENTRY_DURATION_MILLISECONDS))
-            try: started = datetime.fromisoformat(entry["startedDateTime"]).isoformat()
-            except Exception: started = datetime.now(timezone.utc).isoformat()
-            self.entries.append({"startedDateTime": started, "time": duration,
-                "request": safe_request, "response": safe_response, "cache": {},
-                "timings": {"send": 0, "wait": duration, "receive": 0}, "_timingsEstimated": True, "_sanitized": True})
+            try:
+                started = datetime.fromisoformat(entry["startedDateTime"]).isoformat()
+            except Exception:
+                started = datetime.now(timezone.utc).isoformat()
+            self.entries.append(
+                {
+                    "startedDateTime": started,
+                    "time": duration,
+                    "request": safe_request,
+                    "response": safe_response,
+                    "cache": {},
+                    "timings": {"send": 0, "wait": duration, "receive": 0},
+                    "_timingsEstimated": True,
+                    "_sanitized": True,
+                }
+            )
             if 200 <= status < 300:
                 self._record_response_definition(request["url"], response_mime, body, raw)
         except Exception:
@@ -376,27 +402,31 @@ class Discovery:
                 kind, text = "openapi", json.dumps(value, indent=2) + "\n"
             elif "__schema" in body or isinstance(body.get("data"), dict) and "__schema" in body["data"]:
                 kind, text = "graphql-schema", graphql_schema(body)
-            else: return
+            else:
+                return
             self.record_definition(kind, text, location)
         except BrowserError:
             self.failures += 1
 
     def har_text(self):
         """Serialize already sanitized exchanges without invoking shape inference."""
-        return json.dumps(
-            {
-                "log": {
-                    "version": "1.2",
-                    "creator": {
-                        "name": "browser-sourced-api-client-generator",
-                        "version": "0.1.0",
-                    },
-                    "entries": self.entries,
-                    "_sanitized": True,
-                }
-            },
-            indent=2,
-        ) + "\n"
+        return (
+            json.dumps(
+                {
+                    "log": {
+                        "version": "1.2",
+                        "creator": {
+                            "name": "browser-sourced-api-client-generator",
+                            "version": "0.1.0",
+                        },
+                        "entries": self.entries,
+                        "_sanitized": True,
+                    }
+                },
+                indent=2,
+            )
+            + "\n"
+        )
 
     def files(self, source):
         """Assemble sanitized HAR, inferred REST schemas, real definitions and coverage reporting.
@@ -407,17 +437,32 @@ class Discovery:
         endpoints = list(self.endpoints.values())
         groups = {}
         for endpoint in endpoints:
-            if endpoint["graphql"] or endpoint.get("graphqlUnmodeled"): continue
-            spec = groups.setdefault(endpoint["origin"], {"openapi": "3.1.0", "info": {"title": "Observed API", "version": "0.0.0"},
-                "servers": [{"url": endpoint["origin"]}], "paths": {}, "x-discovery-inferred": True,
-                "x-discovery-limitations": "Observed traffic only. Shapes are inferred, required fields and completeness are unknown."})
+            if endpoint["graphql"] or endpoint.get("graphqlUnmodeled"):
+                continue
+            spec = groups.setdefault(
+                endpoint["origin"],
+                {
+                    "openapi": "3.1.0",
+                    "info": {"title": "Observed API", "version": "0.0.0"},
+                    "servers": [{"url": endpoint["origin"]}],
+                    "paths": {},
+                    "x-discovery-inferred": True,
+                    "x-discovery-limitations": "Observed traffic only. Shapes are inferred, required fields and completeness are unknown.",
+                },
+            )
             digest = hashlib.sha256((endpoint["method"] + endpoint["path"]).encode()).hexdigest()[:ENDPOINT_ID_HEX_CHARACTERS]
             parameters = [{"name": key, "in": "path", "required": True, "schema": {"type": "string"}} for key in endpoint["pathParameters"]]
             parameters += [{"name": key, "in": "query", "required": False, "schema": {"type": "string"}} for key in endpoint["queryParameters"]]
-            item = {"operationId": endpoint["method"].lower() + "_" + digest, "parameters": parameters,
-                    "responses": endpoint["responses"] or {"default": {"description": "No completed response observed."}}, "x-discovery-inferred": True}
-            if endpoint.get("requestBodyUnmodeled"): item["x-discovery-request-body-unmodeled"] = True
-            if "requestSchema" in endpoint: item["requestBody"] = {"required": False, "content": {"application/json": {"schema": endpoint["requestSchema"]}}}
+            item = {
+                "operationId": endpoint["method"].lower() + "_" + digest,
+                "parameters": parameters,
+                "responses": endpoint["responses"] or {"default": {"description": "No completed response observed."}},
+                "x-discovery-inferred": True,
+            }
+            if endpoint.get("requestBodyUnmodeled"):
+                item["x-discovery-request-body-unmodeled"] = True
+            if "requestSchema" in endpoint:
+                item["requestBody"] = {"required": False, "content": {"application/json": {"schema": endpoint["requestSchema"]}}}
             spec["paths"].setdefault(endpoint["path"], {})[endpoint["method"].lower()] = item
         files = {"capture.har": self.har_text()}
         for index, spec in enumerate(groups.values(), 1):
@@ -434,16 +479,37 @@ class Discovery:
                 files[f"operations-{index:04}.graphql"] = text + "\n"
                 for definition in parse(text).definitions:
                     key = (definition.kind, definition.name.value)
-                    if key in combined and print_ast(combined[key]) != print_ast(definition): conflicts.add(definition.name.value)
+                    if key in combined and print_ast(combined[key]) != print_ast(definition):
+                        conflicts.add(definition.name.value)
                     combined[key] = definition
-            if not conflicts: files["operations.graphql"] = print_ast(DocumentNode(definitions=tuple(combined.values()))) + "\n"
-        files["discovery.json"] = json.dumps({"source": source, "observations": self.seen, "harEntries": len(self.entries),
-            "omitted": self.omitted, "definitionFailures": self.failures, "bounded": self.omitted > 0,
-            "captureFailures": self.capture_failures,
-            "graphqlDefinitionConflicts": sorted(conflicts),
-            "endpoints": endpoints, "definitionFiles": sorted(name for name in files if name != "capture.har"),
-            "liveVerified": False, "completeServiceCoverage": False,
-            "limitations": ["Only observed traffic is represented.", "HAR values and headers are redacted.", "GraphQL operations are not a complete schema.", "OpenAPI marked inferred requires review before use."]}, indent=2) + "\n"
+            if not conflicts:
+                files["operations.graphql"] = print_ast(DocumentNode(definitions=tuple(combined.values()))) + "\n"
+        files["discovery.json"] = (
+            json.dumps(
+                {
+                    "source": source,
+                    "observations": self.seen,
+                    "harEntries": len(self.entries),
+                    "omitted": self.omitted,
+                    "definitionFailures": self.failures,
+                    "bounded": self.omitted > 0,
+                    "captureFailures": self.capture_failures,
+                    "graphqlDefinitionConflicts": sorted(conflicts),
+                    "endpoints": endpoints,
+                    "definitionFiles": sorted(name for name in files if name != "capture.har"),
+                    "liveVerified": False,
+                    "completeServiceCoverage": False,
+                    "limitations": [
+                        "Only observed traffic is represented.",
+                        "HAR values and headers are redacted.",
+                        "GraphQL operations are not a complete schema.",
+                        "OpenAPI marked inferred requires review before use.",
+                    ],
+                },
+                indent=2,
+            )
+            + "\n"
+        )
         return files
 
 
@@ -451,21 +517,26 @@ def import_har(path, max_entries=DEFAULT_MAX_ENTRIES):
     """Load a size-bounded HAR and pass each exchange through the discovery sanitizer."""
     try:
         from .discovery_manifest import read_text
+
         document = json.loads(read_text(path, MAX_HAR_BYTES))
         entries = document["log"]["entries"]
-        if not isinstance(entries, list): raise ValueError()
+        if not isinstance(entries, list):
+            raise ValueError()
     except Exception:
         raise BrowserError("Supply a valid HAR file no larger than 32 MiB.") from None
     discovery = Discovery(max_entries)
-    for entry in entries: discovery.add(entry)
+    for entry in entries:
+        discovery.add(entry)
     return discovery
 
 
 def new_output(path):
     """Resolve an unused output path whose parent exists, without creating any files."""
     path = Path(path).expanduser().absolute()
-    if os.path.lexists(path): raise BrowserError("Output already exists. Choose a new directory.")
-    if not path.parent.is_dir(): raise BrowserError("The output parent directory must already exist.")
+    if os.path.lexists(path):
+        raise BrowserError("Output already exists. Choose a new directory.")
+    if not path.parent.is_dir():
+        raise BrowserError("The output parent directory must already exist.")
     return path
 
 
@@ -479,8 +550,10 @@ def publish(path, files):
     path.mkdir(mode=0o700)
     try:
         for name, text in files.items():
-            if Path(name).name != name: raise BrowserError("Invalid output filename.")
+            if Path(name).name != name:
+                raise BrowserError("Invalid output filename.")
             descriptor = os.open(path / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(descriptor, "w") as stream: stream.write(text)
+            with os.fdopen(descriptor, "w") as stream:
+                stream.write(text)
     except Exception:
         raise BrowserError("Output could not be completed. Inspect the new directory before retrying; existing output was not overwritten.") from None

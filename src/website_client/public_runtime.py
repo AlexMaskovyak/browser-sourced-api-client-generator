@@ -1,16 +1,15 @@
 """Call the upstream SDK through an origin-scoped, browser-free authenticated transport."""
 
-from contextlib import ExitStack
 import importlib
-from importlib.resources import files
 import json
+from contextlib import ExitStack
+from importlib.resources import files
 
 import httpx
 from playwright.sync_api import sync_playwright
 
 from .http_response import decoded_response
 from .runtime_profile import ProfileStore, service_origin
-
 
 REQUEST_TIMEOUT_MILLISECONDS = 30_000
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -68,9 +67,7 @@ class PublicClient:
         with store.locked(), ExitStack() as stack:
             state = store.load()
             playwright = stack.enter_context(sync_playwright())
-            context = playwright.request.new_context(
-                storage_state=state, ignore_https_errors=False
-            )
+            context = playwright.request.new_context(storage_state=state, ignore_https_errors=False)
             stack.callback(context.dispose)
             http = stack.enter_context(
                 httpx.Client(

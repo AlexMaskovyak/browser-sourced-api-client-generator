@@ -1,17 +1,18 @@
 """Drive an installed command through its real terminal and owned browser."""
 
 import os
-from pathlib import Path
 import pty
 import select
 import shutil
 import signal
 import tempfile
 import time
+from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
 
-from website_client.browser import Connection
 from playwright.sync_api import sync_playwright
+
+from website_client.browser import Connection
 
 # Local fixture operations should finish promptly; a hang must fail the test.
 DEFAULT_WAIT_TIMEOUT_SECONDS = 15
@@ -34,20 +35,13 @@ def eventually(check, timeout_seconds=DEFAULT_WAIT_TIMEOUT_SECONDS):
         except Exception as error:
             last_error_name = type(error).__name__
         time.sleep(POLL_INTERVAL_SECONDS)
-    raise AssertionError(
-        f"Condition did not complete within {timeout_seconds} seconds "
-        f"({last_error_name})"
-    )
+    raise AssertionError(f"Condition did not complete within {timeout_seconds} seconds " f"({last_error_name})")
 
 
 class Command:
-    def __init__(
-        self, site, *, discover_output=None, executable=None, args=None, env=None
-    ):
+    def __init__(self, site, *, discover_output=None, executable=None, args=None, env=None):
         """Launch the installed command in a real terminal and track new browser profiles."""
-        self.baseline = set(
-            Path(tempfile.gettempdir()).glob("website-client-browser-*")
-        )
+        self.baseline = set(Path(tempfile.gettempdir()).glob("website-client-browser-*"))
         executable = executable or shutil.which("website-client")
         self.pid, self.terminal = pty.fork()
         if self.pid == 0:
@@ -77,9 +71,7 @@ class Command:
             except OSError:
                 data = b""
             self.output += data.decode(errors="replace")
-            assert len(self.output.encode()) < MAX_TERMINAL_OUTPUT_BYTES, (
-                "Command output exceeded the terminal capture budget"
-            )
+            assert len(self.output.encode()) < MAX_TERMINAL_OUTPUT_BYTES, "Command output exceeded the terminal capture budget"
         if self.status is None:
             child, status = os.waitpid(self.pid, os.WNOHANG)
             if child:
@@ -99,22 +91,12 @@ class Command:
 
     def connect(self):
         """Attach Playwright and DOM controls to the single browser created by this command."""
-        profiles = (
-            set(Path(tempfile.gettempdir()).glob("website-client-browser-*"))
-            - self.baseline
-        )
-        assert len(profiles) == 1, (
-            "Expected one browser profile created by this command; "
-            f"found {len(profiles)}"
-        )
+        profiles = set(Path(tempfile.gettempdir()).glob("website-client-browser-*")) - self.baseline
+        assert len(profiles) == 1, "Expected one browser profile created by this command; " f"found {len(profiles)}"
         self.profile = profiles.pop()
-        self.port = int(
-            (self.profile / "DevToolsActivePort").read_text().splitlines()[0]
-        )
+        self.port = int((self.profile / "DevToolsActivePort").read_text().splitlines()[0])
         self.driver = sync_playwright().start()
-        self.browser = self.driver.chromium.connect_over_cdp(
-            f"http://127.0.0.1:{self.port}"
-        )
+        self.browser = self.driver.chromium.connect_over_cdp(f"http://127.0.0.1:{self.port}")
         context = self.browser.contexts[0]
         page = context.pages[0]
         self.connection = Connection(page, context.new_cdp_session(page))
@@ -122,9 +104,7 @@ class Command:
     def node(self, selector):
         """Return the first matching DOM node ID, or zero while the selector is absent."""
         root = self.connection.call("DOM.getDocument")["root"]["nodeId"]
-        return self.connection.call(
-            "DOM.querySelector", {"nodeId": root, "selector": selector}
-        )["nodeId"]
+        return self.connection.call("DOM.querySelector", {"nodeId": root, "selector": selector})["nodeId"]
 
     def fill(self, selector, value):
         """Wait for a fixture input, focus it and type through browser input events."""
@@ -135,9 +115,7 @@ class Command:
     def click(self):
         """Wait for the fixture button and dispatch a mouse click inside its content box."""
         node = eventually(lambda: self.node("button"))
-        quad = self.connection.call("DOM.getBoxModel", {"nodeId": node})["model"][
-            "content"
-        ]
+        quad = self.connection.call("DOM.getBoxModel", {"nodeId": node})["model"]["content"]
         # CDP returns alternating x/y coordinates for four content-box corners.
         # The midpoint of the first and opposite corners is inside the button.
         position = {
@@ -151,6 +129,7 @@ class Command:
 
     def wait(self):
         """Poll until the child exits and return its exit code, failing on timeout."""
+
         def done():
             """Drain pending output and report whether the child exit status is available."""
             self.pump()

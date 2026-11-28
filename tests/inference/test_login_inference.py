@@ -67,9 +67,7 @@ def test_colliding_route_names_are_unique_and_independent_of_input_order():
     assert len(operation_names) == 2
 
 
-def test_observed_json_and_selected_html_link_survive_the_same_generation(
-    monkeypatch, tmp_path
-):
+def test_observed_json_and_selected_html_link_survive_the_same_generation(monkeypatch, tmp_path):
     """Generation retains both observed JSON and the selected HTML read operation."""
     import json
 
@@ -83,9 +81,7 @@ def test_observed_json_and_selected_html_link_survive_the_same_generation(
         generated.append(json.loads(document))
         return {"operations": []}
 
-    monkeypatch.setattr(
-        "website_client.login_generation.generate_openapi_client", generate
-    )
+    monkeypatch.setattr("website_client.login_generation.generate_openapi_client", generate)
 
     generate_login_client(
         "https://example.test",

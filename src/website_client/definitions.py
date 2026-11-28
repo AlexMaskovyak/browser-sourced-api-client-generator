@@ -33,15 +33,18 @@ def no_external_refs(value, depth=0):
     if isinstance(value, dict):
         if "$ref" in value and (not isinstance(value["$ref"], str) or not value["$ref"].startswith("#/")):
             raise BrowserError("Bundle external references into the definition before importing it.")
-        for item in value.values(): no_external_refs(item, depth + 1)
+        for item in value.values():
+            no_external_refs(item, depth + 1)
     elif isinstance(value, list):
-        for item in value: no_external_refs(item, depth + 1)
+        for item in value:
+            no_external_refs(item, depth + 1)
 
 
 def openapi_document(value):
     """Parse and validate OpenAPI 3.0/3.1 without permitting external reference resolution."""
     try:
-        if isinstance(value, str): value = yaml.safe_load(value)
+        if isinstance(value, str):
+            value = yaml.safe_load(value)
         if not isinstance(value, dict) or not str(value.get("openapi", "")).startswith(("3.0.", "3.1.")):
             raise BrowserError("Supply an OpenAPI 3.0 or 3.1 definition.")
         no_external_refs(value)
@@ -57,11 +60,7 @@ def openapi_operations(spec):
     """Return declared endpoint operations, skipping path metadata and extensions."""
     methods = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
     return [
-        operation
-        for path, definition in spec.get("paths", {}).items()
-        if path.startswith("/")
-        for method, operation in definition.items()
-        if method in methods
+        operation for path, definition in spec.get("paths", {}).items() if path.startswith("/") for method, operation in definition.items() if method in methods
     ]
 
 
@@ -80,7 +79,8 @@ def graphql_schema(value):
             if not isinstance(data, dict) or not isinstance(data.get("__schema"), dict):
                 raise ValueError()
             schema = build_client_schema(data)
-        if validate_schema(schema): raise ValueError()
+        if validate_schema(schema):
+            raise ValueError()
         return print_schema(schema) + "\n"
     except Exception:
         raise BrowserError("Supply a valid complete GraphQL schema or successful introspection response. Operations alone are not a schema.") from None

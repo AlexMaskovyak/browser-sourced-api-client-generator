@@ -1,22 +1,22 @@
 """Verify installed commands against real terminal, browser and HTTPS behavior."""
 
-from dataclasses import dataclass, replace
 import json
 import os
-from pathlib import Path
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import dataclass, replace
+from pathlib import Path
 from urllib.parse import urlencode
 
-from graphql import get_introspection_query
-import website_client
-
 from fixture_site import Site
+from graphql import get_introspection_query
 from terminal_command import Command, eventually
+
+import website_client
 
 NETWORK_CAPTURE_SETTLE_SECONDS = 0.2
 LOGIN_NAVIGATION_TIMEOUT_MILLISECONDS = 15_000
@@ -51,9 +51,7 @@ def complete_login(command, site):
     command.click()
     command.fill('input[name="code"]', site.secrets["code"])
     command.click()
-    command.connection.page.wait_for_url(
-        site.url, timeout=LOGIN_NAVIGATION_TIMEOUT_MILLISECONDS
-    )
+    command.connection.page.wait_for_url(site.url, timeout=LOGIN_NAVIGATION_TIMEOUT_MILLISECONDS)
 
 
 def assert_no_credentials(value, site):
@@ -158,9 +156,7 @@ def verify_capture(site, root):
 
         os.write(command.terminal, b"\n")
         assert command.wait() == 0, command.output
-        assert site.api_reads == initial_read_count + len(urls), (
-            "Discovery replayed an API request"
-        )
+        assert site.api_reads == initial_read_count + len(urls), "Discovery replayed an API request"
         command.cleanup_verified()
 
         report = json.loads((capture_output / "discovery.json").read_text())
@@ -203,10 +199,8 @@ def generate_and_install_client(kind, capture_output, root):
         captured = read_manifest(capture_output)
         operations_only = replace(
             captured,
-            services=tuple(replace(item, schema_artifact=None)
-                           for item in captured.services if item.protocol is Protocol.GRAPHQL),
-            artifacts=tuple(item for item in captured.artifacts
-                            if item.kind not in {Kind.GRAPHQL_SCHEMA, Kind.OPENAPI}),
+            services=tuple(replace(item, schema_artifact=None) for item in captured.services if item.protocol is Protocol.GRAPHQL),
+            artifacts=tuple(item for item in captured.artifacts if item.kind not in {Kind.GRAPHQL_SCHEMA, Kind.OPENAPI}),
         )
         capture_output = root / "operations-only-manifest.json"
         write_manifest(operations_only, capture_output)
@@ -231,11 +225,7 @@ def generate_and_install_client(kind, capture_output, root):
         ]
     )
     bundle = json.loads(normalized.read_text())
-    target = next(
-        item
-        for item in bundle["services"]
-        if item["protocol"] == ("graphql" if kind == "operations" else kind) and item["status"] == "ready"
-    )
+    target = next(item for item in bundle["services"] if item["protocol"] == ("graphql" if kind == "operations" else kind) and item["status"] == "ready")
     arguments += ["--bundle", str(normalized), "--service", target["id"]]
     run_program(arguments)
     lineage = json.loads((project / "generation.json").read_text())["lineage"]
@@ -327,16 +317,9 @@ def verify_self_discovery(site, root, *, disabled=False):
         command.cleanup_verified()
         report = json.loads((output / "self-discovery.json").read_text())
         assert len(report["probes"]) <= 8
-        graphql_probe = next(
-            item for item in report["probes"] if item["kind"] == "graphql"
-        )
-        assert graphql_probe["outcome"] == (
-            "schema_unavailable" if disabled else "found"
-        )
-        assert (
-            bool(list(output.glob("graphql-schema-downloaded-*.graphql")))
-            is not disabled
-        )
+        graphql_probe = next(item for item in report["probes"] if item["kind"] == "graphql")
+        assert graphql_probe["outcome"] == ("schema_unavailable" if disabled else "found")
+        assert bool(list(output.glob("graphql-schema-downloaded-*.graphql"))) is not disabled
         assert list(output.glob("openapi-downloaded-*.json"))
         assert site.introspection_reads == introspection_before + 1
         assert site.api_writes == writes_before
@@ -344,8 +327,7 @@ def verify_self_discovery(site, root, *, disabled=False):
         for output_file in output.iterdir():
             assert_no_credentials(output_file.read_text(), site)
         print(
-            "PASS automatic schema discovery: "
-            + ("introspection disabled" if disabled else "OpenAPI and GraphQL"),
+            "PASS automatic schema discovery: " + ("introspection disabled" if disabled else "OpenAPI and GraphQL"),
             flush=True,
         )
         return output
@@ -422,32 +404,12 @@ def verify_exploration(site, root, *, limited=False):
                 "pagination",
             }, report
             form = next(item for item in report["forms"] if item["method"] == "POST")
-            assert any(
-                field["name"] == "receipt"
-                and field["type"] == "file"
-                and field["required"]
-                for field in form["fields"]
-            )
-            operations = [
-                item
-                for module in report["frontendModules"]
-                for item in module["operations"]
-            ]
-            assert any(
-                item["name"] == "CreateItem"
-                and item["kind"] == "mutation"
-                and item["executed"] is False
-                for item in operations
-            )
-            assert any(
-                item["method"] == "POST" for item in report["blockedRequests"]
-            ), report
-            assert (
-                sum(item["method"] == "POST" for item in report["blockedRequests"]) >= 3
-            ), report
-            assert any(
-                item["method"] == "WebSocket" for item in report["blockedRequests"]
-            ), report
+            assert any(field["name"] == "receipt" and field["type"] == "file" and field["required"] for field in form["fields"])
+            operations = [item for module in report["frontendModules"] for item in module["operations"]]
+            assert any(item["name"] == "CreateItem" and item["kind"] == "mutation" and item["executed"] is False for item in operations)
+            assert any(item["method"] == "POST" for item in report["blockedRequests"]), report
+            assert sum(item["method"] == "POST" for item in report["blockedRequests"]) >= 3, report
+            assert any(item["method"] == "WebSocket" for item in report["blockedRequests"]), report
             assert "mutation CreateItem" in (output / "operations.graphql").read_text()
             assert list(output.glob("graphql-schema-downloaded-*.graphql"))
         for output_file in output.iterdir():
@@ -456,12 +418,7 @@ def verify_exploration(site, root, *, limited=False):
             assert "do-not-export-form-value" not in text
             assert "do-not-export-hidden-token" not in text
         print(
-            "PASS algorithmic exploration: "
-            + (
-                "page budget"
-                if limited
-                else "navigation, forms, declarations and blocked writes"
-            ),
+            "PASS algorithmic exploration: " + ("page budget" if limited else "navigation, forms, declarations and blocked writes"),
             flush=True,
         )
         return output
@@ -583,10 +540,7 @@ def main():
                 client = generate_and_install_client(kind, capture_output, root)
                 for scenario in scenarios:
                     verify_generated_scenario(client, site, scenario, root)
-            from pipeline_scenarios import (
-                verify_external_pipeline,
-                verify_browser_pipeline,
-            )
+            from pipeline_scenarios import verify_browser_pipeline, verify_external_pipeline
 
             verify_external_pipeline(root)
             verify_browser_pipeline(site, root, complete_login, assert_no_credentials)

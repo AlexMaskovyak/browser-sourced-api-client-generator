@@ -50,9 +50,7 @@ MANAGED_HEADERS = {
 def canonical(url):
     """Normalize a browser URL for exact request and redirect comparisons."""
     parsed = urlsplit(str(url))
-    return urlunsplit(
-        (parsed.scheme, parsed.netloc, parsed.path or "/", parsed.query, "")
-    )
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", parsed.query, ""))
 
 
 class BrowserLoginTransport(httpx.BaseTransport):
@@ -133,16 +131,8 @@ class BrowserLoginTransport(httpx.BaseTransport):
     @staticmethod
     def _validate_session_header_name(name):
         """Reject malformed or browser-managed header names before observing credentials."""
-        valid_name = (
-            isinstance(name, str)
-            and len(name) <= MAX_SESSION_HEADER_NAME_CHARACTERS
-            and re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", name)
-        )
-        if (
-            not valid_name
-            or name.lower() in MANAGED_HEADERS
-            or name.lower().startswith("sec-")
-        ):
+        valid_name = isinstance(name, str) and len(name) <= MAX_SESSION_HEADER_NAME_CHARACTERS and re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", name)
+        if not valid_name or name.lower() in MANAGED_HEADERS or name.lower().startswith("sec-"):
             raise BrowserError("Choose a valid additional session-header name.")
 
     def _observe(self, method, params):
@@ -203,17 +193,9 @@ class BrowserLoginTransport(httpx.BaseTransport):
 
     def _validate_request(self, request):
         """Enforce the one-request origin/method contract and bound outgoing body bytes."""
-        allowed = (
-            not self._used
-            and self._session is not None
-            and origin(str(request.url)) == self._origin
-            and request.method == self._method
-        )
+        allowed = not self._used and self._session is not None and origin(str(request.url)) == self._origin and request.method == self._method
         if not allowed:
-            raise BrowserError(
-                "This browser session permits one request to the selected "
-                "API origin and method."
-            )
+            raise BrowserError("This browser session permits one request to the selected " "API origin and method.")
 
         request_body_bytes = request.read()
         if len(request_body_bytes) > MAX_REQUEST_BODY_BYTES:
@@ -228,9 +210,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
         if method != "Fetch.requestPaused":
             return
         try:
-            if canonical(event["request"]["url"]) != canonical(
-                self._active_request.url
-            ):
+            if canonical(event["request"]["url"]) != canonical(self._active_request.url):
                 self._request_connection.call(
                     "Fetch.failRequest",
                     {
@@ -243,9 +223,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
                 self._response = self._finish_response(self._active_request, event)
             else:
                 if self._sent:
-                    raise BrowserError(
-                        "A second browser request was blocked; no automatic retry is allowed."
-                    )
+                    raise BrowserError("A second browser request was blocked; no automatic retry is allowed.")
                 self._sent = True
                 self._continue_request(self._active_request, event, self._active_body)
         except BaseException as error:
@@ -283,18 +261,12 @@ class BrowserLoginTransport(httpx.BaseTransport):
 
         Keep browser identity/cookies under browser control. Supply application origin
         and referrer for writes; ignore caller overrides of managed and sec-* headers."""
-        headers = {
-            name.lower(): value
-            for name, value in event["request"].get("headers", {}).items()
-            if name.lower() not in {"content-length", "content-type"}
-        }
+        headers = {name.lower(): value for name, value in event["request"].get("headers", {}).items() if name.lower() not in {"content-length", "content-type"}}
         headers.update(self._headers)
 
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             application = urlsplit(self._login_url)
-            headers["origin"] = urlunsplit(
-                (application.scheme, application.netloc, "", "", "")
-            )
+            headers["origin"] = urlunsplit((application.scheme, application.netloc, "", "", ""))
             headers["referer"] = urlunsplit(
                 (
                     application.scheme,
@@ -332,11 +304,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
         HEAD, redirects and bodyless status codes need no body retrieval. Reject oversized
         base64 text before allocating its decoded form."""
         status_code = int(event["responseStatusCode"])
-        no_body = (
-            request.method == "HEAD"
-            or status_code in {204, 304}
-            or 300 <= status_code < 400
-        )
+        no_body = request.method == "HEAD" or status_code in {204, 304} or 300 <= status_code < 400
         if no_body:
             return b""
 
@@ -369,9 +337,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
             {"requestId": event["requestId"], "errorReason": "Aborted"},
         )
 
-        return decoded_response(
-            request, int(event["responseStatusCode"]), event.get("responseHeaders", []), response_body_bytes
-        )
+        return decoded_response(request, int(event["responseStatusCode"]), event.get("responseHeaders", []), response_body_bytes)
 
     def _wait_for_response(self):
         """Pump browser events until a response, cancellation, callback failure or timeout."""
@@ -383,9 +349,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
             if self._response is not None:
                 return self._response
             self._request_connection.pump(timeout=BROWSER_EVENT_POLL_SECONDS)
-        raise BrowserError(
-            "Browser endpoint request timed out. Check the service before retrying."
-        )
+        raise BrowserError("Browser endpoint request timed out. Check the service before retrying.")
 
     def handle_request(self, request):
         """Send exactly one typed request through browser interception without retries.
@@ -418,10 +382,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
         except (BrowserError, KeyboardInterrupt):
             raise
         except Exception:
-            raise BrowserError(
-                "Browser endpoint request failed. It may have succeeded; "
-                "check the service before retrying."
-            ) from None
+            raise BrowserError("Browser endpoint request failed. It may have succeeded; " "check the service before retrying.") from None
         finally:
             self._close_request_target()
 

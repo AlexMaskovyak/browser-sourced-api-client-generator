@@ -1,15 +1,13 @@
 """Build the portable handoff from discovery's evidence and exported files."""
 
-from dataclasses import replace
 import json
+from dataclasses import replace
 from urllib.parse import urljoin
 
 from .browser import BrowserError
+from .definitions import graphql_schema, openapi_document
 from .discovery_manifest import observed_endpoint, sha256
-from .discovery_manifest.records import (
-    Artifact, Confidence, Kind, Manifest, Protocol, Service, Source,
-)
-from .definitions import openapi_document, graphql_schema
+from .discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Protocol, Service, Source
 
 
 def locations(values):
@@ -41,16 +39,10 @@ def capture_manifest(discovery, files) -> Manifest:
             inferred = bool(spec.get("x-discovery-inferred"))
             source = Source.INFERRED if inferred else Source.DOWNLOADED
             canonical = json.dumps(spec, indent=2) + "\n"
-            sources = locations(
-                discovery.definition_sources.get(("openapi", sha256(canonical)), ())
-            )
+            sources = locations(discovery.definition_sources.get(("openapi", sha256(canonical)), ()))
         elif name.startswith("graphql-schema-"):
             kind, source = Kind.GRAPHQL_SCHEMA, Source.DOWNLOADED
-            sources = locations(
-                discovery.definition_sources.get(
-                    (kind.value, sha256(graphql_schema(content))), ()
-                )
-            )
+            sources = locations(discovery.definition_sources.get((kind.value, sha256(graphql_schema(content))), ()))
         elif name.startswith("operations") and name.endswith(".graphql"):
             kind = Kind.GRAPHQL_OPERATIONS
             key = sha256(content.rstrip("\n"))
@@ -61,9 +53,13 @@ def capture_manifest(discovery, files) -> Manifest:
             kind = Kind.HAR if name.endswith(".har") else Kind.REPORT
         item = Artifact.create(name, kind, content, source, locations=tuple(sources))
         if kind is Kind.GRAPHQL_OPERATIONS and declarations:
-            item = replace(item, provenance=replace(
-                item.provenance, locations=tuple(sorted(set(sources + declarations))),
-            ))
+            item = replace(
+                item,
+                provenance=replace(
+                    item.provenance,
+                    locations=tuple(sorted(set(sources + declarations))),
+                ),
+            )
         artifacts[item.id] = item
         if kind is Kind.OPENAPI:
             # Published server URLs own the API address; relative URLs require
@@ -116,7 +112,8 @@ def capture_manifest(discovery, files) -> Manifest:
     for item in tuple(artifacts.values()):
         if item.name == "operations.graphql":
             artifacts[item.id] = replace(
-                item, provenance=replace(item.provenance, derived_from=individual_ids),
+                item,
+                provenance=replace(item.provenance, derived_from=individual_ids),
             )
     return Manifest.create(tuple(artifacts.values()), tuple(targets.values()))
 

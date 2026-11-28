@@ -11,15 +11,9 @@ from tests.support.api_bundles import FIXTURES, graphql_bundle, openapi_bundle
 from website_client.browser import BrowserError
 from website_client.bundle_capture import capture_bundle
 from website_client.discovery import Discovery
-from website_client.discovery_manifest import (
-    digest,
-    encoded,
-    sha256,
-    write_bundle,
-)
+from website_client.discovery_manifest import digest, encoded, sha256, write_bundle
 from website_client.normalization import normalize_bundle
 from website_client.pipeline import generate_bundle
-
 
 # Allow installed generators to start, but fail a stalled subprocess or pipe.
 PIPELINE_TIMEOUT_SECONDS = 40
@@ -84,13 +78,8 @@ def test_generation_from_only_a_manifest_is_offline_and_records_hashes(tmp_path)
     report = generate_bundle(manifest, tmp_path / "client", "bundle-client")
     assert report["operations"] == ["CreateItem", "GetItem"]
     assert report["lineage"]["inputBundleSha256"] == digest(source_bundle)
-    assert report["operationsSha256"] == sha256(
-        (tmp_path / "client/operations.graphql").read_text()
-    )
-    assert (
-        report["lineage"]["sourceSchemaArtifact"]["sha256"]
-        == source_bundle["artifacts"][0]["sha256"]
-    )
+    assert report["operationsSha256"] == sha256((tmp_path / "client/operations.graphql").read_text())
+    assert report["lineage"]["sourceSchemaArtifact"]["sha256"] == source_bundle["artifacts"][0]["sha256"]
     assert not (tmp_path / "client/exploration.json").exists()
 
 
@@ -134,21 +123,34 @@ def run_producer_pipeline(tmp_path, payload, exit_code):
     payload_path.write_text(payload)
     commands = [
         [
-            sys.executable, str(FIXTURES / "pipeline_producer.py"),
-            str(payload_path), str(exit_code),
+            sys.executable,
+            str(FIXTURES / "pipeline_producer.py"),
+            str(payload_path),
+            str(exit_code),
         ],
         [sys.executable, "-m", "website_client.cli", "normalize", "--input", "-"],
         [
-            sys.executable, "-m", "website_client.cli", "generate",
-            "--manifest", "-", "--output", str(tmp_path / "client"),
+            sys.executable,
+            "-m",
+            "website_client.cli",
+            "generate",
+            "--manifest",
+            "-",
+            "--output",
+            str(tmp_path / "client"),
         ],
     ]
     return subprocess.run(
         [
-            "/bin/bash", "-o", "pipefail", "-c",
+            "/bin/bash",
+            "-o",
+            "pipefail",
+            "-c",
             " | ".join(shlex.join(arguments) for arguments in commands),
         ],
-        capture_output=True, text=True, timeout=PIPELINE_TIMEOUT_SECONDS,
+        capture_output=True,
+        text=True,
+        timeout=PIPELINE_TIMEOUT_SECONDS,
     )
 
 
@@ -164,9 +166,7 @@ def test_truncated_producer_output_stops_generation(tmp_path):
 
 def test_pipefail_reports_late_producer_failure_but_cannot_undo_generation(tmp_path):
     """A producer failure after valid output remains visible even when downstream generation completes."""
-    result = run_producer_pipeline(
-        tmp_path, encoded(openapi_bundle()), PRODUCER_FAILURE_EXIT_CODE
-    )
+    result = run_producer_pipeline(tmp_path, encoded(openapi_bundle()), PRODUCER_FAILURE_EXIT_CODE)
     assert result.returncode == PRODUCER_FAILURE_EXIT_CODE
     assert (tmp_path / "client/generation.json").exists()
 
@@ -208,8 +208,11 @@ def test_merge_input_budget_stops_reading_before_all_inputs_accumulate(tmp_path,
     monkeypatch.setattr(pipeline, "MAX_BUNDLE_BYTES", single_bundle_with_headroom_bytes)
     output = tmp_path / "merged.json"
     options = SimpleNamespace(
-        command="normalize", input=[str(first_bundle_path), str(second_bundle_path)],
-        output=str(output), bind_schema=[], bind_operations=[],
+        command="normalize",
+        input=[str(first_bundle_path), str(second_bundle_path)],
+        output=str(output),
+        bind_schema=[],
+        bind_operations=[],
     )
     with pytest.raises(BrowserError, match="size limit"):
         pipeline.run_offline(options)
@@ -221,19 +224,13 @@ def test_discovery_manifest_preserves_schemas_and_frontend_documents_beyond_har(
     discovery = Discovery()
     endpoint = "https://example.test/graphql"
     query = get_introspection_query()
-    introspection_response = graphql_sync(
-        build_schema((FIXTURES / "schema.graphql").read_text()), query
-    ).formatted
+    introspection_response = graphql_sync(build_schema((FIXTURES / "schema.graphql").read_text()), query).formatted
     discovery.add(
         {
             "request": {
                 "url": endpoint,
                 "method": "POST",
-                "postData": {
-                    "text": json.dumps(
-                        {"query": query, "operationName": "IntrospectionQuery"}
-                    )
-                },
+                "postData": {"text": json.dumps({"query": query, "operationName": "IntrospectionQuery"})},
             },
             "response": {
                 "status": 200,
@@ -250,7 +247,5 @@ def test_discovery_manifest_preserves_schemas_and_frontend_documents_beyond_har(
     assert any(item["kind"] == "graphql-schema" for item in bundle["artifacts"])
     service = bundle["services"][0]
     assert normalize_bundle(bundle)["services"][0]["status"] == "blocked"
-    normalized = normalize_bundle(
-        bundle, bind_operations=[service["id"] + "=operations-0001.graphql"]
-    )
+    normalized = normalize_bundle(bundle, bind_operations=[service["id"] + "=operations-0001.graphql"])
     assert normalized["services"][0]["status"] == "ready"

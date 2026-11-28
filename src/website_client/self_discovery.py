@@ -5,19 +5,15 @@ import re
 import time
 from urllib.parse import parse_qs, urljoin, urlsplit, urlunsplit
 
-from graphql import get_introspection_query, parse
 import httpx
+from graphql import get_introspection_query, parse
 
-from .browser import BrowserError, NAVIGATION_TIMEOUT_MILLISECONDS, origin
+from .browser import NAVIGATION_TIMEOUT_MILLISECONDS, BrowserError, origin
 from .capture import MAX_NETWORK_BUFFER_BYTES, NetworkCapture
 from .definitions import graphql_schema, openapi_document
 from .discovery import AUTH, AUTH_OPERATION, DEFAULT_MAX_ENTRIES, MAX_CAPTURE_BODY_BYTES, route
 from .operation_contracts import MAX_DOCUMENT_TOKENS
-from .session_http import (
-    BrowserLoginTransport,
-    DEFAULT_HEADERS,
-    MAX_SESSION_HEADER_VALUE_BYTES,
-)
+from .session_http import DEFAULT_HEADERS, MAX_SESSION_HEADER_VALUE_BYTES, BrowserLoginTransport
 
 DEFAULT_MAX_PROBES = 12
 DEFAULT_OBSERVE_SECONDS = 5
@@ -43,19 +39,14 @@ SCHEMA_PATH = re.compile(
 
 def validate_settings(max_probes, observe_seconds, graphql_endpoints):
     """Enforce probe/observation limits and reject GraphQL URLs with query values or auth paths."""
-    if (
-        not 1 <= max_probes <= MAX_PROBES
-        or not 1 <= observe_seconds <= MAX_OBSERVE_SECONDS
-    ):
+    if not 1 <= max_probes <= MAX_PROBES or not 1 <= observe_seconds <= MAX_OBSERVE_SECONDS:
         raise BrowserError("Use 1 to 30 probes and 1 to 30 observation seconds.")
     if len(graphql_endpoints) > MAX_EXPLICIT_GRAPHQL_ENDPOINTS:
         raise BrowserError("Supply at most 30 explicit GraphQL endpoints.")
     for endpoint in graphql_endpoints:
         origin(endpoint)
         if urlsplit(endpoint).query or AUTH.search(urlsplit(endpoint).path):
-            raise BrowserError(
-                "GraphQL endpoints must not contain query values or authentication paths."
-            )
+            raise BrowserError("GraphQL endpoints must not contain query values or authentication paths.")
 
 
 def schema_url(base_url, href):
@@ -63,11 +54,7 @@ def schema_url(base_url, href):
     try:
         candidate = urljoin(base_url, href)
         parsed = urlsplit(candidate)
-        if (
-            origin(candidate) != origin(base_url)
-            or parsed.query
-            or AUTH.search(parsed.path)
-        ):
+        if origin(candidate) != origin(base_url) or parsed.query or AUTH.search(parsed.path):
             return None
         return candidate if SCHEMA_PATH.search(parsed.path) else None
     except (BrowserError, ValueError, TypeError):
@@ -78,10 +65,7 @@ def graphql_request(request):
     """Recognize a GraphQL document without retaining variable or literal values."""
     try:
         if request.get("method") == "GET":
-            payload = {
-                key: values[0]
-                for key, values in parse_qs(urlsplit(request["url"]).query).items()
-            }
+            payload = {key: values[0] for key, values in parse_qs(urlsplit(request["url"]).query).items()}
         else:
             text = request.get("postData", "")
             if not isinstance(text, str) or len(text.encode()) > MAX_CAPTURE_BODY_BYTES:
@@ -124,10 +108,7 @@ class DiscoveryObserver:
                 return
             request = params["request"]
             target_origin = origin(request["url"])
-            if (
-                target_origin not in self.headers
-                and len(self.headers) >= MAX_AUTH_ORIGINS
-            ):
+            if target_origin not in self.headers and len(self.headers) >= MAX_AUTH_ORIGINS:
                 return
             selected = self.headers.setdefault(target_origin, {})
             for name, value in request.get("headers", {}).items():
@@ -146,21 +127,11 @@ class DiscoveryObserver:
                 return
             # Query strings can contain variables or tokens. They are not
             # forwarded to schema probes or persisted in the probe report.
-            endpoint = urlunsplit(
-                (parsed.scheme, parsed.netloc, parsed.path or "/", "", "")
-            )
-            if (
-                graphql_request(request)
-                and endpoint not in self.graphql_endpoints
-                and len(self.graphql_endpoints) < MAX_CANDIDATES
-            ):
+            endpoint = urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
+            if graphql_request(request) and endpoint not in self.graphql_endpoints and len(self.graphql_endpoints) < MAX_CANDIDATES:
                 self.graphql_endpoints.append(endpoint)
             linked = schema_url(self.url, request["url"])
-            if (
-                linked
-                and linked not in self.schema_links
-                and len(self.schema_links) < MAX_CANDIDATES
-            ):
+            if linked and linked not in self.schema_links and len(self.schema_links) < MAX_CANDIDATES:
                 self.schema_links.append(linked)
         except (KeyError, BrowserError, TypeError, ValueError):
             return
@@ -187,9 +158,7 @@ class SelfDiscovery:
         validate_settings(max_probes, observe_seconds, graphql_endpoints)
         self.session = session
         self.observer = observer
-        self.capture = NetworkCapture(
-            session, max_entries, defer_bodies=explorer is not None
-        )
+        self.capture = NetworkCapture(session, max_entries, defer_bodies=explorer is not None)
         self.max_probes = max_probes
         self.observe_seconds = observe_seconds
         self.explicit_endpoints = list(graphql_endpoints)
@@ -205,22 +174,14 @@ class SelfDiscovery:
 
     def _candidates(self):
         """Deduplicate explicit/observed GraphQL endpoints and bounded linked/common schema URLs."""
-        candidates = [
-            ("graphql", value)
-            for value in self.explicit_endpoints + self.observer.graphql_endpoints
-        ]
+        candidates = [("graphql", value) for value in self.explicit_endpoints + self.observer.graphql_endpoints]
         links = self.session._page.locator("a[href], link[href]")
         for index in range(min(links.count(), MAX_LINKS)):
-            value = schema_url(
-                self.session._url, links.nth(index).get_attribute("href")
-            )
+            value = schema_url(self.session._url, links.nth(index).get_attribute("href"))
             if value:
                 candidates.append(("definition", value))
         candidates += [("definition", value) for value in self.observer.schema_links]
-        candidates += [
-            ("definition", urljoin(self.session._url, path))
-            for path in COMMON_DEFINITION_PATHS
-        ]
+        candidates += [("definition", urljoin(self.session._url, path)) for path in COMMON_DEFINITION_PATHS]
         return list(dict.fromkeys(candidates))
 
     def _save_definition(self, response, kind, endpoint=None):
@@ -251,22 +212,12 @@ class SelfDiscovery:
         attempt = {"endpoint": base + path, "kind": kind, "outcome": "request_failed"}
         self.attempts.append(attempt)
         method = "POST" if kind == "graphql" else "GET"
-        payload = (
-            {"operationName": "IntrospectionQuery", "query": get_introspection_query()}
-            if kind == "graphql"
-            else None
-        )
+        payload = {"operationName": "IntrospectionQuery", "query": get_introspection_query()} if kind == "graphql" else None
         try:
             headers = self.observer.headers.get(origin(endpoint), {})
-            transport = BrowserLoginTransport.for_session(
-                self.session, endpoint, method, headers
-            )
+            transport = BrowserLoginTransport.for_session(self.session, endpoint, method, headers)
             with httpx.Client(transport=transport, follow_redirects=False) as client:
-                request = (
-                    client.build_request(method, endpoint, json=payload)
-                    if payload
-                    else client.build_request(method, endpoint)
-                )
+                request = client.build_request(method, endpoint, json=payload) if payload else client.build_request(method, endpoint)
                 response = client.send(request)
             attempt["status"] = response.status_code
             self.capture.discovery.add(
@@ -280,9 +231,7 @@ class SelfDiscovery:
                         "status": response.status_code,
                         "content": {
                             "mimeType": response.headers.get("content-type"),
-                            "text": response.text
-                            if len(response.content) <= MAX_CAPTURE_BODY_BYTES
-                            else "",
+                            "text": response.text if len(response.content) <= MAX_CAPTURE_BODY_BYTES else "",
                         },
                     },
                 }
@@ -297,16 +246,10 @@ class SelfDiscovery:
                 attempt["outcome"] = "http_error"
             else:
                 try:
-                    attempt["definitionKind"] = self._save_definition(
-                        response, kind, endpoint
-                    )
+                    attempt["definitionKind"] = self._save_definition(response, kind, endpoint)
                     attempt["outcome"] = "found"
                 except BrowserError:
-                    attempt["outcome"] = (
-                        "schema_unavailable"
-                        if kind == "graphql"
-                        else "invalid_definition"
-                    )
+                    attempt["outcome"] = "schema_unavailable" if kind == "graphql" else "invalid_definition"
         except BrowserError:
             # No server diagnostics, response bodies or authentication values
             # belong in this report. A failed probe is never retried.
@@ -355,12 +298,8 @@ class SelfDiscovery:
                 "maxProbes": self.max_probes,
                 "observeSeconds": self.observe_seconds,
                 "candidatesNotProbed": max(0, len(candidates) - len(self.attempts)),
-                "linksTruncated": self.session._page.locator(
-                    "a[href], link[href]"
-                ).count()
-                > MAX_LINKS,
-                "observationLimitReached": len(self.observer.headers)
-                >= MAX_AUTH_ORIGINS
+                "linksTruncated": self.session._page.locator("a[href], link[href]").count() > MAX_LINKS,
+                "observationLimitReached": len(self.observer.headers) >= MAX_AUTH_ORIGINS
                 or len(self.observer.graphql_endpoints) >= MAX_CANDIDATES
                 or len(self.observer.schema_links) >= MAX_CANDIDATES,
                 "completeServiceCoverage": False,

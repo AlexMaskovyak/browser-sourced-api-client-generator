@@ -11,7 +11,6 @@ from website_client.cli import main
 from website_client.definitions import graphql_schema, openapi_document
 from website_client.discovery import Discovery, import_har, new_output, publish
 
-
 SECRET = "private-value-never-persist"
 
 
@@ -37,11 +36,7 @@ def entry(
             "headers": [{"name": "Set-Cookie", "value": SECRET}],
             "content": {
                 "mimeType": "application/json",
-                "text": json.dumps(
-                    response
-                    if response is not None
-                    else {"id": SECRET, "price": 23.81, "active": True}
-                ),
+                "text": json.dumps(response if response is not None else {"id": SECRET, "price": 23.81, "active": True}),
             },
         },
     }
@@ -149,11 +144,7 @@ def test_real_introspection_becomes_full_schema():
     )
 
     files = discovery.files("har")
-    actual = next(
-        text
-        for name, text in files.items()
-        if name.startswith("graphql-schema-downloaded")
-    )
+    actual = next(text for name, text in files.items() if name.startswith("graphql-schema-downloaded"))
 
     assert "type Query" in actual
     assert "type Item" in actual
@@ -178,13 +169,7 @@ def test_actual_openapi_stays_separate_from_inference():
     discovery.add(entry("https://example.test/openapi.json", response=spec))
 
     files = discovery.files("har")
-    actual = json.loads(
-        next(
-            text
-            for name, text in files.items()
-            if name.startswith("openapi-downloaded")
-        )
-    )
+    actual = json.loads(next(text for name, text in files.items() if name.startswith("openapi-downloaded")))
 
     assert actual == spec
     assert "openapi-inferred-0001.json" in files
@@ -285,9 +270,7 @@ def test_unknown_graphql_is_not_folded_into_rest():
     discovery = Discovery()
     discovery.add(entry("https://example.test/graphql", {"query": "{ items { id } }"}))
 
-    assert not any(
-        name.startswith("openapi-inferred") for name in discovery.files("har")
-    )
+    assert not any(name.startswith("openapi-inferred") for name in discovery.files("har"))
 
     assert next(iter(discovery.endpoints.values()))["graphqlUnmodeled"] is True
 
@@ -309,9 +292,7 @@ def test_graphql_definition_conflicts_are_explicit():
     files = discovery.files("har")
 
     assert "operations.graphql" not in files
-    assert json.loads(files["discovery.json"])["graphqlDefinitionConflicts"] == [
-        "Items"
-    ]
+    assert json.loads(files["discovery.json"])["graphqlDefinitionConflicts"] == ["Items"]
 
 
 def test_actual_sdl_response_and_non_json_request_coverage():
@@ -329,14 +310,10 @@ def test_actual_sdl_response_and_non_json_request_coverage():
     assert any(name.startswith("graphql-schema-downloaded") for name in files)
 
     captured = entry("https://example.test/custom")
-    captured["request"].update(
-        method="POST", postData={"text": "private-unmodeled-form"}
-    )
+    captured["request"].update(method="POST", postData={"text": "private-unmodeled-form"})
     discovery.add(captured)
 
     files = discovery.files("har")
 
     assert "private-unmodeled-form" not in json.dumps(files)
-    assert any(
-        item.get("requestBodyUnmodeled") for item in discovery.endpoints.values()
-    )
+    assert any(item.get("requestBodyUnmodeled") for item in discovery.endpoints.values())
