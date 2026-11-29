@@ -14,7 +14,7 @@ from .operation_contracts import compile_operations
 from .operation_requests import RequestMethod, RequestStyle, request_styles
 
 
-def operation_docstring(operation):
+def operation_docstring(operation, download=False):
     """Describe only behavior known from the captured operation contract.
 
     A captured document provides names and declared types, not authoritative
@@ -30,11 +30,18 @@ def operation_docstring(operation):
             requirement = "Required." if variable.required else "Defaults to UNSET, leaving the variable for the server to resolve."
             lines.append(f"    {variable.parameter}: GraphQL ${variable.name}: {variable.type}. {requirement}")
         lines.append("")
+    returns = (
+        ["    The selected PDF as bytes, limited to 8 MiB."]
+        if download
+        else [
+            "    The response's data object as a JSON dictionary. Response fields and",
+            "    custom input fields are not validated without a server schema.",
+        ]
+    )
     lines.extend(
         [
             "Returns:",
-            "    The response's data object as a JSON dictionary. Response fields and",
-            "    custom input fields are not validated without a server schema.",
+            *returns,
             "",
             "Raises:",
             "    ValueError: Declared variables are invalid or mutation permission is missing.",
@@ -85,6 +92,17 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
             "variables": [asdict(item) for item in operation.variables],
             "description": "Captured GraphQL " + operation.kind + "; complete schema not required.",
         }
+        if style.download is not None:
+            if (
+                operation.write
+                or len(operation.variables) != 1
+                or operation.variables[0].name != style.download["variable"]
+                or operation.variables[0].type != "ID!"
+            ):
+                raise BrowserError("Download metadata does not match the query's selected-record variable.")
+            metadata[operation.name]["download"] = style.download
+            metadata[operation.name]["description"] = "Download selected PDF bytes using the observed query and same-origin GET."
+
         # Keyword-only arguments allow required variables after optional ones.
         # UNSET preserves omission, including non-null variables with server defaults;
         # None would instead send an explicit GraphQL null and can change behavior.
@@ -96,7 +114,8 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
                 "operations_method.py.tmpl",
                 method=operation.method,
                 signature=signature,
-                docstring=operation_docstring(operation),
+                docstring=operation_docstring(operation, download=style.download is not None),
+                return_type="bytes" if style.download is not None else "dict[str, Any]",
                 arguments=arguments,
                 operation_name=repr(operation.name),
             )
@@ -118,7 +137,9 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
         sources.mkdir()
         for operation in operations:
             (sources / (operation.method + ".graphql")).write_text(operation.document)
-        (project / "README.md").write_text(render_template("operations_readme.md.tmpl", package=package))
+        (project / "README.md").write_text(
+            render_template("operations_readme.md.tmpl", package=package) + download_documentation(operations, metadata, package, name)
+        )
         write_project_readme(generated, name)
         # Source hashes describe what was generated. They cannot establish server
         # compatibility, and operation documents cannot validate unknown server types.
@@ -138,3 +159,24 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
         write_json(project / "generation.json", report)
         publish_tree(project, output)
         return report
+
+
+def download_documentation(operations, metadata, package, command):
+    """Describe evidenced PDF methods with their actual installed names and required inputs."""
+    sections = []
+    for operation in operations:
+        download = metadata[operation.name].get("download")
+        if download is None:
+            continue
+        parameter = next(item.parameter for item in operation.variables if item.name == download["variable"])
+        sections.append(
+            render_template(
+                "graphql_pdf_readme.md.tmpl",
+                method=operation.method,
+                parameter=parameter,
+                package=package,
+                command=command,
+                operation=operation.name,
+            )
+        )
+    return "".join(sections)

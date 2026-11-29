@@ -1,0 +1,41 @@
+
+## Download a PDF with `$method`
+
+Use the ID of the record you want to download. The client asks the GraphQL endpoint
+for the record's current download address and fetches the PDF using the same session.
+
+### Python
+
+Set `endpoint_url` to the GraphQL endpoint, `session_headers` to your signed-in
+session headers, and `selected_id` to the record ID. This example reads the
+selected PDF and saves its bytes to a new local file.
+
+```python
+from pathlib import Path
+
+from $package import Client
+
+with Client(endpoint_url, headers=session_headers) as client:
+    pdf_bytes = client.$method($parameter=selected_id)
+
+with Path("selected.pdf").open("xb") as output:
+    output.write(pdf_bytes)
+```
+
+### Command line
+
+Save the following JSON as `selected-record.json`, replacing `<record-id>` with
+your selected ID. Set `ENDPOINT_URL` to the GraphQL endpoint. Supply your session
+headers in a private JSON file named `session-headers.json`.
+
+```json
+{"$parameter": "<record-id>"}
+```
+
+```sh
+$command $operation --url "$$ENDPOINT_URL" --input selected-record.json --headers-stdin --output selected.pdf < session-headers.json
+```
+
+The command creates `selected.pdf` after it receives the whole file. Use a new
+filename for each download. If the call fails, check the record ID and your session.
+The client accepts PDFs up to 8 MiB from the same origin as the GraphQL endpoint.

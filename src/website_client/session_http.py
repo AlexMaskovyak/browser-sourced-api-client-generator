@@ -1,4 +1,4 @@
-"""Authenticate and send one typed endpoint request through a native browser."""
+"""Send a typed endpoint request and its optional PDF download through a signed-in browser."""
 
 import base64
 import re
@@ -54,12 +54,13 @@ def canonical(url):
 
 
 class BrowserLoginTransport(httpx.BaseTransport):
-    """Authenticate one HTTPX request through a temporary native browser session.
+    """Send a generated operation through a temporary signed-in browser session.
 
     Observe only selected session headers at the exact API origin. Cookies and
     browser-managed headers remain under browser control. Normal construction
     owns login and browser cleanup; for_session borrows an existing browser.
-    Both forms permit one request and never retry or follow redirects.
+    A PDF operation can also fetch its selected file once after a successful query.
+    The transport never retries or follows redirects.
     """
 
     def __init__(
@@ -70,16 +71,21 @@ class BrowserLoginTransport(httpx.BaseTransport):
         browser="chrome",
         browser_path=None,
         session_headers=(),
+        *,
+        download_url=None,
     ):
         """Validate endpoint/login origins and selected headers without launching a browser.
 
-        Initialize single-request state; normal construction owns the session created at
-        context entry, while for_session changes that ownership for an existing session.
+        A supplied download URL permits a single GET of that exact file after the
+        endpoint succeeds. Shared sessions keep their original one-request scope.
         """
         self._origin = origin(endpoint)
         self._login_url = login_url or endpoint
         self._login_origin = origin(self._login_url)
-        self._method = method.upper()
+        if download_url is not None and origin(download_url) != self._origin:
+            raise BrowserError("The selected PDF must be on the API origin.")
+        self._next_request = (method.upper(), None)
+        self._after_success = ("GET", str(httpx.URL(download_url))) if download_url is not None else None
         self._browser_name = browser
         self._browser_path = browser_path
         self._allowed_headers = set(DEFAULT_HEADERS)
@@ -95,7 +101,6 @@ class BrowserLoginTransport(httpx.BaseTransport):
         self._owns_session = True
         self._request_connection = None
         self._target = None
-        self._used = False
 
     def __repr__(self):
         """Return a fixed description without exposing endpoint or observed credential values."""
@@ -192,10 +197,11 @@ class BrowserLoginTransport(httpx.BaseTransport):
             raise
 
     def _validate_request(self, request):
-        """Enforce the one-request origin/method contract and bound outgoing body bytes."""
-        allowed = not self._used and self._session is not None and origin(str(request.url)) == self._origin and request.method == self._method
-        if not allowed:
-            raise BrowserError("This browser session permits one request to the selected " "API origin and method.")
+        """Check the next permitted method and URL before reading the request body."""
+        url = str(request.url)
+        permitted = self._next_request in {(request.method, None), (request.method, url)}
+        if self._session is None or not permitted or origin(url) != self._origin:
+            raise BrowserError("This browser session permits one request per configured step. Check the request method and destination.")
 
         request_body_bytes = request.read()
         if len(request_body_bytes) > MAX_REQUEST_BODY_BYTES:
@@ -358,7 +364,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
         navigation can be expected after response capture; the intercepted result or
         recorded failure is authoritative. Always close the request tab afterward."""
         request_body_bytes = self._validate_request(request)
-        self._used = True
+        self._next_request = None
         self._session._check()
 
         self._active_request = request
@@ -378,7 +384,11 @@ class BrowserLoginTransport(httpx.BaseTransport):
                 # navigation. A captured result or failure remains authoritative.
                 if self._response is None and self._failure is None:
                     raise
-            return self._wait_for_response()
+            response = self._wait_for_response()
+            if response.is_success:
+                self._next_request = self._after_success
+            self._after_success = None
+            return response
         except (BrowserError, KeyboardInterrupt):
             raise
         except Exception:

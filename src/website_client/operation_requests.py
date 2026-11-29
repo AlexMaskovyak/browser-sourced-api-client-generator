@@ -1,12 +1,13 @@
 """Interpret captured request metadata without retaining query values or headers."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from .browser import BrowserError
 from .discovery_manifest.model import observed_endpoint
 from .discovery_manifest.records import Kind, Manifest
+from .operation_runtime import DownloadContract
 
 
 class RequestMethod(StrEnum):
@@ -26,11 +27,14 @@ class RequestStyle:
     method: RequestMethod = RequestMethod.POST
     operation_name_in_url: bool = False
     observed: bool = False
+    download: dict | None = None
 
     def __post_init__(self):
         """Keep raw JSON strings and truthy substitutes outside the typed contract."""
         if type(self.method) is not RequestMethod or type(self.operation_name_in_url) is not bool or type(self.observed) is not bool:
             raise BrowserError("Invalid operation request style.")
+        if self.download is not None:
+            DownloadContract.from_dict(self.download)
 
 
 def request_styles(manifest: Manifest, endpoint: str) -> dict[str, RequestStyle]:
@@ -40,6 +44,7 @@ def request_styles(manifest: Manifest, endpoint: str) -> dict[str, RequestStyle]
     POST when both GET and POST exist. Ignore reports for other services. No header
     values, query values or authentication state become generation inputs here."""
     styles = {}
+    download_observations = {}
     for document in manifest.artifacts:
         if document.kind is not Kind.REPORT or document.name != "discovery.json":
             continue
@@ -68,14 +73,20 @@ def request_styles(manifest: Manifest, endpoint: str) -> dict[str, RequestStyle]
             parameters = item.get("queryParameters", [])
             if not isinstance(parameters, list) or any(type(key) is not str for key in parameters):
                 raise BrowserError("Captured query parameter names must be strings.")
+            download = item.get("download") if operation.get("kind") == "query" else None
+            download_observations.setdefault(name, []).append(download)
             candidate = RequestStyle(
                 RequestMethod(item["method"]),
                 "operationName" in parameters,
                 True,
+                download,
             )
             prior = styles.get(name)
             # A query can be observed using both verbs. Prefer POST so generated
             # variables are not placed in URLs when a working POST was captured.
             if prior is None or candidate.method is RequestMethod.POST:
                 styles[name] = candidate
+    for name, observations in download_observations.items():
+        if any(value != observations[0] for value in observations):
+            styles[name] = replace(styles[name], download=None)
     return styles
