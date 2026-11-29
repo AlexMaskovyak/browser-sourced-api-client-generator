@@ -11,9 +11,11 @@ import threading
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 BROWSER_START_TIMEOUT_MILLISECONDS = 20_000
+ATTACHMENT_PERMISSION_TIMEOUT_MILLISECONDS = 120_000
 NAVIGATION_TIMEOUT_MILLISECONDS = 30_000
 EVENT_POLL_SECONDS = 0.1
 MAX_ORIGIN_URL_CHARACTERS = 8192
@@ -377,9 +379,13 @@ class AttachedBrowserSession:
             try:
                 browser = self._playwright.chromium.connect_over_cdp(
                     self._endpoint,
-                    timeout=BROWSER_START_TIMEOUT_MILLISECONDS,
+                    timeout=ATTACHMENT_PERMISSION_TIMEOUT_MILLISECONDS,
                     no_defaults=True,
                 )
+            except PlaywrightTimeoutError:
+                raise BrowserError(
+                    "Chrome attachment timed out after 120 seconds. Retry attachment, then click Allow in Chrome's remote debugging permission prompt within 120 seconds."
+                ) from None
             except TypeError:
                 raise BrowserError("Chrome attachment requires Playwright 1.61 or newer. Upgrade Playwright in this client's Python environment.") from None
 

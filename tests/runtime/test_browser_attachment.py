@@ -43,7 +43,7 @@ def test_attachment_observes_before_return_and_preserves_user_resources(tmp_path
 
     driver.chromium.connect_over_cdp.assert_called_once_with(
         "ws://127.0.0.1:9222/devtools/browser/12345678-1234-1234-1234-123456789abc",
-        timeout=20_000,
+        timeout=120_000,
         no_defaults=True,
     )
     session.send.assert_called_once_with("Network.enable", {})
@@ -183,7 +183,32 @@ def test_attachment_accepts_chrome_permission_socket_without_identifier(tmp_path
     with BrowserLoginTransport.attach("https://api.example.test/graphql", "POST", login_url="https://app.example.test", profile_directory=profile):
         pass
 
-    driver.chromium.connect_over_cdp.assert_called_once_with("ws://127.0.0.1:9222/devtools/browser", timeout=20_000, no_defaults=True)
+    driver.chromium.connect_over_cdp.assert_called_once_with("ws://127.0.0.1:9222/devtools/browser", timeout=120_000, no_defaults=True)
     session.detach.assert_called_once()
+    for resource in (*pages, context, browser):
+        resource.close.assert_not_called()
+
+
+def test_attachment_permission_timeout_explains_chrome_allow_and_keeps_browser_open(tmp_path, monkeypatch):
+    """A consent timeout gives bounded Allow instructions and releases only the local driver."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+    from website_client.browser import BROWSER_START_TIMEOUT_MILLISECONDS
+
+    profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
+    driver.chromium.connect_over_cdp.side_effect = PlaywrightTimeoutError("private socket diagnostics")
+
+    with pytest.raises(BrowserError) as observed:
+        BrowserLoginTransport.attach("https://api.example.test/graphql", "POST", login_url="https://app.example.test", profile_directory=profile)
+
+    assert "120 seconds" in str(observed.value)
+    assert "Allow" in str(observed.value)
+    assert "Chrome" in str(observed.value)
+    assert "remote debugging permission prompt" in str(observed.value)
+    assert "private" not in str(observed.value)
+    assert BROWSER_START_TIMEOUT_MILLISECONDS == 20_000
+    assert driver.chromium.connect_over_cdp.call_args.kwargs["timeout"] == 120_000
+    driver.stop.assert_called_once()
+    session.detach.assert_not_called()
     for resource in (*pages, context, browser):
         resource.close.assert_not_called()

@@ -211,3 +211,19 @@ fresh synthetic profile; a focused test covers Chrome's bare consent socket path
 The normal user's Chrome consent dialog and real accounts remain untested. No
 browser launch, profile-copy, live-account read, private-client regeneration or
 push is part of this milestone.
+
+### Allow time for Chrome's attachment permission
+
+A normal Chrome connection can wait for a new human approval on each attachment.
+Give that approval a dedicated 120-second timeout while preserving the existing
+20-second browser launch timeout. A Playwright connection timeout must tell the
+caller to click **Allow** in Chrome's remote debugging permission prompt and retry.
+Prove the timeout message and detach-only cleanup with a simulated timeout, then
+rerun the runtime, authentication and installed attachment checks. No live Chrome
+or account access is needed for this change.
+
+Permission-timeout evidence: the new simulated Playwright timeout test first failed
+because callers received only a generic connection error. After the fix, all 135
+runtime, authentication and installed attachment cases pass. The dedicated timeout
+is 120 seconds, the existing launch timeout remains 20 seconds, and the regression
+checks that timeout diagnostics reveal no connection details or close user resources.

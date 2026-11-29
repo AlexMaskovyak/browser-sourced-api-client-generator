@@ -397,7 +397,10 @@ page, or provide a CLI attachment option.
 
 1. In your normal Chrome, open `chrome://inspect/#remote-debugging` and enable
    remote debugging for the current browser. Approve Chrome's connection prompt
-   when the Python attachment asks to connect. This requires a Chrome version that
+   when the Python attachment asks to connect. Each attachment allows 120 seconds
+   for you to click **Allow** in Chrome's remote debugging permission prompt. If
+   that time expires, retry attachment explicitly and approve the new prompt in Chrome.
+   This requires a Chrome version that
    offers that permission. If the page or permission is unavailable, stop and
    update Chrome; this procedure does not relaunch your browser with flags.
 2. Open `chrome://version` and find **Profile Path**. Supply its parent user-data
