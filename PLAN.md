@@ -142,3 +142,9 @@ The installed login command is a sign-in interface for every dashboard, includin
 1. Capture the employee opening one expense. Infer a detail endpoint that accepts a record ID when the collection and the detail response identify the record.
 2. Install the generated wheel and use both Python and the CLI to read an expense whose detail page was never opened. Compare every returned field with the current backend record and verify the authenticated request used the chosen ID.
 3. Run the existing detail tests against both the full REST capture and the smaller read-only capture.
+
+### Confirm a write in the installed REST Python client
+
+1. Generate and install a wheel from the full REST capture. Call its expense submission endpoint with the default client. Require a local confirmation error, zero backend requests, and an unchanged expense ledger.
+2. Opt in with `Client(..., allow_writes=True)`. Authorize the expense, submit it once with the returned confirmation token, and read the new record by ID. Compare the returned fields, ledger count and actual requests with the backend.
+3. Run the existing installed Python write tests and verify the CLI still requires its operation-specific confirmation.

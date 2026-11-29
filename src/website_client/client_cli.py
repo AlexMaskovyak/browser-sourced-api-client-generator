@@ -339,7 +339,7 @@ def enter_generated_client(stack, options, operation, headers, transport):
     """Inject authentication transport while retaining the upstream client."""
     module = importlib.import_module(__package__ + ".client")
     if operation["kind"] == "openapi":
-        client = module.Client(base_url=options.url, headers=headers, follow_redirects=False)
+        client = module.Client(base_url=options.url, headers=headers, follow_redirects=False, allow_writes=operation["write"])
         if transport is not None:
             import httpx
 

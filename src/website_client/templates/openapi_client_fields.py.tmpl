@@ -1,0 +1,2 @@
+    allow_writes: bool = field(default=False, kw_only=True, validator=instance_of(bool))
+    """Explicit permission to execute writes; reads do not require permission."""

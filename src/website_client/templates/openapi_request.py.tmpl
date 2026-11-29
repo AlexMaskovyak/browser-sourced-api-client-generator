@@ -1,0 +1,18 @@
+"""Check local write permission before upstream request serialization or transport."""
+
+from typing import get_type_hints
+
+from ._cli import convert
+
+
+def build_request(builder, client, /, *positional_arguments, **arguments):
+    """Refuse unconfirmed writes, then delegate serialization to the SDK builder.
+
+    Dictionary bodies use the upstream model adapters, including models inside
+    optional or nullable unions. Existing model instances pass through unchanged.
+    """
+    if client.allow_writes is not True:
+        raise ValueError("This write requires allow_writes=True on the Python client.")
+    if isinstance(arguments.get("body"), dict):
+        arguments["body"] = convert(arguments["body"], get_type_hints(builder)["body"])
+    return builder(*positional_arguments, **arguments)
