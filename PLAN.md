@@ -156,3 +156,9 @@ Capture can include both sign-in approvals and approvals for a business write. I
 1. Capture the full GraphQL payroll workflow and install the generated wheel. Try submitting an expense through Python and the CLI with their default permissions. Each must report the missing confirmation locally and leave the backend request log and ledger unchanged.
 2. Confirm a distinct expense through each interface. Use the same signed-in session to authorize the expense and submit it once. Read it by its new ID and compare every field with the stored record.
 3. Run the existing Docker write tests. For each interface, verify one authorization, one submission, one new ledger entry, and one readback. Never retry a submission with an unknown outcome.
+
+### Download a selected PDF through a captured GraphQL query
+
+1. Record the browser requesting a download address through GraphQL and fetching the PDF. Preserve enough evidence to identify that query and response field without saving the employee's file, credentials or download address.
+2. Generate and install the client. For a caller-selected paystub, resolve the current download address and fetch the PDF using the signed-in session. Python returns the bytes and the CLI saves them with `--output`. Ordinary GraphQL queries keep their JSON results.
+3. Run the existing installed-client tests against a paystub the browser never opened. Change its backend PDF after capture, compare each saved file byte for byte with the new original, and check the backend recorded one query and one file request per interface. Run the full Docker suite.
