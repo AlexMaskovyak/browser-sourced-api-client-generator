@@ -33,6 +33,7 @@ class LoginCapture:
         """Construct a passive capture collector for the session without installing a listener."""
         self.session = session
         self.capture = NetworkCapture(session)
+        self.channel_seen = False
 
     def event(self, method, params):
         """Capture eligible same-origin literal GET reads and discard reused excluded IDs.
@@ -42,6 +43,8 @@ class LoginCapture:
         response and completion events to the collector.
         """
         self.capture.connection = self.session._connection
+        if method in {"Network.webSocketCreated", "Network.webTransportCreated"}:
+            self.channel_seen = True
         if method == "Network.requestWillBeSent" and not self._eligible_request(params):
             # A redirect can reuse an ID. Never pair an allowed request with
             # a later cross-origin or otherwise excluded response body.
@@ -63,6 +66,12 @@ class LoginCapture:
             )
         except BrowserError:
             return False
+
+    def follow_next(self):
+        """After confirmed sign-in, follow one safely guarded continuation control."""
+        from .login_pagination import follow_next
+
+        follow_next(self.session, self.capture, lambda: self.channel_seen)
 
     def finish(self):
         """Infer contracts offline from completed, sanitized successful JSON reads."""

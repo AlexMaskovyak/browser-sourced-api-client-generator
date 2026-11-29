@@ -174,6 +174,23 @@ the login client is ready to use. If you cancel or login fails, the client files
 available for retry. Without `--output`, each run creates a new directory under
 `~/website-clients/`.
 
+The generator also observes successful JSON reads made by the dashboard. After
+confirmation, it may click one enabled **Next** control when a single observed
+collection contains a list and a continuation field. The website supplies the
+continuation request. The generated operation accepts its observed cursor argument,
+so you can request page one and pass its returned cursor to request page two.
+Automatic discovery stops after that one action. Ambiguous controls or blocked
+requests preserve the client generated from earlier reads.
+
+To verify both installed interfaces against fresh backend records, follow the
+[pagination test procedure](tests/README.md#verify-pagination).
+
+Sign-in keeps service workers enabled. If the dashboard already uses a worker or
+has registered one, automatic pagination is skipped. On an eligible dashboard,
+new workers are blocked only after sign-in and before the Next action. Use the
+[manual capture workflow](#capture-endpoints-manually-after-login) when automatic
+pagination cannot safely follow your website's control.
+
 Sign in with the installed client whether the dashboard has zero links or one link.
 From the repository root, enter the directory created above and install the package.
 

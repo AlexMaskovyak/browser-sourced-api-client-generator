@@ -58,6 +58,8 @@ class Connection:
             "Network.loadingFinished",
             "Network.loadingFailed",
             "Fetch.requestPaused",
+            "Network.webSocketCreated",
+            "Network.webTransportCreated",
         ):
             # Capture each method name now so later callbacks keep their own event type.
             session.on(method, lambda params, name=method: self._event(name, params))

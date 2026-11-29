@@ -2,6 +2,29 @@
 
 For the message-client milestone, start Docker and run `./scripts/test-message-site.sh` from the repository root. Docker builds the generator, starts a private test website and backend, and runs the independent acceptance suite. It uses disposable accounts and performs no external website operations. The first image build needs network access. The test run uses only container loopback.
 
+## Verify pagination
+
+1. Start Docker. From the repository root, run:
+
+   ```sh
+   ./scripts/test-message-site.sh --pagination
+   ```
+
+   This builds a local image and runs `acceptance/message_site/test_pagination.py`
+   for installed behavior and `acceptance/message_site/test_pagination_readme.py`
+   for the executable examples delivered with the wheel.
+   The first build needs network access; tests use a disposable website on container
+   loopback with external networking disabled. No real website or account is changed.
+2. Require exit status zero and all cases to pass. For Python and CLI, the output
+   shows expected ordered IDs from the backend snapshot beside the installed client's
+   returned IDs. It also shows authenticated request results, a hashed cursor shared
+   by the first response and second request, and the terminal `next_cursor: None`.
+   The assertions compare records, order and exact requests, not just HTTP success.
+3. On failure, inspect the first failing test and assertion. If the image build fails,
+   check Docker and its network access, then rerun the same command. Missing proof or
+   a setup failure does not establish that installed pagination works. Test failures
+   return a nonzero status; do not treat a printed proof alone as a pass.
+
 ## Writing a test
 
 Give every test function a docstring that explains the scenario and the result a reader should expect. For example, a missing-record test should say that the installed client reports HTTP 404 after exactly one backend request. Name the expected value and where the actual value comes from. Keep setup, the call under test, and assertions easy to distinguish.
