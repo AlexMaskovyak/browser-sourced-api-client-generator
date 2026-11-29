@@ -151,6 +151,8 @@ The installed login command is a sign-in interface for every dashboard, includin
 
 ### Confirm a GraphQL expense in installed Python and CLI clients
 
+Capture can include both sign-in approvals and approvals for a business write. Include the authorization method only when the recording shows a successful submission using its token and the same input at the same endpoint. Keep credentials and captured values out of the package.
+
 1. Capture the full GraphQL payroll workflow and install the generated wheel. Try submitting an expense through Python and the CLI with their default permissions. Each must report the missing confirmation locally and leave the backend request log and ledger unchanged.
 2. Confirm a distinct expense through each interface. Use the same signed-in session to authorize the expense and submit it once. Read it by its new ID and compare every field with the stored record.
 3. Run the existing Docker write tests. For each interface, verify one authorization, one submission, one new ledger entry, and one readback. Never retry a submission with an unknown outcome.
