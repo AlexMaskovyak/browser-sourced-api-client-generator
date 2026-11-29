@@ -218,10 +218,13 @@ def add_operation_arguments(command, operation):
     command.add_argument("--output", help="Save JSON or download bytes to a new private file instead of stdout.")
 
 
-def build_parser(operations):
+def build_parser(operations, shell_available=False):
     """List the available commands without opening a browser or sending requests."""
     parser = argparse.ArgumentParser(description="Call generated endpoint methods. Help is local and sends no requests.")
     commands = parser.add_subparsers(dest="operation", required=True)
+    if shell_available and "shell" not in operations:
+        command = commands.add_parser("shell", help="Sign in once in Chrome, then run captured reads in this terminal.")
+        command.set_defaults(interactive_shell=True)
     # Preserve an imported API endpoint that already owns the login command.
     if "login" not in operations and files(__package__).joinpath("_login.py").is_file():
         from ._login import add_login_arguments, run_login
@@ -511,10 +514,15 @@ def show_failure(error, state):
 
 
 def main(args=None):
-    """Run browser login or a generated endpoint and return its exit status."""
+    """Run browser login, the captured read shell or a generated endpoint."""
     operations = json.loads(files(__package__).joinpath("_operations.json").read_text())
-    parser, functions = build_parser(operations)
+    shell = files(__package__).joinpath("_shell.json")
+    parser, functions = build_parser(operations, shell_available=shell.is_file())
     options = parser.parse_args(args)
+    if getattr(options, "interactive_shell", False):
+        from ._shell import run_shell
+
+        return run_shell(shell, operations)
     if hasattr(options, "browser_login"):
         return options.browser_login(options, parser)
 

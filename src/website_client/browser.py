@@ -25,6 +25,7 @@ APPLICATION_PATH = re.compile(r"/(?:[A-Za-z][A-Za-z_-]{0,30}(?:/[A-Za-z][A-Za-z_
 MAX_ORIGIN_URL_CHARACTERS = 8192
 ASCII_SPACE_CODEPOINT = 32
 MAX_DEVTOOLS_DISCOVERY_BYTES = 1024
+MISSING_BROWSER_MESSAGE = "Browser not found. Install Chrome or Chromium, or supply --browser-path."
 
 
 class BrowserError(Exception):
@@ -147,7 +148,7 @@ def find_browser(name, explicit=None):
         found = shutil.which(candidate)
         if found:
             return found
-    raise BrowserError("Browser not found. Install Chrome or Chromium, or supply --browser-path.")
+    raise BrowserError(MISSING_BROWSER_MESSAGE)
 
 
 class BrowserSession:
@@ -346,9 +347,9 @@ class BrowserSession:
             "apiVerified": False,
         }
 
-    def wait_for_landing(self, landing_url, *, require_sign_in_transition=False):
+    def wait_for_landing(self, landing_url, *, require_sign_in_transition=False, prompt=None):
         """Wait for the captured post-login page while the user finishes sign-in in Chrome."""
-        print("Sign in and complete verification in Chrome. The read will start automatically.", file=sys.stderr, flush=True)
+        print(prompt or "Sign in and complete verification in Chrome. The read will start automatically.", file=sys.stderr, flush=True)
         deadline = time.monotonic() + FRESH_LOGIN_TIMEOUT_SECONDS
         saw_sign_in = not require_sign_in_transition
         while time.monotonic() < deadline:

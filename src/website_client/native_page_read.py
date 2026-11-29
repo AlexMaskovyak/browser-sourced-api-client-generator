@@ -44,8 +44,13 @@ class NativePageRead:
 
     def read(self, document_url=None, view_guard=None):
         """Subscribe before GET navigation and return only the new document's completed response."""
+        return self.read_page((self,), document_url, view_guard)[0]
+
+    def read_page(self, reads, document_url=None, view_guard=None):
+        """Observe all selected queries from one navigation and return their completed responses."""
         frame = self._frame()
-        self.frame_id = frame["id"]
+        for read in reads:
+            read.frame_id = frame["id"]
         required_url = document_url
         document_url = required_url or frame["url"]
         if required_url is not None and origin(required_url) != self.login_origin:
@@ -61,12 +66,11 @@ class NativePageRead:
                 except BrowserError as error:
                     self.failure = error
                 return
-            self._observe(method, event)
+            for read in reads:
+                read._observe(method, event)
 
         self.connection.on_event = observe
         try:
-            if view_guard is not None:
-                self.connection.call("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
             navigation = self.connection.call("Page.navigate", {"url": document_url, "frameId": self.frame_id})
             loader_id = navigation.get("loaderId")
             if navigation.get("errorText") or not loader_id or navigation.get("frameId") != self.frame_id:
@@ -78,17 +82,20 @@ class NativePageRead:
                     raise BrowserError("The application view changed during the read. No automatic retry occurred.")
                 if view_guard is not None and not view_guard.document_allowed(current_frame["url"]):
                     raise BrowserError("The captured read page redirected. No fallback request was sent.")
-                if self.request_id is not None and self.request_loader != loader_id:
-                    raise BrowserError("The observed request did not belong to the refreshed application view.")
-                if self.failure is not None:
-                    raise self.failure
-                if self.finished and (not self.expects_response_info or self.received_response_info):
-                    return self._response()
+                for read in reads:
+                    if read.request_id is not None and read.request_loader != loader_id:
+                        raise BrowserError("The observed request did not belong to the refreshed application view.")
+                    if read.failure is not None:
+                        raise read.failure
+                if all(read.finished and (not read.expects_response_info or read.received_response_info) for read in reads):
+                    return tuple(read._response() for read in reads)
                 self.connection.pump(timeout=0.1)
-            raise BrowserError("No matching fresh application request completed within 30 seconds. Open the correct view and attach again.")
+            recovery = "Capture the current read flow and regenerate the client." if view_guard else "Open the correct view and attach again."
+            raise BrowserError(f"No matching fresh application request completed within 30 seconds. {recovery}")
         finally:
             self.connection.on_event = previous_listener
-            self.payload = self.response = None
+            for read in reads:
+                read.payload = read.response = None
 
     def _frame(self):
         """Check the selected main frame's live HTTPS origin without reading page content."""

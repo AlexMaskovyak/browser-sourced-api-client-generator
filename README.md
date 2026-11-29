@@ -171,7 +171,16 @@ poetry install
 poetry run site-client --help
 ```
 
-**5. Make a signed-in read.** The generated project has its own README and Python package. For the CLI, pick a read from `site-client --help`. Run `poetry run site-client <operation> --help` using its name. If it takes arguments, put the fields shown in help into `input.json`.
+**5. Make a signed-in read.** If `site-client --help` lists an authenticated read shell,
+run `poetry run site-client shell` from the generated directory. Sign in and complete
+verification in Chrome. When the window closes, use `list` to see the available
+reads, then use `describe NAME` or `run NAME` with a name from the list. Each
+`run` reads current data from the API. Type `exit` when you finish.
+See [Use the authenticated read shell](docs/browser-commands.md#use-the-authenticated-read-shell).
+
+To run an operation once, select it from `site-client --help`. Run
+`poetry run site-client <operation> --help` using its name. If it takes
+arguments, put the fields shown in help into `input.json`.
 
 From the generated directory, use this command pattern with your operation name and the API address shown during normalization. Omit `--input input.json` for a read with no inputs.
 
@@ -179,7 +188,10 @@ From the generated directory, use this command pattern with your operation name 
 poetry run site-client <operation> --url <api-url> --input input.json --login --login-url <website-sign-in-url>
 ```
 
-Sign in to the browser window and press **Enter** in the terminal. The client sends the read, prints the result, and closes the browser. This browser-login option starts a fresh session for each invocation.
+Sign in to the browser window and follow the installed command's instructions.
+Some captured reads continue automatically after sign-in. Commands that ask
+you to press **Enter** wait for your terminal confirmation. Each one-shot
+invocation starts a fresh session.
 
 ## Other starting points
 

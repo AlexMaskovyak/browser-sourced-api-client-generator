@@ -1,0 +1,29 @@
+
+## Run several reads with one Chrome sign-in
+
+1. Install Chrome and the generated client. Run this command from a terminal.
+
+   ```sh
+   $command shell
+   ```
+
+   If you installed from source with Poetry, run `poetry run $command shell`
+   from the generated project directory.
+
+2. Sign in and complete verification in the Chrome window. The client opens
+   the recorded pages, then closes Chrome and shows `client> ` in the terminal.
+3. Enter these commands at the prompt. The example uses a read in this package.
+
+   ```text
+   list
+   describe $operation
+   run $operation
+   run $operation
+   exit
+   ```
+
+   Each `run` requests current data once and prints JSON. `list` and `describe`
+   work locally. The shell only offers reads. Enter `exit` or end terminal
+   input to discard the session. If the shell reports `Session expired`, run
+   `$command shell` again to sign in. If Chrome cannot reach the captured pages,
+   capture the current sign-in and read flow and regenerate the client.

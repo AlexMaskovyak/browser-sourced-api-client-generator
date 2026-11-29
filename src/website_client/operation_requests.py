@@ -31,10 +31,17 @@ class RequestStyle:
     download: dict | None = None
     post_fields: tuple[str, ...] = DEFAULT_POST_FIELDS
     browser_pages: tuple[str, ...] | None = None
+    browser_start: str | None = None
+    shell_url_supported: bool = False
 
     def __post_init__(self):
         """Keep raw JSON strings and truthy substitutes outside the typed contract."""
-        if type(self.method) is not RequestMethod or type(self.operation_name_in_url) is not bool or type(self.observed) is not bool:
+        if (
+            type(self.method) is not RequestMethod
+            or type(self.operation_name_in_url) is not bool
+            or type(self.observed) is not bool
+            or type(self.shell_url_supported) is not bool
+        ):
             raise BrowserError("Invalid operation request style.")
         try:
             validate_post_fields(self.post_fields)
@@ -53,6 +60,8 @@ def request_styles(manifest: Manifest, endpoint: str) -> dict[str, RequestStyle]
     styles = {}
     download_observations = {}
     page_observations = {}
+    sign_in_starts = {}
+    exact_query_parameters = {}
     for document in manifest.artifacts:
         if document.kind is not Kind.REPORT or document.name != "discovery.json":
             continue
@@ -85,6 +94,10 @@ def request_styles(manifest: Manifest, endpoint: str) -> dict[str, RequestStyle]
             download_observations.setdefault(name, []).append(download)
             pages = captured_browser_pages(report, item) if download is None and item["method"] == "POST" else None
             page_observations.setdefault(name, []).append(pages)
+            exact_query_parameters.setdefault(name, []).append(not (set(parameters) - {"operationName"}))
+            start = application_page_url(report.get("loginStart")) if pages else None
+            if start and origin(start) == origin(pages[0]):
+                sign_in_starts.setdefault(name, set()).add(start)
             fields = operation.get("postFields", list(DEFAULT_POST_FIELDS))
             if type(fields) is not list:
                 raise BrowserError("Captured POST field names must be a list.")
@@ -106,7 +119,13 @@ def request_styles(manifest: Manifest, endpoint: str) -> dict[str, RequestStyle]
     for name, observations in page_observations.items():
         pages = observations[0]
         if pages is not None and all(value == pages for value in observations):
-            styles[name] = replace(styles[name], browser_pages=pages)
+            starts = sign_in_starts.get(name, set())
+            styles[name] = replace(
+                styles[name],
+                browser_pages=pages,
+                browser_start=next(iter(starts)) if len(starts) == 1 else None,
+                shell_url_supported=all(exact_query_parameters[name]),
+            )
     return styles
 
 
