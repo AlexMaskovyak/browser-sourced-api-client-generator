@@ -24,7 +24,7 @@ def payroll_site(request, tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def browser_context(payroll_site):
+def browser_context(payroll_site, tmp_path, monkeypatch):
     """Launch real Chromium with downloads enabled and the fixture's trusted certificate."""
     from playwright.sync_api import sync_playwright
 
@@ -32,6 +32,7 @@ def browser_context(payroll_site):
     if not Path(executable).is_file():
         pytest.fail("Real Chromium is required; run this suite in the repository Docker image")
 
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(tmp_path / "ca.crt"))
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=executable, headless=True, args=["--no-sandbox"])
         context = browser.new_context(accept_downloads=True)

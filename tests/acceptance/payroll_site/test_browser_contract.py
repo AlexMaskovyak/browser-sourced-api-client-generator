@@ -1,6 +1,7 @@
 """Prove local payroll website behavior using real Chromium and independent records."""
 
 import json
+from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -298,3 +299,39 @@ def test_confirmation_is_bound_to_expense_values_and_the_confirming_session(payr
     attempts = [request for request in observed["requests"] if request["operation"] == "SubmitExpense"]
     assert len(attempts) == 2
     assert all(request["authenticated"] for request in attempts)
+
+
+def test_dashboard_scripts_expose_only_the_sites_own_api_protocol(payroll_site, signed_in_page, browser_context):
+    """Dashboard scripts load one protocol adapter, and the other site's adapter is unavailable over HTTP."""
+    site, page, protocol = payroll_site, signed_in_page, payroll_site.protocol
+    own_adapter = f"/assets/payroll-{protocol}.js"
+    other_protocol = "graphql" if protocol == "rest" else "rest"
+    other_adapter = f"/assets/payroll-{other_protocol}.js"
+    loaded_scripts = []
+
+    def record_script(response):
+        """Keep the actual script responses the dashboard loads during navigation."""
+        if response.request.resource_type == "script":
+            loaded_scripts.append(response)
+
+    page.on("response", record_script)
+    page.goto(site.url)
+    page.wait_for_load_state("networkidle")
+    loaded_paths = [urlsplit(response.url).path for response in loaded_scripts]
+    assert own_adapter in loaded_paths
+    assert other_adapter not in loaded_paths
+    assert all(response.status == 200 for response in loaded_scripts)
+    actual_sources = "\n".join(response.text() for response in loaded_scripts)
+    if protocol == "rest":
+        assert "/api/expenses" in actual_sources
+        assert "/graphql" not in actual_sources
+        assert "query Expenses" not in actual_sources
+        assert "mutation SubmitExpense" not in actual_sources
+    else:
+        assert "/graphql" in actual_sources
+        assert "/api/expenses" not in actual_sources
+        assert "/api/expense-authorizations" not in actual_sources
+
+    other_response = browser_context.request.get(site.url.rsplit("/", 1)[0] + other_adapter)
+    assert other_response.status == 404
+    assert site.snapshot()["mutations"] == []
