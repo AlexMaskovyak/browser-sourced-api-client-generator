@@ -164,6 +164,8 @@ def generate_openapi_project(stage, name, package, source):
             "package_name_override": package,
             # The wrapper supplies its own runtime; no shell hooks are needed.
             "post_hooks": [],
+            # Preserve the contract's PDF MIME while selecting upstream byte decoding.
+            "content_type_overrides": {"application/pdf": "application/octet-stream"},
         },
     )
     run_generator(
