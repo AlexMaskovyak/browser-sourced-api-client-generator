@@ -39,7 +39,7 @@ def run_certificate_command(*args):
     )
 
 
-def prepare_tls(root):
+def prepare_tls(root, *, trust_browser_ca=True):
     """Trust a fixture CA inside the container instead of bypassing TLS checks."""
     ca, key, cert, csr, cakey = [root / name for name in ("ca.crt", "server.key", "server.crt", "server.csr", "ca.key")]
     run_certificate_command(
@@ -95,6 +95,9 @@ def prepare_tls(root):
         "-extfile",
         str(extensions),
     )
+    if not trust_browser_ca:
+        return cert, key
+
     nss = Path.home() / ".pki/nssdb"
     nss.mkdir(parents=True, exist_ok=True)
     run_certificate_command("certutil", "-N", "--empty-password", "-d", f"sql:{nss}")
@@ -291,7 +294,7 @@ class SiteRequestHandler(http.server.BaseHTTPRequestHandler):
 class Site:
     """Own the local service, fixture credentials and request counters."""
 
-    def __init__(self, root, *, handler=SiteRequestHandler):
+    def __init__(self, root, *, handler=SiteRequestHandler, bind_address="127.0.0.1", port=0, trust_browser_ca=True):
         """Start a local HTTPS server with fresh credentials, API schemas and counters."""
         self.secrets = {
             "username": f"user-{uuid.uuid4()}@example.test",
@@ -315,9 +318,9 @@ class Site:
         self.schema = build_schema((FIXTURES_DIRECTORY / "schema.graphql").read_text())
         self.openapi = json.loads((FIXTURES_DIRECTORY / "openapi.json").read_text())
 
-        certificate_path, key_path = prepare_tls(root)
+        certificate_path, key_path = prepare_tls(root, trust_browser_ca=trust_browser_ca)
         self.server = http.server.ThreadingHTTPServer(
-            ("127.0.0.1", 0),
+            (bind_address, port),
             handler,
         )
         self.server.site = self

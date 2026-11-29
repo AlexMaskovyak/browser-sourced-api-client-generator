@@ -1,0 +1,46 @@
+input ExpenseInput {
+  merchant: String!
+  amount: String!
+  currency: String!
+  description: String!
+}
+type ExpenseSummary {
+  id: ID!
+  status: String!
+  merchant: String!
+  amount: String!
+  currency: String!
+}
+type Expense {
+  id: ID!
+  status: String!
+  merchant: String!
+  amount: String!
+  currency: String!
+  description: String!
+  receipt_reference: String!
+}
+type ExpensePage {
+  items: [ExpenseSummary!]!
+  next_cursor: String
+}
+type Paystub {
+  id: ID!
+  pay_date: String!
+  gross: String!
+  net: String!
+  currency: String!
+}
+type PaystubPage { items: [Paystub!]! }
+type Download { url: String! }
+type ExpenseAuthorization { confirmation_token: String! }
+type Query {
+  expenses(cursor: String): ExpensePage!
+  expense(id: ID!): Expense
+  paystubs: PaystubPage!
+  paystubDownload(id: ID!): Download
+}
+type Mutation {
+  authorizeExpense(expense: ExpenseInput!, confirmed: Boolean!): ExpenseAuthorization
+  submitExpense(expense: ExpenseInput!, confirmation_token: String): Expense
+}
