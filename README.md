@@ -1,6 +1,17 @@
 # Browser-Sourced API Client Generator
 
-Turn the requests behind a website into a Python client. For example, if a dashboard reads a message by ID, the generated client can read a different message by ID after the browser closes.
+Use a website from your own code when the work you want to automate normally takes a series of clicks. The generator builds a standalone Python package and command-line tool that call the same server operations as the website, even when the site publishes no API specification.
+
+Sign in and show it a workflow, or let it explore. It observes what the browser sends and what the server returns, then turns supported REST requests and GraphQL operations into methods you can call with your own inputs. Running a supported write requires explicit authorization.
+
+For example, the sample dashboard opens message `m1`. Once the generated client is installed and signed in, your script can read the current subject of message `m2` with the browser closed:
+
+```python
+from login_client import Client
+
+message = Client().get_message(message_id="m2")
+print(message.subject)
+```
 
 [Try it in Docker](#try-the-message-example-with-docker) · [Capture your own site](#capture-your-own-site) · [See a generated contract](#what-contract-do-i-get)
 
@@ -38,14 +49,7 @@ GET /message?message_id=m1
 
 The response model requires two strings, `id` and `subject`. The inferred contract marks the query parameter optional. The test site returns a message only for a valid ID.
 
-**What you can call.** The Docker example uses the `login` command to generate this package. Once it is installed and signed in, Python and the CLI expose the same read:
-
-```python
-from login_client import Client
-
-message = Client().get_message(message_id="m2")
-print(message.subject)
-```
+**What you can call.** The Docker example uses `website-client login` to generate the `Client().get_message(message_id="m2")` method shown above. The installed CLI exposes the same read:
 
 ```sh
 login-client get-message --message-id m2
