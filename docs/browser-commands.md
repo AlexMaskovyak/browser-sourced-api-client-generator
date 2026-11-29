@@ -524,16 +524,20 @@ is the result. A query that downloads a separate file needs a different workflow
    HTTPS origin. Select the view and profile the query should read. The application
    must send the same request when that view refreshes. Choose a view whose ordinary
    refresh is appropriate for your account.
-3. Run the read from the package README. Supply the API endpoint from your capture,
-   the application URL from Chrome and the absolute Chrome user-data directory.
+3. Run the read from the package README. In the capture's `manifest.json`, find
+   the GraphQL endpoint under `services`. If the request uses application routing
+   parameters, find the actual **Request URL** under **Network** in Chrome. Supply
+   that API URL, the application's HTTPS origin and the absolute Chrome user-data
+   directory.
    Click **Allow** if Chrome asks to approve the connection. The CLI selects this
    mode with `--browser-handoff`, `--login-url` and `--profile`. In Python, use
    `Client(endpoint, browser_handoff=True, login_url=app, profile_directory=profile)`
    and call the generated query method.
 
 The client detaches before making its own HTTPS request, so Chrome can exit after
-capture. The session stays in memory for one request. This command reads records
-and leaves Chrome under your control. It follows no redirects and makes no
-automatic retries. If capture fails, check the open view, debugging permission
-and profile path. If the API rejects an expired session, sign in through Chrome
-and start a new capture.
+capture. That capture requires the exact URL and JSON body sent by the generated
+method, including JSON whitespace and field order. The session stays in memory
+for one request. This command reads records and leaves Chrome under your control.
+It follows no redirects and makes no automatic retries. If capture fails, check
+the open view, debugging permission and profile path. If the API rejects an
+expired session, sign in through Chrome and start a new capture.
