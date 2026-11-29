@@ -340,6 +340,7 @@ def _capture_login(options, output):
         options.url,
         options.browser,
         options.browser_path or os.environ.get("WEBSITE_CLIENT_BROWSER_PATH"),
+        block_service_workers=True,
     )
     capture = LoginCapture(session)
     session.observe_network(capture.event)
@@ -347,6 +348,7 @@ def _capture_login(options, output):
         result = session.confirm_login()
         dashboard, hrefs = session.dashboard_links()
         link = first_page_link(options.url, dashboard, hrefs)
+        capture.follow_next()
         captured = capture.finish()
         if captured.definition is not None:
             session.save_session_state(profile)
