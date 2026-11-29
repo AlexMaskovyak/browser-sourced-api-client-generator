@@ -24,11 +24,6 @@ origin (scheme, host, or port), it must allow the page to read the response with
 credentials. Chrome enforces this permission through cross-origin resource sharing
 (CORS). The client reports a blocked read without retrying.
 
-Browser-login reads run as normal requests from the signed-in page. An API on a
-different origin must allow that page through CORS, the browser's cross-origin
-access policy, including credentials. A denied read stops without another request
-path. The browser controls cookies, origin and other browser-managed headers.
-
 Chrome must be installed and login needs an interactive terminal. Chromium uses
 `--browser chromium`; custom executable locations use `--browser-path`. Operation
 help explains `--session-header` for additional observed session-header names.
