@@ -142,7 +142,7 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
             (sources / (operation.method + ".graphql")).write_text(operation.document)
         (project / "README.md").write_text(
             render_template("operations_readme.md.tmpl", package=package)
-            + fresh_login_documentation(operations, metadata, name)
+            + fresh_login_documentation(operations, metadata, name, target.endpoint)
             + handoff_documentation(operations, metadata, package, name)
             + download_documentation(operations, metadata, package, name)
         )
@@ -167,11 +167,11 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
         return report
 
 
-def fresh_login_documentation(operations, metadata, command):
+def fresh_login_documentation(operations, metadata, command, endpoint):
     """Show the installed read that can finish after a fresh browser sign-in."""
     for operation in operations:
         if metadata[operation.name].get("browserReadPages"):
-            return render_template("graphql_fresh_login_readme.md.tmpl", command=command, operation=operation.name)
+            return render_template("graphql_fresh_login_readme.md.tmpl", command=command, operation=operation.name, endpoint=endpoint)
     return ""
 
 

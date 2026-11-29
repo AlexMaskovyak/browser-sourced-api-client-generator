@@ -42,7 +42,7 @@ class NativePageRead:
         self.expects_response_info = False
         self.received_response_info = False
 
-    def read(self, document_url=None):
+    def read(self, document_url=None, view_guard=None):
         """Subscribe before GET navigation and return only the new document's completed response."""
         frame = self._frame()
         self.frame_id = frame["id"]
@@ -52,8 +52,21 @@ class NativePageRead:
             raise BrowserError("The application read must stay on the sign-in website.")
         deadline = time.monotonic() + self.timeout_seconds
         previous_listener = self.connection.on_event
-        self.connection.on_event = self._observe
+
+        def observe(method, event):
+            """Apply the fresh view's pre-send policy, then observe matching response events."""
+            if view_guard is not None and method == "Fetch.requestPaused":
+                try:
+                    view_guard.paused(self.connection, event)
+                except BrowserError as error:
+                    self.failure = error
+                return
+            self._observe(method, event)
+
+        self.connection.on_event = observe
         try:
+            if view_guard is not None:
+                self.connection.call("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
             navigation = self.connection.call("Page.navigate", {"url": document_url, "frameId": self.frame_id})
             loader_id = navigation.get("loaderId")
             if navigation.get("errorText") or not loader_id or navigation.get("frameId") != self.frame_id:
@@ -63,7 +76,7 @@ class NativePageRead:
                 current_frame = self._frame()
                 if current_frame.get("loaderId") != loader_id:
                     raise BrowserError("The application view changed during the read. No automatic retry occurred.")
-                if required_url is not None and current_frame["url"] != required_url:
+                if view_guard is not None and not view_guard.document_allowed(current_frame["url"]):
                     raise BrowserError("The captured read page redirected. No fallback request was sent.")
                 if self.request_id is not None and self.request_loader != loader_id:
                     raise BrowserError("The observed request did not belong to the refreshed application view.")

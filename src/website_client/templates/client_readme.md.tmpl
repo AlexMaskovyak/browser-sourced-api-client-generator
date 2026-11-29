@@ -25,18 +25,18 @@ Choose a listed operation and run `poetry run $name OPERATION --help`, replacing
 and whether the operation reads or writes data. JSON input names match the
 generated Python arguments.
 
-Use `--url` for the service base URL or GraphQL endpoint. For a new temporary
-Chrome session, add `--login`. Sign in, complete verification codes, then press
-Enter to call the endpoint through that session. If the sign-in website differs
-from the API, supply its address with `--login-url`. If this README includes an
-existing-Chrome example for your query, use it to reuse a signed-in tab.
+Use `--url` for the service base URL or GraphQL endpoint. Add `--login` to open
+a temporary Chrome session. Supply the website address with `--login-url` when
+it differs from the API. If your operation appears under **Open Chrome, sign in,
+and run the captured read**, follow that example. For other operations, sign in,
+open the application page and press Enter in the terminal.
 
-For a read, Chrome sends the request from that page. If the API is on a different
+For a manual read, Chrome sends the request from that page. If the API is on a different
 origin (scheme, host, or port), it must allow the page to read the response with
 credentials. Chrome enforces this permission through cross-origin resource sharing
 (CORS). The client reports a blocked read without retrying.
 
-Chrome must be installed and login needs an interactive terminal. Chromium uses
+Chrome must be installed. Manual login needs an interactive terminal. Chromium uses
 `--browser chromium`; custom executable locations use `--browser-path`. Operation
 help explains `--session-header` for additional observed session-header names.
 Playwright's Python package includes its Node driver. No separate Node installation

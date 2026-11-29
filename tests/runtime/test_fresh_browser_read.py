@@ -2,11 +2,13 @@
 
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from website_client import browser
 from website_client.browser import BrowserError, BrowserSession
 from website_client.operation_requests import captured_browser_pages
+from website_client.session_handoff import FreshViewRequests
 
 
 @pytest.mark.parametrize(
@@ -60,3 +62,40 @@ def test_automatic_login_preserves_cancellation(monkeypatch):
     monkeypatch.setattr(browser, "time", SimpleNamespace(monotonic=lambda: 0))
     with pytest.raises(KeyboardInterrupt):
         BrowserSession.wait_for_landing(SimpleNamespace(current_url=cancel), "https://app.example/dashboard")
+
+
+def test_view_allows_shell_queries_and_one_exact_native_sample():
+    """Permit same-endpoint setup reads while stopping writes, replay and redirects."""
+
+    api = "https://api.example/graphql"
+    view = "https://app.example/pay"
+    document = "https://app.example/employee"
+    target = '{"operationName":"ListRecords","query":"query ListRecords { records { id } }","variables":{}}'
+    setup = '{"operationName":"Layout","query":"query Layout { title }","variables":{}}'
+    mutation = '{"operationName":"Update","query":"mutation Update { update { id } }","variables":{}}'
+    calls = []
+    connection = SimpleNamespace(call=lambda method, params: calls.append((method, params["requestId"])))
+    guard = FreshViewRequests(view, httpx.Request("POST", api, content=target), [document])
+
+    for request_id, url, method, body, redirect, resource in (
+        ("view", view, "GET", "", None, "Document"),
+        ("known-document", document, "GET", "", "view", "Document"),
+        ("foreign-document", "https://app.example/other", "GET", "", "known-document", "Document"),
+        ("setup", api, "POST", setup, None, "XHR"),
+        ("foreign-setup", "https://other.example/graphql", "POST", setup, None, "XHR"),
+        ("mutation", api, "POST", mutation, None, "XHR"),
+        ("target", api, "POST", target, None, "XHR"),
+        ("repeat", api, "POST", target, None, "XHR"),
+        ("redirected-target", api, "POST", target, "target", "XHR"),
+    ):
+        guard.paused(
+            connection,
+            {
+                "requestId": request_id,
+                "redirectedRequestId": redirect,
+                "resourceType": resource,
+                "request": {"method": method, "url": url, "postData": body},
+            },
+        )
+
+    assert [request_id for method, request_id in calls if method == "Fetch.continueRequest"] == ["view", "known-document", "setup", "target"]

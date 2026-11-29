@@ -30,7 +30,7 @@ class RequestStyle:
     observed: bool = False
     download: dict | None = None
     post_fields: tuple[str, ...] = DEFAULT_POST_FIELDS
-    browser_pages: tuple[str, str] | None = None
+    browser_pages: tuple[str, ...] | None = None
 
     def __post_init__(self):
         """Keep raw JSON strings and truthy substitutes outside the typed contract."""
@@ -121,7 +121,13 @@ def captured_browser_pages(report, endpoint):
     view = application_page_url(pages[0])
     if view is None or origin(view) != origin(landing):
         return None
-    return landing, view
+    redirect_document = endpoint.get("applicationRedirectDocument")
+    if redirect_document is None:
+        return landing, view
+    redirect_document = application_page_url(redirect_document)
+    if redirect_document is None or origin(redirect_document) != origin(landing):
+        return None
+    return landing, view, redirect_document
 
 
 def sanitized_graphql_body(declaration):

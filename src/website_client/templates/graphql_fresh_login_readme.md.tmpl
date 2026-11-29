@@ -1,13 +1,11 @@
 
 ## Open Chrome, sign in, and run the captured read
 
-Use the same sign-in URL you supplied to the generator. Use the GraphQL endpoint
-listed under `lineage.service.endpoint` in this project's `generation.json`.
-Set `SIGN_IN_URL` and `API_URL` in your terminal, then run this command after
-installing the wheel.
+Set `SIGN_IN_URL` to the same URL you supplied when recording the website.
+After installing the client, run this command using the captured API endpoint.
 
 ```sh
-$command $operation --url "$$API_URL" --login --login-url "$$SIGN_IN_URL"
+$command $operation --url '$endpoint' --login --login-url "$$SIGN_IN_URL"
 ```
 
 Sign in and complete any verification in the Chrome window. When Chrome reaches

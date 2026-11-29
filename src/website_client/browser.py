@@ -346,12 +346,16 @@ class BrowserSession:
             "apiVerified": False,
         }
 
-    def wait_for_landing(self, landing_url):
+    def wait_for_landing(self, landing_url, *, require_sign_in_transition=False):
         """Wait for the captured post-login page while the user finishes sign-in in Chrome."""
         print("Sign in and complete verification in Chrome. The read will start automatically.", file=sys.stderr, flush=True)
         deadline = time.monotonic() + FRESH_LOGIN_TIMEOUT_SECONDS
+        saw_sign_in = not require_sign_in_transition
         while time.monotonic() < deadline:
-            if application_page_url(self.current_url()) == landing_url and not self._sign_in_input_visible():
+            at_landing = application_page_url(self.current_url()) == landing_url
+            if not at_landing or self._sign_in_input_visible():
+                saw_sign_in = True
+            elif saw_sign_in:
                 return
             self._connection.pump(timeout=EVENT_POLL_SECONDS)
         raise BrowserError("Chrome did not reach the recorded post-login page within 5 minutes. No API read was sent.")
