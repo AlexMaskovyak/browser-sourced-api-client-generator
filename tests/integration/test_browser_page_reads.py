@@ -18,6 +18,7 @@ from website_client.pipeline import generate_bundle
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 QUERY = "query ReadStatus { status }\n"
+APOLLO_CLIENT_NAME = "fixture-web"
 FETCH_CONTEXT_HEADERS = ("sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user")
 pytestmark = pytest.mark.skipif(not Path("/work/docker/test-chromium.sh").is_file(), reason="Requires the repository's installed-wheel Chromium test container")
 
@@ -212,6 +213,8 @@ def assert_client_matches_website(site):
     same_csrf = page_request.headers.get("x-csrf-token") == client_request.headers.get("x-csrf-token") == site.csrf
     assert same_cookie, "The browser must supply the same synthetic session cookie"
     assert same_csrf, "The generated read must retain the selected session's CSRF value"
+    assert page_request.headers.get("apollographql-client-name") == APOLLO_CLIENT_NAME
+    assert client_request.headers.get("apollographql-client-name") == APOLLO_CLIENT_NAME
     expected_context = {name: page_request.headers.get(name) for name in FETCH_CONTEXT_HEADERS}
     observed_context = {name: client_request.headers.get(name) for name in FETCH_CONTEXT_HEADERS}
     assert observed_context == expected_context
@@ -233,7 +236,12 @@ def page_read_handler(site):
                 content_type = "text/html"
             elif self.path == "/app.js":
                 script = (FIXTURES / "browser-page-read.js").read_text()
-                content = script.replace("__API_URL__", json.dumps(site.endpoint)).replace("__CSRF_TOKEN__", json.dumps(site.csrf)).encode()
+                content = (
+                    script.replace("__API_URL__", json.dumps(site.endpoint))
+                    .replace("__CSRF_TOKEN__", json.dumps(site.csrf))
+                    .replace("__APOLLO_CLIENT_NAME__", json.dumps(APOLLO_CLIENT_NAME))
+                    .encode()
+                )
                 content_type = "text/javascript"
             else:
                 self.send_response(404)
@@ -259,11 +267,18 @@ def page_read_handler(site):
             headers = {name.lower(): value for name, value in self.headers.items()}
             site.posts.append(Receipt(self.command, self.path, body, headers))
             authenticated = headers.get("cookie") == site.cookie and headers.get("x-csrf-token") == site.csrf
-            self.send_response(200 if authenticated else 401)
+            has_client_name = headers.get("apollographql-client-name") == APOLLO_CLIENT_NAME
+            if not authenticated:
+                status = 401
+            elif not has_client_name:
+                status = 403
+            else:
+                status = 200
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.cors_headers()
             self.end_headers()
-            response = {"data": {"status": site.status}} if authenticated else {"errors": [{"message": "Test session required"}]}
+            response = {"data": {"status": site.status}} if status == 200 else {"errors": [{"message": "Read rejected"}]}
             self.wfile.write(json.dumps(response).encode())
 
         def cors_headers(self):
@@ -274,6 +289,6 @@ def page_read_handler(site):
             self.send_header("Access-Control-Allow-Origin", f"{application.scheme}://{application.netloc}")
             self.send_header("Access-Control-Allow-Credentials", "true")
             self.send_header("Access-Control-Allow-Methods", "POST")
-            self.send_header("Access-Control-Allow-Headers", "content-type,x-csrf-token")
+            self.send_header("Access-Control-Allow-Headers", "content-type,x-csrf-token,apollographql-client-name")
 
     return Handler

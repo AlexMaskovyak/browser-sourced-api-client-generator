@@ -34,6 +34,7 @@ BROWSER_EVENT_POLL_SECONDS = 0.1
 MAX_GRAPHQL_TOKENS = 20_000
 
 DEFAULT_HEADERS = {
+    "apollographql-client-name",
     "authorization",
     "x-csrf-token",
     "x-xsrf-token",

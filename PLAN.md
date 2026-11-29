@@ -178,3 +178,8 @@ Capture can include both sign-in approvals and approvals for a business write. I
 4. Have independent callers read changing records from one retained local browser session. Compare each returned list with the backend's current records and verify browser network observations against the server's receipts.
 
 5. Preserve the separate schema-probe stage after exploration closes active pages. Use a repository-only adapter for its exact internally constructed introspection POST or selected definition GET. Select that adapter before sending; retain the blank-page guard, request/response limits and zero business writes. Rerun the exploration harness and generated-client CORS-denial cases.
+
+6. Require the local GraphQL server to check the Apollo application name. Confirm
+   that the website read passes and the installed browser-backed read fails when
+   the runtime drops that header. Retain the observed name in the existing
+   origin-scoped session state and check the receiving server again.
