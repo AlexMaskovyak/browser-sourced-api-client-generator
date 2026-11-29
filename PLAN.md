@@ -117,3 +117,9 @@ The installed login command is a sign-in interface for every dashboard, includin
 2. Have an independent author specify the browser tests before building either site. Start at sign-in, use the website controls and compare results with the backend's own records. Check both expense pages, details for a selected expense, paystubs and the exact PDF for a selected paystub.
 3. Check the write boundary separately. Signing in, viewing records or canceling a draft creates no expense. The server must reject unconfirmed creation. One explicit confirmation must create exactly one record with the submitted values. A repeated confirmation must leave the count unchanged.
 4. Run the same acceptance suite in Docker for both protocols. A fresh reviewer must be able to start the sites and reproduce the results from the published instructions. This milestone proves the websites and their APIs. Installed generator clients are a separate milestone.
+
+### Sign in from an ordinary desktop browser
+
+1. Open each Docker site in a fresh Chrome profile using the documented address. The employee must reach the form without configuring certificates. Keep the HTTPS address available for generator tests.
+2. Use that running site's private employee credentials. Reject an incorrect password or verification code with visible instructions. Let the employee retry and reach the protected expense list.
+3. Verify both published addresses from the host, with normal browser settings, and run the Docker payroll suite. Both browser addresses for a site must share its records and its login checks.
