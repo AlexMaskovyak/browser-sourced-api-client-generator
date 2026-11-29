@@ -5,6 +5,7 @@ import json
 import secrets
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
+from string import Template
 from urllib.parse import parse_qs, urlsplit
 
 from fixture_site import LOGIN_FORM, VERIFICATION_FORM, SiteRequestHandler
@@ -12,6 +13,8 @@ from graphql import GraphQLError, graphql_sync
 from payroll_records import PayrollFailure
 
 APP_DIRECTORY = Path(__file__).with_name("payroll_app")
+SIGN_IN_INSTRUCTIONS = Template((APP_DIRECTORY / "sign_in_instructions.html").read_text())
+RESTART_SIGN_IN = (APP_DIRECTORY / "restart_sign_in.html").read_text()
 MAX_REQUEST_BODY_BYTES = 16 * 1024
 
 
@@ -38,8 +41,15 @@ class PayrollRequestHandler(SiteRequestHandler):
     def do_GET(self):
         """Serve ordinary app pages, static controls and authenticated protocol reads."""
         target = urlsplit(self.path)
-        if target.path in {"/login", "/mfa"}:
-            self.send_html(LOGIN_FORM if target.path == "/login" else VERIFICATION_FORM)
+        if target.path == "/login":
+            self.send_sign_in_form(LOGIN_FORM)
+            return
+        if target.path == "/mfa":
+            with self.site.state_lock:
+                if self.cookie_value(self.site.challenge_cookie_name) not in self.site.challenges:
+                    self.send_html(RESTART_SIGN_IN)
+                    return
+            self.send_sign_in_form(VERIFICATION_FORM)
             return
         if target.path in {"/", "/app", "/expenses", "/paystubs", "/expenses/new"} or target.path.startswith("/expenses/"):
             if not self.authenticated:
@@ -111,23 +121,43 @@ class PayrollRequestHandler(SiteRequestHandler):
         """Issue a new independent session only after correct password and one-time MFA challenge."""
         with self.site.state_lock:
             if self.path == "/login":
-                if not all(fields.get(key) == [self.site.secrets[key]] for key in ("username", "password")):
-                    self.send_html(LOGIN_FORM)
-                    return
-                challenge = secrets.token_urlsafe(32)
-                self.site.challenges.add(challenge)
-                self.site.counts["password"] += 1
-                self.redirect("/mfa", f"{self.site.challenge_cookie_name}={challenge}")
+                self.verify_password(fields)
                 return
-            challenge = self.cookie_value(self.site.challenge_cookie_name)
-            if challenge not in self.site.challenges or fields.get("code") != [self.site.secrets["code"]]:
-                self.send_html(VERIFICATION_FORM)
-                return
-            self.site.challenges.remove(challenge)
-            session = secrets.token_urlsafe(32)
-            self.site.sessions.add(session)
-            self.site.counts["mfa"] += 1
-            self.redirect("/app", f"{self.site.session_cookie_name}={session}")
+            self.verify_code(fields.get("code"))
+
+    def verify_password(self, fields: dict):
+        """Start verification only when the supplied credentials match this site's account."""
+        valid = all(fields.get(key) == [self.site.secrets[key]] for key in ("username", "password"))
+        if not valid:
+            self.send_sign_in_form(LOGIN_FORM, "Sign-in failed. Check the username and password for this site and try again.")
+            return
+
+        challenge = secrets.token_urlsafe(32)
+        self.site.challenges.add(challenge)
+        self.site.counts["password"] += 1
+        self.redirect("/mfa", f"{self.site.challenge_cookie_name}={challenge}")
+
+    def verify_code(self, submitted_codes: list[str] | None):
+        """Allow a code retry on an active challenge and consume it after a successful match."""
+        challenge = self.cookie_value(self.site.challenge_cookie_name)
+        if challenge not in self.site.challenges:
+            self.send_html(RESTART_SIGN_IN)
+            return
+        if submitted_codes != [self.site.secrets["code"]]:
+            self.send_sign_in_form(VERIFICATION_FORM, "That verification code did not match. Check this site's code and try again.")
+            return
+
+        self.site.challenges.remove(challenge)
+        session = secrets.token_urlsafe(32)
+        self.site.sessions.add(session)
+        self.site.counts["mfa"] += 1
+        self.redirect("/app", f"{self.site.session_cookie_name}={session}")
+
+    def send_sign_in_form(self, form: str, feedback: str = ""):
+        """Identify the employee account source and show any retry instructions on the form."""
+        protocol = "REST" if self.site.protocol == "rest" else "GraphQL"
+        instructions = SIGN_IN_INSTRUCTIONS.substitute(protocol=protocol, feedback=feedback)
+        self.send_html(form.replace("<!-- site sign-in instructions -->", instructions))
 
     def record_request(self, operation: str, arguments: dict, status: int, query: str | None = None):
         """Record actual API attempts while excluding authorization tokens and session values."""
