@@ -11,6 +11,9 @@ from .support import complete_sign_in
 @pytest.fixture(params=["rest", "graphql"])
 def payroll_site(request, tmp_path, monkeypatch):
     """Start a disposable payroll backend without supplying any expected answers to its UI."""
+    if not Path("/work/docker/test-chromium.sh").is_file():
+        pytest.skip("Requires the installed-wheel Chromium test container")
+
     repository = Path(__file__).resolve().parents[3]
     monkeypatch.syspath_prepend(str(repository / "docker"))
     from payroll_site import PayrollSite
