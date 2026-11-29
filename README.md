@@ -114,6 +114,12 @@ Start Docker. From the repository root, run:
 
 The script signs in to a disposable site, installs its generated client, changes a message on the server, and checks that Python and the CLI both read the changed message. Success ends with passing tests. If the image build fails, check Docker and its network access, then rerun.
 
+## Try the synthetic payroll sites in Docker
+
+To sign in as a demo employee, start the Docker sites and get the disposable account for the site you want to open. In Chrome, enter that account's username, password and verification code. You can then view expenses, submit one after confirmation and download paystubs. [Start the sites and get the sign-in details](tests/README.md#open-both-sites-yourself)
+
+To test both sites in Chromium, run `./scripts/test-payroll-sites.sh` from the repository root with Docker running. [See what the payroll tests check](tests/README.md#verify-the-payroll-websites)
+
 ## Capture your own site
 
 **1. Prepare.** From the repository root, use Python 3.11 or newer, [Poetry](https://python-poetry.org/docs/#installation) 2.2 or newer, and Chrome. For Chromium, add `--browser chromium` to the discovery command. Enter the HTTPS address you use to sign in:

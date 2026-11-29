@@ -25,6 +25,78 @@ For the message-client milestone, start Docker and run `./scripts/test-message-s
    a setup failure does not establish that installed pagination works. Test failures
    return a nonzero status; do not treat a printed proof alone as a pass.
 
+## Verify the payroll websites
+
+Start Docker. From the repository root, run:
+
+```sh
+./scripts/test-payroll-sites.sh
+```
+
+The first build downloads dependencies. The tests run Chromium and the websites in a disposable container with external networking disabled. The fixture creates the test credentials. Look for passing cases for both REST and GraphQL. On failure, inspect the first failed assertion for that protocol. The [fixture contract](acceptance/payroll_site/README.md) describes the API operations and independent backend checks.
+
+| Action in the browser | What the test checks |
+| --- | --- |
+| Open **Submitted expenses** and go to the next page | The rows match the backend's ordered list across both pages. |
+| Select an expense from that list | The detail request uses its ID and displays fields omitted from the list. |
+| Review and confirm a new expense | Browsing and canceling leave the ledger unchanged. Unauthorized requests fail. One confirmation creates one expense with the entered values, which can be read back. |
+| Open **Paystubs** | The rows match the employee's backend paystub records. |
+| Download a paystub | The downloaded bytes match that selected paystub's original PDF. Other paystubs have different files. |
+
+### Open both sites yourself
+
+From the repository root, use Docker Compose to start both sites:
+
+```sh
+docker compose -f docker/payroll.compose.yaml up --build --wait
+```
+
+Open [REST payroll](http://localhost:18080/app) or [GraphQL payroll](http://localhost:18081/app) in Chrome. These localhost HTTP addresses need no certificate installation. Each protocol has its own disposable account and records. Use `localhost`, because Chrome accepts these sites' Secure session cookies on localhost.
+
+Run the command for the site you selected to read its current credentials. These commands read data only:
+
+REST credentials:
+
+```sh
+docker compose -f docker/payroll.compose.yaml exec rest cat /tmp/payroll/credentials.json
+```
+
+GraphQL credentials:
+
+```sh
+docker compose -f docker/payroll.compose.yaml exec graphql cat /tmp/payroll/credentials.json
+```
+
+Enter `username` and `password` in the first form, then enter `code` in the verification form. Credentials change when the service restarts. If sign-in fails, read them again from the same service whose URL you opened. If you started Compose with `-p <project-name>`, include that same option in every credentials, copy and stop command to address that project's containers.
+
+Confirming an expense creates a record in memory on that site only. The GraphQL site returns a file URL for the selected paystub and the browser downloads the PDF with its signed-in session.
+
+HTTPS remains available at [REST HTTPS](https://localhost:18443/app) and [GraphQL HTTPS](https://localhost:18444/app). Each HTTP and HTTPS pair shares the same credentials, sessions and records. The HTTPS test certificate is not trusted by ordinary Chrome. To use HTTPS, copy the selected site's public test CA and trust it in your test browser environment. This read-only command copies the REST CA to the current directory:
+
+```sh
+docker compose -f docker/payroll.compose.yaml cp rest:/tmp/payroll/ca.crt ./payroll-rest-ca.crt
+```
+
+If a port is occupied, set `PAYROLL_REST_HTTP_PORT` or `PAYROLL_GRAPHQL_HTTP_PORT` for HTTP, or `PAYROLL_REST_PORT` or `PAYROLL_GRAPHQL_PORT` for HTTPS before starting Compose. Use the chosen port in the URL. The published ports accept connections only from this computer. The standalone server enables HTTP only when given `--http-port`; Compose supplies that option for manual browser use.
+
+### Check the sign-in from your own Chrome installation
+
+Leave both Docker sites running. Install Chrome and the project's development dependencies (`poetry sync --with dev`). From the repository root, run:
+
+```sh
+poetry run pytest -q host_tests/payroll/test_compose_sign_in.py
+```
+
+If you started Compose with `-p <project-name>`, set `PAYROLL_COMPOSE_PROJECT` to that name for the test. Expect two passing cases. Playwright opens each published sign-in page in a fresh Chrome session, enters a wrong password, retries with the site's current credentials, and compares the displayed expenses with the server response. This signs in and reads records. If Compose cannot find the services, check the project name and that both sites are running.
+
+### Stop the sites
+
+Stop both services and discard their records with this state-changing command:
+
+```sh
+docker compose -f docker/payroll.compose.yaml down
+```
+
 ## Writing a test
 
 Give every test function a docstring that explains the scenario and the result a reader should expect. For example, a missing-record test should say that the installed client reports HTTP 404 after exactly one backend request. Name the expected value and where the actual value comes from. Keep setup, the call under test, and assertions easy to distinguish.

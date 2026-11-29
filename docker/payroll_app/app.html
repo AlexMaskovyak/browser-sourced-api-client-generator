@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Juniper Payroll Demo</title>
+  <link rel="stylesheet" href="/assets/payroll.css">
+  <script src="/assets/payroll-PROTOCOL_VALUE.js" defer></script>
+  <script src="/assets/payroll.js" defer></script>
+</head>
+<body data-protocol="PROTOCOL_VALUE">
+  <header>
+    <p class="eyebrow">Synthetic demonstration account</p>
+    <h1>Juniper Payroll</h1>
+    <p>View your expenses and paystubs, or submit an expense for reimbursement.</p>
+    <nav aria-label="Payroll">
+      <a href="/expenses">Submitted expenses</a>
+      <a href="/paystubs">Paystubs</a>
+      <a href="/expenses/new">New expense</a>
+    </nav>
+  </header>
+  <main>
+    <p id="notice" role="status"></p>
+    <div id="content"><h2>Your payroll workspace</h2><p>Choose a section above to get started.</p></div>
+  </main>
+  <dialog aria-labelledby="confirmation-title">
+    <h2 id="confirmation-title">Confirm expense submission</h2>
+    <p>Confirming records this expense as submitted in the demonstration account.</p>
+    <dl id="expense-review"></dl>
+    <button id="confirm-submission" type="button">Confirm submission</button>
+    <button id="cancel-submission" type="button">Cancel</button>
+  </dialog>
+</body>
+</html>
