@@ -1,10 +1,8 @@
 # Browser-Sourced API Client Generator
 
-Use a website from your own code when the work you want to automate normally takes a series of clicks. The generator builds a standalone Python package and command-line tool that call the same server operations as the website, even when the site publishes no API specification.
+This tool records the API requests a website makes and uses them to generate a Python client. Once you install the client, you can call those APIs from a script or the command line.
 
-Sign in and show it a workflow, or let it explore. It observes what the browser sends and what the server returns, then turns supported REST requests and GraphQL operations into methods you can call with your own inputs. Running a supported write requires explicit authorization.
-
-For example, the sample dashboard opens message `m1`. Once the generated client is installed and signed in, your script can read the current subject of message `m2` with the browser closed:
+For example, when you open a message on the sample site, your browser sends the message ID to the server. The generator records the request and response and creates a method called `get_message`. Your script can then fetch a different message by ID:
 
 ```python
 from login_client import Client
