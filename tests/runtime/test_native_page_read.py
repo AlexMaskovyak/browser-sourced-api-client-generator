@@ -14,7 +14,9 @@ DOCUMENT = "https://app.example.test/records?profile=employee"
 PAYLOAD = {"query": "query ListRecords { records { id } }", "variables": {}}
 
 
-def attach_native_reader(monkeypatch, *, response_fields=None, status=200, body=None, decoy=False, operation_routing=False, actual_status=None):
+def attach_native_reader(
+    monkeypatch, *, response_fields=None, status=200, body=None, decoy=False, operation_routing=False, actual_status=None, late_status=False
+):
     """Attach a fake selected tab that emits its own fresh request during GET navigation."""
     connection = Mock()
     connection.on_event = None
@@ -44,7 +46,7 @@ def attach_native_reader(monkeypatch, *, response_fields=None, status=200, body=
                 "headers": {"content-type": "application/json", "set-cookie": "never-export", "x-role": "never-export"},
                 **(response_fields or {}),
             }
-            if actual_status is not None:
+            if actual_status is not None and not late_status:
                 emit("Network.responseReceivedExtraInfo", {"requestId": "match", "statusCode": actual_status})
             emit("Network.responseReceived", {"requestId": "match", "response": response, "hasExtraInfo": actual_status is not None})
             emit("Network.loadingFinished", {"requestId": "match", "encodedDataLength": 10})
@@ -54,6 +56,8 @@ def attach_native_reader(monkeypatch, *, response_fields=None, status=200, body=
             return {"body": body or '{"data":{"records":[{"id":"fresh"}]}}', "base64Encoded": False}
         return {}
 
+    if late_status:
+        connection.pump.side_effect = lambda **_: connection.on_event("Network.responseReceivedExtraInfo", {"requestId": "match", "statusCode": actual_status})
     connection.call.side_effect = call
     constructor = Mock(return_value=session)
     monkeypatch.setattr("website_client.session_http.AttachedBrowserSession", constructor)
@@ -153,3 +157,18 @@ def test_native_read_rejects_unrelated_or_ambiguous_routing_parameters(monkeypat
     with transport, pytest.raises(BrowserError, match="exact configured endpoint"):
         transport.handle_request(httpx.Request("POST", ENDPOINT + "?" + query, json={**PAYLOAD, "operationName": "ListRecords"}))
     assert not any(item.args[0] == "Page.navigate" for item in connection.call.call_args_list)
+
+
+@pytest.mark.parametrize("actual_status", [200, 304])
+@pytest.mark.parametrize("late_status", [False, True])
+def test_native_read_requires_successful_actual_status_without_revalidated_cache(monkeypatch, actual_status, late_status):
+    """Chrome's presented status 200 cannot hide a cached body revalidated with HTTP 304."""
+    transport, _, connection, _ = attach_native_reader(monkeypatch, actual_status=actual_status, late_status=late_status)
+    with transport:
+        if actual_status == 304:
+            with pytest.raises(BrowserError, match="cache revalidation"):
+                transport.handle_request(httpx.Request("POST", ENDPOINT, json=PAYLOAD))
+        else:
+            response = transport.handle_request(httpx.Request("POST", ENDPOINT, json=PAYLOAD))
+            assert response.json() == {"data": {"records": [{"id": "fresh"}]}}
+    assert connection.on_event is None

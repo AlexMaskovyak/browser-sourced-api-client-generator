@@ -59,6 +59,7 @@ class Connection:
         for method in (
             "Network.requestWillBeSent",
             "Network.responseReceived",
+            "Network.responseReceivedExtraInfo",
             "Network.loadingFinished",
             "Network.loadingFailed",
             "Network.requestServedFromCache",

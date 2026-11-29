@@ -39,6 +39,8 @@ class NativePageRead:
         self.finished = False
         self.failure = None
         self.frame_id = None
+        self.expects_response_info = False
+        self.received_response_info = False
 
     def read(self):
         """Subscribe before GET navigation and return only the new document's completed response."""
@@ -62,7 +64,7 @@ class NativePageRead:
                     raise BrowserError("The observed request did not belong to the refreshed application view.")
                 if self.failure is not None:
                     raise self.failure
-                if self.finished:
+                if self.finished and (not self.expects_response_info or self.received_response_info):
                     return self._response()
                 self.connection.pump(timeout=0.1)
             raise BrowserError("No matching fresh application request completed within 30 seconds. Open the correct view and attach again.")
@@ -92,7 +94,12 @@ class NativePageRead:
                 raise BrowserError("The application returned a cached response, not a fresh backend read.")
             if method == "Network.loadingFailed":
                 raise BrowserError("The matching application request failed. No automatic retry occurred.")
+            if method == "Network.responseReceivedExtraInfo":
+                self.received_response_info = True
+                if not 200 <= event.get("statusCode", 0) < 300:
+                    raise BrowserError("The matching response used cache revalidation or an unsuccessful HTTP status.")
             if method == "Network.responseReceived":
+                self.expects_response_info = event.get("hasExtraInfo", False)
                 response = event["response"]
                 if response.get("url") != str(self.request.url):
                     raise BrowserError("The matching application response redirected or changed endpoint.")

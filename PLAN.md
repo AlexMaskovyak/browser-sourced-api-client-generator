@@ -257,3 +257,9 @@ base-endpoint attachment permits only the generated operation-name routing value
 while the application response must match the complete generated URL. New packages
 include `native_page_read.py`; existing clients can update the shared runtime files
 without regenerating their captured operations or models.
+
+
+A separate cache-revalidation follow-up rejects HTTP 304 status metadata even when
+Chrome presents its cached body with status 200. Its targeted regression failed
+first (304 did not raise), then passed after subscribing to response status details.
+Reads with response status details wait for those details before returning data.
