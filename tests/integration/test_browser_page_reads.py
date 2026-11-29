@@ -114,16 +114,7 @@ def test_installed_browser_read_matches_page_fetch_and_enforces_cors(installed_p
         env={"PYTHONPATH": "", "SSL_CERT_FILE": str(site.root / "ca.crt")},
     )
     try:
-        eventually(command.ready)
-        command.connect()
-        page = command.connection.page
-        page.get_by_role("button", name="Read status", exact=True).click()
-        expected_page_result = "Blocked by browser" if site.mode == "cors-denied" else "Read complete"
-        page.get_by_text(expected_page_result, exact=True).wait_for()
-        expected_page_requests = 0 if site.mode == "cors-denied" else 1
-        assert len(site.posts) == expected_page_requests
-        site.status = "Changed after the page read"
-
+        page = read_from_website(command, site)
         os.write(command.terminal, b"\n")
 
         def client_finished():
@@ -143,19 +134,7 @@ def test_installed_browser_read_matches_page_fetch_and_enforces_cors(installed_p
             assert site.posts == [], "A denied browser read must not fall back to another request path"
         else:
             assert result == {"ok": True, "data": {"status": site.status}}
-            assert len(site.posts) == 2, "The generated read must send exactly one request without retry"
-            page_request, client_request = site.posts
-            expected_body = json.dumps({"operationName": "ReadStatus", "query": QUERY, "variables": {}}, separators=(",", ":")).encode()
-            assert page_request.method == client_request.method == "POST"
-            assert page_request.path == client_request.path == "/graphql"
-            assert page_request.body == client_request.body == expected_body
-            same_cookie = page_request.headers.get("cookie") == client_request.headers.get("cookie") == site.cookie
-            same_csrf = page_request.headers.get("x-csrf-token") == client_request.headers.get("x-csrf-token") == site.csrf
-            assert same_cookie, "The browser must supply the same synthetic session cookie"
-            assert same_csrf, "The generated read must retain the selected session's CSRF value"
-            expected_context = {name: page_request.headers.get(name) for name in FETCH_CONTEXT_HEADERS}
-            observed_context = {name: client_request.headers.get(name) for name in FETCH_CONTEXT_HEADERS}
-            assert observed_context == expected_context
+            assert_client_matches_website(site)
         os.write(command.terminal, b"\n")
         assert command.wait() == 0, command.output
         command.cleanup_verified()
@@ -164,6 +143,78 @@ def test_installed_browser_read_matches_page_fetch_and_enforces_cors(installed_p
             os.write(command.terminal, b"\n")
             command.wait()
         command.stop()
+
+
+def test_installed_cli_read_uses_browser_permissions(installed_page_read_client, local_page_read):
+    """The CLI returns current data with browser permission and sends no protected POST after a denied preflight."""
+    from terminal_command import Command
+
+    python, _consumer = installed_page_read_client
+    site = local_page_read
+    output = site.root / "status.json"
+    arguments = [
+        "ReadStatus",
+        "--url",
+        site.endpoint,
+        "--login",
+        "--login-url",
+        site.url,
+        "--browser",
+        "chromium",
+        "--browser-path",
+        "/work/docker/test-chromium.sh",
+        "--output",
+        str(output),
+    ]
+    command = Command(site, executable=str(python.with_name("page-read-client")), args=arguments, env={"PYTHONPATH": ""})
+    try:
+        read_from_website(command, site)
+        os.write(command.terminal, b"\n")
+        exit_code = command.wait()
+        command.cleanup_verified()
+        if site.mode == "cors-denied":
+            assert exit_code != 0
+            assert not output.exists()
+            assert not site.posts
+            return
+        assert exit_code == 0, command.output
+        assert json.loads(output.read_text()) == {"status": site.status}
+        assert_client_matches_website(site)
+    finally:
+        command.stop()
+
+
+def read_from_website(command, site):
+    """Read through the page before changing the response for the installed client."""
+    from terminal_command import eventually
+
+    eventually(command.ready)
+    command.connect()
+    page = command.connection.page
+    page.get_by_role("button", name="Read status", exact=True).click()
+    expected_page_result = "Blocked by browser" if site.mode == "cors-denied" else "Read complete"
+    page.get_by_text(expected_page_result, exact=True).wait_for()
+    expected_page_requests = 0 if site.mode == "cors-denied" else 1
+    assert len(site.posts) == expected_page_requests
+    site.status = "Changed after the page read"
+    return page
+
+
+def assert_client_matches_website(site):
+    """Compare session, request bytes and fetch context at the receiving API."""
+    assert len(site.posts) == 2, "The generated read must send exactly one request without retry"
+    page_request, client_request = site.posts
+    expected_body = json.dumps({"operationName": "ReadStatus", "query": QUERY, "variables": {}}, separators=(",", ":")).encode()
+    assert page_request.method == client_request.method == "POST"
+    assert page_request.path == client_request.path == "/graphql"
+    assert page_request.body == client_request.body == expected_body
+    same_cookie = page_request.headers.get("cookie") == client_request.headers.get("cookie") == site.cookie
+    same_csrf = page_request.headers.get("x-csrf-token") == client_request.headers.get("x-csrf-token") == site.csrf
+    assert same_cookie, "The browser must supply the same synthetic session cookie"
+    assert same_csrf, "The generated read must retain the selected session's CSRF value"
+    expected_context = {name: page_request.headers.get(name) for name in FETCH_CONTEXT_HEADERS}
+    observed_context = {name: client_request.headers.get(name) for name in FETCH_CONTEXT_HEADERS}
+    assert observed_context == expected_context
 
 
 def page_read_handler(site):
