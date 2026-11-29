@@ -243,7 +243,7 @@ def main(args=None):
                             explorer=explorer,
                         ).run()
                     else:
-                        result = NetworkCapture(session, options.max_entries).run()
+                        result = NetworkCapture(session, options.max_entries, login_landing=session.current_url()).run()
             if not result.entries:
                 raise BrowserError("No eligible requests were found. Reload and browse after capture starts, or check the HAR source.")
             files = result.files("har" if options.har else "browser")

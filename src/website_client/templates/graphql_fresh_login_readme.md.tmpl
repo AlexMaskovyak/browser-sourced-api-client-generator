@@ -1,0 +1,21 @@
+
+## Open Chrome, sign in, and run the captured read
+
+Use the same sign-in URL you supplied to the generator. Use the GraphQL endpoint
+listed under `lineage.service.endpoint` in this project's `generation.json`.
+Set `SIGN_IN_URL` and `API_URL` in your terminal, then run this command after
+installing the wheel.
+
+```sh
+$command $operation --url "$$API_URL" --login --login-url "$$SIGN_IN_URL"
+```
+
+Sign in and complete any verification in the Chrome window. When Chrome reaches
+the page seen after sign-in during capture, the client opens the captured read view
+and observes its query once. The client then closes its window, sends one HTTPS
+request from Python, and prints the current JSON result. You can cancel with Ctrl+C.
+
+If the website no longer returns to the recorded landing page, capture the new
+sign-in and read flow and regenerate. If Chrome reaches the view and the query
+fails, use the reported error to check your account or network before starting
+a new command.

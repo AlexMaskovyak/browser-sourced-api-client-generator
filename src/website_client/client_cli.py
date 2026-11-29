@@ -164,7 +164,7 @@ def describe_operation_inputs(operation, function):
     )
 
 
-def add_operation_arguments(command):
+def add_operation_arguments(command, operation):
     """Add runtime input, authentication, output and write-confirmation flags."""
     command.add_argument(
         "--url",
@@ -180,7 +180,11 @@ def add_operation_arguments(command):
     command.add_argument(
         "--login",
         action="store_true",
-        help=("Open a temporary browser, sign in, then press Enter to run " "this endpoint through that session."),
+        help=(
+            "Open Chrome, complete sign-in, then let the client run this read automatically."
+            if operation.get("browserReadPages")
+            else "Open a temporary browser, sign in, then press Enter to run this endpoint through that session."
+        ),
     )
     command.add_argument(
         "--login-url",
@@ -240,7 +244,7 @@ def build_parser(operations):
                 "the generated Python API."
             ),
         )
-        add_operation_arguments(command)
+        add_operation_arguments(command, operation)
     return parser, functions
 
 
@@ -268,7 +272,7 @@ def validate_execution_options(options, operation):
     has_browser_options = options.login_url or options.browser or options.browser_path or options.session_header
     if not (options.login or options.browser_handoff) and has_browser_options:
         raise ValueError("Browser options require --login")
-    if options.login and not sys.stdin.isatty():
+    if options.login and not operation.get("browserReadPages") and not sys.stdin.isatty():
         raise ValueError("Browser login requires an interactive terminal")
 
     validate_service_url(options.url)
@@ -346,6 +350,12 @@ def enter_browser_transport(stack, options, operation, download_url):
     """Open a browser for the endpoint and, when present, its selected PDF."""
     if not options.login:
         return None
+    pages = operation.get("browserReadPages")
+    if pages:
+        from .session_handoff import FreshBrowserReadTransport
+
+        return stack.enter_context(FreshBrowserReadTransport(options.login_url or options.url, pages, options.browser or "chrome", options.browser_path))
+
     from .session_http import BrowserLoginTransport
 
     return stack.enter_context(

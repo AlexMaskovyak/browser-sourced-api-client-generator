@@ -4,7 +4,7 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 
-from .browser import BrowserError, origin
+from .browser import BrowserError, application_page_url, origin
 from .discovery import DEFAULT_MAX_ENTRIES, MAX_CAPTURE_BODY_BYTES, Discovery
 
 # Bound both the request count and retained body bytes while responses are in
@@ -24,11 +24,12 @@ HTTP_VERSION_BY_BROWSER_PROTOCOL = {
 class NetworkCapture:
     """Pair browser events and retain bounded, sanitized discovery evidence."""
 
-    def __init__(self, session, max_entries=DEFAULT_MAX_ENTRIES, defer_bodies=False):
+    def __init__(self, session, max_entries=DEFAULT_MAX_ENTRIES, defer_bodies=False, login_landing=None):
         """Initialize bounded pending-request storage and optionally defer body reads to drain."""
         self.session = session
         self.connection = session._connection
-        self.discovery = Discovery(max_entries)
+        self.discovery = Discovery(max_entries, login_landing=application_page_url(login_landing))
+        self.main_frame_id = None
         self.pending = {}
         self.finished = deque()
         self.reading_finished = False
@@ -88,6 +89,7 @@ class NetworkCapture:
         self.pending[identifier] = {
             "request": {"url": request.get("url"), "method": request.get("method"), "postData": {"text": post_data}},
             "response": {},
+            "applicationPage": application_page_url(params["documentURL"]) if self.main_frame_id and params.get("frameId") == self.main_frame_id else None,
             "_started": params.get("timestamp", 0),
             "_bytes": body_size_bytes,
             "startedDateTime": datetime.fromtimestamp(params.get("wallTime", time.time()), timezone.utc).isoformat(),
@@ -157,6 +159,8 @@ class NetworkCapture:
         """
         self.connection.on_event = self.event
         try:
+            if self.discovery.login_landing:
+                self.main_frame_id = self.connection.call("Page.getFrameTree")["frameTree"]["frame"]["id"]
             self.connection.call(
                 "Network.enable",
                 {

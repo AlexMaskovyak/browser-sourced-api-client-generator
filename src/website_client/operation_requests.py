@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from .browser import BrowserError
+from .browser import BrowserError, application_page_url, origin
 from .discovery_manifest.model import observed_endpoint
 from .discovery_manifest.records import Kind, Manifest
 from .operation_runtime import DEFAULT_POST_FIELDS, DownloadContract, validate_post_fields
@@ -30,6 +30,7 @@ class RequestStyle:
     observed: bool = False
     download: dict | None = None
     post_fields: tuple[str, ...] = DEFAULT_POST_FIELDS
+    browser_pages: tuple[str, str] | None = None
 
     def __post_init__(self):
         """Keep raw JSON strings and truthy substitutes outside the typed contract."""
@@ -51,6 +52,7 @@ def request_styles(manifest: Manifest, endpoint: str) -> dict[str, RequestStyle]
     values, query values or authentication state become generation inputs here."""
     styles = {}
     download_observations = {}
+    page_observations = {}
     for document in manifest.artifacts:
         if document.kind is not Kind.REPORT or document.name != "discovery.json":
             continue
@@ -81,6 +83,8 @@ def request_styles(manifest: Manifest, endpoint: str) -> dict[str, RequestStyle]
                 raise BrowserError("Captured query parameter names must be strings.")
             download = item.get("download") if operation.get("kind") == "query" else None
             download_observations.setdefault(name, []).append(download)
+            pages = captured_browser_pages(report, item) if download is None and item["method"] == "POST" else None
+            page_observations.setdefault(name, []).append(pages)
             fields = operation.get("postFields", list(DEFAULT_POST_FIELDS))
             if type(fields) is not list:
                 raise BrowserError("Captured POST field names must be a list.")
@@ -99,7 +103,25 @@ def request_styles(manifest: Manifest, endpoint: str) -> dict[str, RequestStyle]
     for name, observations in download_observations.items():
         if any(value != observations[0] for value in observations):
             styles[name] = replace(styles[name], download=None)
+    for name, observations in page_observations.items():
+        pages = observations[0]
+        if pages is not None and all(value == pages for value in observations):
+            styles[name] = replace(styles[name], browser_pages=pages)
     return styles
+
+
+def captured_browser_pages(report, endpoint):
+    """Accept a single safe, same-origin initiating page and confirmed landing in a browser report."""
+    if report.get("source") != "browser":
+        return None
+    landing = application_page_url(report.get("loginLanding"))
+    pages = endpoint.get("applicationPages")
+    if landing is None or not isinstance(pages, list) or len(pages) != 1:
+        return None
+    view = application_page_url(pages[0])
+    if view is None or origin(view) != origin(landing):
+        return None
+    return landing, view
 
 
 def sanitized_graphql_body(declaration):

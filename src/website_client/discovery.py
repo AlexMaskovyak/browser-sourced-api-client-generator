@@ -266,11 +266,12 @@ def _response_body(content, content_type):
 
 
 class Discovery:
-    def __init__(self, max_entries=DEFAULT_MAX_ENTRIES):
+    def __init__(self, max_entries=DEFAULT_MAX_ENTRIES, *, login_landing=None):
         """Validate the entry limit and initialize sanitized observations and definition provenance."""
         if not isinstance(max_entries, int) or not 1 <= max_entries <= MAX_CAPTURE_ENTRIES:
             raise BrowserError("--max-entries must be between 1 and 10000.")
         self.max_entries = max_entries
+        self.login_landing = login_landing
         self.entries = []
         self.endpoints = {}
         self.documents = {}
@@ -358,6 +359,21 @@ class Discovery:
                 endpoint["requestBodyUnmodeled"] = True
             endpoint["observations"] += 1
             endpoint["queryParameters"] = sorted(set(endpoint["queryParameters"]) | set(query_names))
+            if (
+                self.login_landing
+                and graphql
+                and not authorization_candidate
+                and graphql["kind"] == "query"
+                and method == "POST"
+                and 200 <= status < 300
+                and isinstance(body, dict)
+                and isinstance(body.get("data"), dict)
+                and not body.get("errors")
+            ):
+                pages = endpoint.setdefault("applicationPages", [])
+                page = entry.get("applicationPage")
+                if page not in pages:
+                    pages.append(page)
             if payload is not None and (not graphql or authorization_candidate):
                 endpoint["requestSchema"] = shape(payload)
             if status:
@@ -559,6 +575,7 @@ class Discovery:
             json.dumps(
                 {
                     "source": source,
+                    **({"loginLanding": self.login_landing} if self.login_landing else {}),
                     "observations": self.seen,
                     "harEntries": len(self.entries),
                     "omitted": self.omitted,

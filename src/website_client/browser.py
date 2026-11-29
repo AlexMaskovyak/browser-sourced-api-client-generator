@@ -8,6 +8,7 @@ import signal
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -18,6 +19,9 @@ BROWSER_START_TIMEOUT_MILLISECONDS = 20_000
 ATTACHMENT_PERMISSION_TIMEOUT_MILLISECONDS = 120_000
 NAVIGATION_TIMEOUT_MILLISECONDS = 30_000
 EVENT_POLL_SECONDS = 0.1
+FRESH_LOGIN_TIMEOUT_SECONDS = 300
+MAX_APPLICATION_URL_CHARACTERS = 512
+APPLICATION_PATH = re.compile(r"/(?:[A-Za-z][A-Za-z_-]{0,30}(?:/[A-Za-z][A-Za-z_-]{0,30})*/?)?")
 MAX_ORIGIN_URL_CHARACTERS = 8192
 ASCII_SPACE_CODEPOINT = 32
 MAX_DEVTOOLS_DISCOVERY_BYTES = 1024
@@ -42,6 +46,22 @@ def origin(value):
         return parsed.hostname.lower(), parsed.port or 443
     except (ValueError, TypeError):
         raise BrowserError("Use an HTTPS URL without embedded credentials or a fragment.") from None
+
+
+def application_page_url(value):
+    """Keep fixed HTTPS navigation targets without query values or identifier-like paths."""
+    try:
+        host, port = origin(value)
+        parts = urlsplit(value)
+    except BrowserError:
+        return None
+    path = parts.path or "/"
+    if len(value) > MAX_APPLICATION_URL_CHARACTERS or parts.query or not APPLICATION_PATH.fullmatch(path):
+        return None
+    authority = f"[{host}]" if ":" in host else host
+    if port != 443:
+        authority += f":{port}"
+    return urlunsplit(("https", authority, path, "", ""))
 
 
 class Connection:
@@ -325,6 +345,20 @@ class BrowserSession:
             "authentication": "user-confirmed",
             "apiVerified": False,
         }
+
+    def wait_for_landing(self, landing_url):
+        """Wait for the captured post-login page while the user finishes sign-in in Chrome."""
+        print("Sign in and complete verification in Chrome. The read will start automatically.", file=sys.stderr, flush=True)
+        deadline = time.monotonic() + FRESH_LOGIN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            if application_page_url(self.current_url()) == landing_url and not self._sign_in_input_visible():
+                return
+            self._connection.pump(timeout=EVENT_POLL_SECONDS)
+        raise BrowserError("Chrome did not reach the recorded post-login page within 5 minutes. No API read was sent.")
+
+    def _sign_in_input_visible(self):
+        """Check only whether password or one-time code entry is still visible."""
+        return self._page.locator('input[type="password"]:visible, input[autocomplete="one-time-code"]:visible').count() > 0
 
     def _password_visible(self):
         """Detect visible password inputs without reading their values."""

@@ -302,7 +302,12 @@ request is retried automatically, and redirects are not followed.
 ## Log into a generated client
 
 The generated package includes its own Python browser support. It needs installed
-Chrome or Chromium and an interactive terminal. From the generated package's
+Chrome or Chromium. If the package README has **Open Chrome, sign in, and run
+the captured read**, follow that section. For those reads, you only sign in and
+complete verification in Chrome. The command opens the captured view, closes
+its Chrome window and uses Python HTTPS to fetch the result.
+
+Other operations use the interactive terminal procedure below. From the generated package's
 directory, run `poetry install`, then `poetry run example-client --help`.
 
 Choose an operation listed by that help and inspect it with

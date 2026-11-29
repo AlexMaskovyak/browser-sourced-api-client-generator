@@ -42,11 +42,14 @@ class NativePageRead:
         self.expects_response_info = False
         self.received_response_info = False
 
-    def read(self):
+    def read(self, document_url=None):
         """Subscribe before GET navigation and return only the new document's completed response."""
         frame = self._frame()
         self.frame_id = frame["id"]
-        document_url = frame["url"]
+        required_url = document_url
+        document_url = required_url or frame["url"]
+        if required_url is not None and origin(required_url) != self.login_origin:
+            raise BrowserError("The application read must stay on the sign-in website.")
         deadline = time.monotonic() + self.timeout_seconds
         previous_listener = self.connection.on_event
         self.connection.on_event = self._observe
@@ -60,6 +63,8 @@ class NativePageRead:
                 current_frame = self._frame()
                 if current_frame.get("loaderId") != loader_id:
                     raise BrowserError("The application view changed during the read. No automatic retry occurred.")
+                if required_url is not None and current_frame["url"] != required_url:
+                    raise BrowserError("The captured read page redirected. No fallback request was sent.")
                 if self.request_id is not None and self.request_loader != loader_id:
                     raise BrowserError("The observed request did not belong to the refreshed application view.")
                 if self.failure is not None:
