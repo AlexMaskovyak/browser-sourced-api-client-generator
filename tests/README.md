@@ -25,6 +25,53 @@ For the message-client milestone, start Docker and run `./scripts/test-message-s
    a setup failure does not establish that installed pagination works. Test failures
    return a nonzero status; do not treat a printed proof alone as a pass.
 
+## Verify the payroll websites
+
+Start Docker. From the repository root, run:
+
+```sh
+./scripts/test-payroll-sites.sh
+```
+
+The first build downloads dependencies. The tests run Chromium and the websites in a disposable container with external networking disabled. The fixture creates the test credentials. Look for passing cases for both REST and GraphQL. On failure, inspect the first failed assertion for that protocol. The [fixture contract](acceptance/payroll_site/README.md) describes the API operations and independent backend checks.
+
+| Action in the browser | What the test checks |
+| --- | --- |
+| Open **Submitted expenses** and go to the next page | The rows match the backend's ordered list across both pages. |
+| Select an expense from that list | The detail request uses its ID and displays fields omitted from the list. |
+| Review and confirm a new expense | Browsing and canceling leave the ledger unchanged. Unauthorized requests fail. One confirmation creates one expense with the entered values, which can be read back. |
+| Open **Paystubs** | The rows match the employee's backend paystub records. |
+| Download a paystub | The downloaded bytes match that selected paystub's original PDF. Other paystubs have different files. |
+
+### Open both sites yourself
+
+From the repository root, use Docker Compose to start both sites:
+
+```sh
+docker compose -f docker/payroll.compose.yaml up --build --wait
+```
+
+Open [REST payroll](https://localhost:18443/app) or [GraphQL payroll](https://localhost:18444/app). Each site has its own employee account, data and local HTTPS certificate. Run the command for the site you selected to display its disposable credentials:
+
+```sh
+docker compose -f docker/payroll.compose.yaml exec rest cat /tmp/payroll/credentials.json
+docker compose -f docker/payroll.compose.yaml exec graphql cat /tmp/payroll/credentials.json
+```
+
+Sign in with the username and password, then enter the verification code. Confirming an expense creates a record in memory on that site only. The GraphQL site returns a file URL for the selected paystub and the browser downloads the PDF with its signed-in session.
+
+The tests trust the local certificates inside their container. If your manual browser requires a trusted certificate, copy the selected site's public test CA and trust it in your test browser environment. For example, this command copies the REST CA to the current directory:
+
+```sh
+docker compose -f docker/payroll.compose.yaml cp rest:/tmp/payroll/ca.crt ./payroll-rest-ca.crt
+```
+
+If a port is occupied, set `PAYROLL_REST_PORT` or `PAYROLL_GRAPHQL_PORT` before starting Compose and use the chosen port in the URL. Stop both services and discard their records with:
+
+```sh
+docker compose -f docker/payroll.compose.yaml down
+```
+
 ## Writing a test
 
 Give every test function a docstring that explains the scenario and the result a reader should expect. For example, a missing-record test should say that the installed client reports HTTP 404 after exactly one backend request. Name the expected value and where the actual value comes from. Keep setup, the call under test, and assertions easy to distinguish.

@@ -1,0 +1,34 @@
+name: website-client-payroll
+
+x-payroll-site: &payroll-site
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
+  init: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  healthcheck:
+    test:
+      - CMD
+      - python
+      - -c
+      - >-
+        import ssl, urllib.request;
+        from pathlib import Path;
+        assert Path("/tmp/payroll/credentials.json").is_file();
+        urllib.request.urlopen("https://localhost:8443/login", context=ssl.create_default_context(cafile="/tmp/payroll/ca.crt"), timeout=2).close()
+    interval: 2s
+    timeout: 3s
+    retries: 20
+
+services:
+  rest:
+    <<: *payroll-site
+    command: ["python", "docker/serve_payroll.py", "--protocol", "rest", "--port", "8443", "--state-directory", "/tmp/payroll"]
+    ports:
+      - "127.0.0.1:${PAYROLL_REST_PORT:-18443}:8443"
+  graphql:
+    <<: *payroll-site
+    command: ["python", "docker/serve_payroll.py", "--protocol", "graphql", "--port", "8443", "--state-directory", "/tmp/payroll"]
+    ports:
+      - "127.0.0.1:${PAYROLL_GRAPHQL_PORT:-18444}:8443"

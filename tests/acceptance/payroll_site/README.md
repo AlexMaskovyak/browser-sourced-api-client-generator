@@ -73,36 +73,3 @@ logs. It parses real GraphQL documents and checks query versus mutation, endpoin
 paths, cursors, caller fields and selected IDs. A GraphQL POST is not counted as a
 persisted change. Only backend `mutations` and before/after records establish
 expense creation.
-
-## Baseline observed before implementation
-
-The independent author started from
-`c130dfff7925cfbfbf59f7c65cac284e44aec0a2`. The source directory was
-`/Users/alex.maskovyak/workspace/personal/browser-sourced-api-client-generator-payroll-sites`.
-The author extracted the base revision's `docker/` directory to
-`/tmp/payroll-acceptance-base-c130dff/docker`, then executed:
-
-```sh
-docker run --rm --network none \
-  --mount type=bind,src=/Users/alex.maskovyak/workspace/personal/browser-sourced-api-client-generator-payroll-sites/tests,dst=/work/tests,readonly \
-  --mount type=bind,src=/tmp/payroll-acceptance-base-c130dff/docker,dst=/work/docker,readonly \
-  website-client-message-site:latest \
-  python -m pytest -q -x --tb=short -p no:cacheprovider tests/acceptance/payroll_site
-```
-
-This command reads the test and fixture source directories. The disposable
-container makes no external network requests. The existing dependency image was
-`sha256:5364dbdecc7011b71dca33f454694258028cf8ed692da260ac375b0fae946212`.
-These tests use its Python, Chromium and test libraries, not its installed
-generator code.
-
-Observed result: exit 1, one setup error in 0.18 seconds. The first case was
-`test_password_and_mfa_are_both_required[rest]`; importing `PayrollSite` failed
-with `ModuleNotFoundError: No module named 'payroll_site'`. The proposed websites
-did not yet exist at this revision. No behavioral assertion ran, so this result
-establishes the missing implementation boundary rather than a reproduced runtime
-defect.
-
-Once the website implementation is available, use the repository payroll test
-script and require every collected case to pass. A missing browser, fixture
-import failure, or skipped sign-in provides no browser acceptance evidence.
