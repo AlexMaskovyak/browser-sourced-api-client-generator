@@ -23,7 +23,7 @@ Choose who should drive the browser. In all three modes, **you sign in**, comple
 | <a id="find-service-definitions-on-the-current-page"></a>**Scan this one page** | `discover --auto` | Leave the browser alone. It reloads the page, watches requests for five seconds by default, then looks for API definitions. | It saves and closes when those checks finish. |
 | <a id="explore-pages-and-discover-read-and-write-contracts"></a>**Explore linked pages** | `discover --explore` | Leave the browser alone. It follows eligible links and opens menus and dialogs, without submitting forms. | It finishes the walk when it runs out of actions or reaches its limits, checks for definitions, then saves and closes. |
 
-For example, to capture an expense list and one detail screen yourself, choose **Record my clicks**. Open **Expenses**, select a record, then press **Enter** in the terminal. Your clicks are live. Clicking **Submit** on a real expense form can create an expense.
+For example, to capture an expense list and one detail screen yourself, choose **Record my clicks**. Open **Expenses**, select a record, then press **Enter** in the terminal. If each screen makes a supported API request, you get separate operations for listing expenses and reading a detail. Your script can call them in sequence. Your clicks are live. Clicking **Submit** on a real expense form can create an expense.
 
 ## What contract do I get?
 
@@ -47,7 +47,7 @@ GET /message?message_id=m1
 
 The response model requires two strings, `id` and `subject`. The inferred contract marks the query parameter optional. The test site returns a message only for a valid ID.
 
-**What you can call.** The Docker example uses `website-client login` to generate the `Client().get_message(message_id="m2")` method shown above. The installed CLI exposes the same read:
+**What you can call.** The Docker example uses `website-client login` to generate the `Client().get_message(message_id="m2")` method shown above. It uses the private sign-in profile saved on your machine. If that session expires, run `login-client login` and sign in again. The installed CLI exposes the same read:
 
 ```sh
 login-client get-message --message-id m2
@@ -108,6 +108,15 @@ When the browser closes, look in `captures/walk/`:
 poetry run website-client normalize --input ./captures/walk --output ./captures/walk/normalized.json
 ```
 
+Use the status for the API you want:
+
+| What you see | What to do |
+| --- | --- |
+| One `ready` API | Run step 4 as written. |
+| Several `ready` APIs | Match the endpoint to your workflow. Copy its ID from the normalization output and add `--service <api-id>` to the generate command. |
+| `review_required` | Compare the inferred OpenAPI paths, inputs and response fields with the requests you observed. If you accept the definition, add `--allow-inferred` to the generate command. |
+| `blocked` | Open `captures/walk/normalized.json`, find the API under `services`, and read its `issues`. For missing operations, capture the screen that makes the request in a fresh directory, then normalize that capture. If the issue calls for a definition, [supply the missing file](docs/discovery-pipeline.md#connect-a-different-producer). |
+
 **4. Generate and install.** With one API marked `ready`, run:
 
 ```sh
@@ -117,7 +126,15 @@ poetry install
 poetry run site-client --help
 ```
 
-Help lists the operations your own client exposes. If the API is marked `review_required`, inspect its inferred OpenAPI file before adding `--allow-inferred` to the generate command. For `blocked` or multiple APIs, [inspect the issues or select an API by ID](docs/discovery-pipeline.md#inspect-and-select-an-api).
+**5. Make a signed-in read.** The generated project has its own README and Python package. For the CLI, pick a read from `site-client --help`. Run `poetry run site-client <operation> --help` using its name. If it takes arguments, put the fields shown in help into `input.json`.
+
+From the generated directory, use this command pattern with your operation name and the API address shown during normalization. Omit `--input input.json` for a read with no inputs.
+
+```text
+poetry run site-client <operation> --url <api-url> --input input.json --login --login-url <website-sign-in-url>
+```
+
+Sign in to the browser window and press **Enter** in the terminal. The client sends the read, prints the result, and closes the browser. This browser-login option starts a fresh session for each invocation.
 
 ## Other starting points
 
