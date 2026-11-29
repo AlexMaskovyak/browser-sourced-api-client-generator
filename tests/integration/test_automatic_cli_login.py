@@ -4,6 +4,8 @@ import json
 import os
 import secrets
 import subprocess
+import tempfile
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import sync_playwright
@@ -103,33 +105,34 @@ def sign_in_without_terminal_input(args, site, tmp_path):
     """Drive only browser controls while stdin stays closed during the entire installed read."""
     from terminal_command import eventually
 
-    profiles = tmp_path / "owned-profiles"
-    profiles.mkdir()
-    environment = {**os.environ, "TMPDIR": str(profiles), "SSL_CERT_FILE": str(tmp_path / "ca.crt")}
-    with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment, text=True) as process:
-        try:
-            eventually(lambda: process.poll() is not None or browser_port_file(profiles))
-            if process.poll() is None:
-                port = int(browser_port_file(profiles).read_text().splitlines()[0])
-                with sync_playwright() as playwright:
-                    browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
-                    page = browser.contexts[0].pages[0]
-                    page.locator('input[name="username"]').fill(site.secrets["username"])
-                    page.locator('input[name="password"]').fill(site.secrets["password"])
-                    page.get_by_role("button", name="Sign in").click()
-                    code = page.locator('input[name="code"]')
-                    code.wait_for()
-                    assert site.api_receipts == [] and site.record_visits == 0, "The read must wait for MFA"
-                    code.fill(site.secrets["code"])
-                    page.get_by_role("button", name="Verify").click(no_wait_after=True)
-                    stdout, stderr = process.communicate(timeout=25)
-            else:
-                stdout, stderr = process.communicate()
-            assert not list(profiles.glob("website-client-browser-*")), "The command should remove its temporary Chrome profile"
-            return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
-        finally:
-            if process.poll() is None:
-                process.kill()
+    # Chromium binds a Unix socket using the profile path, which has a short length limit.
+    with tempfile.TemporaryDirectory(prefix="cli-", dir="/tmp") as directory:
+        profiles = Path(directory)
+        environment = {**os.environ, "TMPDIR": str(profiles), "SSL_CERT_FILE": str(tmp_path / "ca.crt")}
+        with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment, text=True) as process:
+            try:
+                eventually(lambda: process.poll() is not None or browser_port_file(profiles))
+                if process.poll() is None:
+                    port = int(browser_port_file(profiles).read_text().splitlines()[0])
+                    with sync_playwright() as playwright:
+                        browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+                        page = browser.contexts[0].pages[0]
+                        page.locator('input[name="username"]').fill(site.secrets["username"])
+                        page.locator('input[name="password"]').fill(site.secrets["password"])
+                        page.get_by_role("button", name="Sign in").click()
+                        code = page.locator('input[name="code"]')
+                        code.wait_for()
+                        assert site.api_receipts == [] and site.record_visits == 0, "The read must wait for MFA"
+                        code.fill(site.secrets["code"])
+                        page.get_by_role("button", name="Verify").click(no_wait_after=True)
+                        stdout, stderr = process.communicate(timeout=25)
+                else:
+                    stdout, stderr = process.communicate()
+                assert not list(profiles.glob("website-client-browser-*")), "The command should remove its temporary Chrome profile"
+                return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+            finally:
+                if process.poll() is None:
+                    process.kill()
 
 
 def browser_port_file(profiles):
