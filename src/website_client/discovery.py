@@ -38,10 +38,11 @@ HEX_RECORD_ID = re.compile(r"[0-9a-f]{24}", re.IGNORECASE)
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f-]{27,}$", re.I)
 
 
-def route(url, collection_ids=None):
+def route(url, collection_ids=None, response_record_id=None):
     """Validate a nonauthentication URL and replace likely identifier segments with parameters.
 
     Return its HTTPS base, sanitized path and parameter names without query values.
+    JSON details also require a matching terminal record ID from the same collection.
     """
     origin(url)
     parsed = urlsplit(url)
@@ -49,9 +50,13 @@ def route(url, collection_ids=None):
         raise ValueError()
     base = f"https://{parsed.netloc.lower()}"
     segments, parameters = [], []
+    last_segment_index = parsed.path.rstrip("/").count("/")
     for index, raw in enumerate(parsed.path.split("/")):
         segment = unquote(raw)
         known_ids = collection_ids.get((base, "/".join(segments))) if collection_ids else None
+        collection_record = known_ids and hashlib.sha256(segment.encode()).digest() in known_ids
+        if response_record_id is not None:
+            collection_record = collection_record and index == last_segment_index and segment == response_record_id
         if re.fullmatch(r"\{id_\d+\}", segment):
             segments.append(segment)
             parameters.append(segment[1:-1])
@@ -61,8 +66,7 @@ def route(url, collection_ids=None):
             or HEX_RECORD_ID.fullmatch(segment)
             or len(segment) >= MIN_ANONYMIZED_SEGMENT_CHARACTERS
             or "@" in segment
-            or known_ids
-            and hashlib.sha256(segment.encode()).digest() in known_ids
+            or collection_record
         ):
             name = f"id_{index}"
             segments.append("{" + name + "}")
@@ -303,13 +307,22 @@ class Discovery:
             response_mime = mime(content.get("mimeType"))
             body, raw = _response_body(content, response_mime)
             binary_response = response_mime in {"application/pdf", "application/octet-stream"}
+            response_record_id = None
+            if "json" in response_mime and isinstance(body, dict) and type(body.get("id")) in {str, int}:
+                response_record_id = str(body["id"]) or None
+            collection_key = (base, path.rstrip("/") or "/")
+            if method == "POST" and status == 201 and not graphql and not graphql_unknown and response_record_id is not None:
+                if collection_key in self.collection_ids:
+                    self.collection_ids[collection_key].add(hashlib.sha256(response_record_id.encode()).digest())
             if method == "GET" and 200 <= status < 300 and not graphql and not graphql_unknown:
                 if binary_response:
                     base, path, path_params = route(request["url"], self.collection_ids)
                 elif "json" in response_mime:
+                    if response_record_id is not None:
+                        base, path, path_params = route(request["url"], self.collection_ids, response_record_id=response_record_id)
                     observed_ids = collection_record_ids(body)
                     if observed_ids:
-                        self.collection_ids.setdefault((base, path), set()).update(observed_ids)
+                        self.collection_ids.setdefault((base, path.rstrip("/") or "/"), set()).update(observed_ids)
             key = (base, path, method, graphql["name"] if graphql else "")
             endpoint = self.endpoints.setdefault(
                 key,
