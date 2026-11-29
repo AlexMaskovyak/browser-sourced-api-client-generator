@@ -118,7 +118,7 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
         sources.mkdir()
         for operation in operations:
             (sources / (operation.method + ".graphql")).write_text(operation.document)
-        (project / "README.md").write_text(render_template("operations_readme.md.tmpl"))
+        (project / "README.md").write_text(render_template("operations_readme.md.tmpl", package=package))
         write_project_readme(generated, name)
         # Source hashes describe what was generated. They cannot establish server
         # compatibility, and operation documents cannot validate unknown server types.
