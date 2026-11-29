@@ -136,3 +136,9 @@ The installed login command is a sign-in interface for every dashboard, includin
 1. Record the existing full employee workflow and keep its PDF response in the inferred OpenAPI definition. Generate and install the package with the upstream warning checks enabled.
 2. Use the installed Python endpoint and the CLI to request a different paystub from the one opened during capture. Preserve the server's PDF bytes when the CLI saves the file.
 3. Run both existing REST download cases. Each must make one authenticated GET for the selected ID and match the backend's changed PDF byte for byte.
+
+### Read a selected REST expense after capture
+
+1. Capture the employee opening one expense. Infer a detail endpoint that accepts a record ID when the collection and the detail response identify the record.
+2. Install the generated wheel and use both Python and the CLI to read an expense whose detail page was never opened. Compare every returned field with the current backend record and verify the authenticated request used the chosen ID.
+3. Run the existing detail tests against both the full REST capture and the smaller read-only capture.
