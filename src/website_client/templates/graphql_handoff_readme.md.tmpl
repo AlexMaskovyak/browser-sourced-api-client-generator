@@ -1,0 +1,46 @@
+
+## Read with an existing Chrome session
+
+Use this mode for a GraphQL POST query without variables or a file download.
+Chrome supplies your signed-in session. The installed client then reads the
+current results directly from the API. Each command below performs one read.
+
+1. Enable remote debugging at `chrome://inspect/#remote-debugging` in Chrome.
+   At `chrome://version`, find **Profile Path**. Use the absolute path of its
+   parent directory as `CHROME_USER_DATA_DIR`.
+2. In that signed-in Chrome profile, open the view that sends the query when
+   refreshed. Keep exactly one tab open for that HTTPS application origin. Use
+   the address of the view as `APP_URL`. The client refreshes this view once to
+   obtain session context, so use a view you would ordinarily refresh.
+3. Use the GraphQL endpoint from the capture as `API_URL`. In the terminal where
+   you installed this package, set and export `APP_URL`, `API_URL` and
+   `CHROME_USER_DATA_DIR`. Use Playwright 1.61 or newer in this environment.
+4. Run either command and click **Allow** if Chrome requests connection
+   permission. Expect JSON from the API. Each example starts its own capture.
+
+```sh
+poetry run $command $operation --url "$$API_URL" --browser-handoff \
+  --login-url "$$APP_URL" --profile "$$CHROME_USER_DATA_DIR"
+```
+
+```sh
+poetry run python - <<'PY'
+import json
+import os
+
+from $package import Client
+
+with Client(
+    os.environ["API_URL"],
+    browser_handoff=True,
+    login_url=os.environ["APP_URL"],
+    profile_directory=os.environ["CHROME_USER_DATA_DIR"],
+) as client:
+    print(json.dumps(client.$method()))
+PY
+```
+
+The client detaches before making its HTTPS request, so Chrome can exit after
+capture. Session values stay in memory. If capture fails, check the tab, profile
+directory and Chrome permission, then run the command again. If the API rejects
+an expired session, sign in through Chrome and run a new capture.

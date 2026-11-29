@@ -139,7 +139,9 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
         for operation in operations:
             (sources / (operation.method + ".graphql")).write_text(operation.document)
         (project / "README.md").write_text(
-            render_template("operations_readme.md.tmpl", package=package) + download_documentation(operations, metadata, package, name)
+            render_template("operations_readme.md.tmpl", package=package)
+            + handoff_documentation(operations, metadata, package, name)
+            + download_documentation(operations, metadata, package, name)
         )
         write_project_readme(generated, name)
         # Source hashes describe what was generated. They cannot establish server
@@ -160,6 +162,16 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
         write_json(project / "generation.json", report)
         publish_tree(project, output)
         return report
+
+
+def handoff_documentation(operations, metadata, package, command):
+    """Show both installed entry points using the first operation eligible for handoff."""
+    for operation in operations:
+        item = metadata[operation.name]
+        if operation.kind != "query" or operation.variables or item["httpMethod"] != "POST" or "download" in item:
+            continue
+        return render_template("graphql_handoff_readme.md.tmpl", package=package, command=command, operation=operation.name, method=operation.method)
+    return ""
 
 
 def download_documentation(operations, metadata, package, command):

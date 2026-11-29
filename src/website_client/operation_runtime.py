@@ -2,6 +2,7 @@
 
 import json
 import re
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from functools import cache
 from importlib.resources import files
@@ -161,13 +162,17 @@ class OperationClient:
             The caller owns and closes this client. If omitted, this class creates
             and owns an HTTPX client with redirects disabled and a 30-second timeout.
         allow_writes: Explicit permission to execute mutation methods. Defaults false.
+        browser_handoff: Use an existing signed-in Chrome tab to prepare each read.
+            Supports parameterless GraphQL POST queries. Python sends the API request.
+        login_url: HTTPS application URL for the signed-in tab used by browser_handoff.
+        profile_directory: Absolute Chrome user-data directory for browser_handoff.
 
     Use as a context manager or call close(). This class owns no accounting state
     and never retries automatically. An injected HTTP client must also disable
     retries in its transport when uncertain writes must not be repeated.
     """
 
-    def __init__(self, url: str, headers=None, http_client=None, *, allow_writes=False):
+    def __init__(self, url: str, headers=None, http_client=None, *, allow_writes=False, browser_handoff=False, login_url=None, profile_directory=None):
         """Validate endpoint and write permission, then load contracts and select the HTTP client."""
         if type(allow_writes) is not bool:
             raise ValueError("Input must use a boolean write permission.")
@@ -179,12 +184,22 @@ class OperationClient:
         }
         if not parsed.hostname or parsed.username or parsed.password or parsed.fragment or (parsed.scheme != "https" and not local):
             raise ValueError("Use HTTPS without URL credentials or a fragment.")
+        if type(browser_handoff) is not bool:
+            raise ValueError("Browser handoff requires a boolean option.")
+        if browser_handoff:
+            if not login_url or not profile_directory:
+                raise ValueError("Browser handoff requires the HTTPS application URL and Chrome user-data directory.")
+            if headers or http_client is not None:
+                raise ValueError("Browser handoff supplies its own session. Remove custom headers and the custom HTTP client.")
+        elif login_url is not None or profile_directory is not None:
+            raise ValueError("Browser handoff requires browser_handoff=True when supplying Chrome options.")
         self.url = url
         self.headers = dict(headers or {})
         self.allow_writes = allow_writes
+        self._handoff = (login_url, profile_directory) if browser_handoff else None
+        self._operations = contracts(type(self).__module__.rpartition(".")[0])
         self.http_client = http_client or httpx.Client(headers=self.headers, follow_redirects=False, timeout=REQUEST_TIMEOUT_SECONDS)
         self._owns_client = http_client is None
-        self._operations = contracts(type(self).__module__.rpartition(".")[0])
 
     def __enter__(self):
         """Return this client for use inside a context that closes owned connections."""
@@ -203,6 +218,8 @@ class OperationClient:
         """Validate one operation, send it once and reject partial GraphQL results."""
         bound = self._operations[name]
         operation = bound.operation
+        if self._handoff is not None and (operation.kind != "query" or operation.variables or bound.method != "POST" or bound.download is not None):
+            raise ValueError("Browser handoff is read-only and requires a GraphQL POST query without variables or a download.")
         variables = validate_variables(operation, arguments)
         if bound.download is not None:
             bound.download.expected_url(self.url, variables)
@@ -221,7 +238,7 @@ class OperationClient:
             params = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "operationName"]
             params.append(("operationName", name))
             url = urlunsplit(parts._replace(query=urlencode(params)))
-        options = {"headers": self.headers, "follow_redirects": False, "extensions": {"website_client_operation_kind": operation.kind}}
+        options = {"headers": self.headers, "extensions": {"website_client_operation_kind": operation.kind}}
         if bound.method == "GET":
             options["params"] = {
                 **payload,
@@ -232,7 +249,18 @@ class OperationClient:
             if variables and "variables" not in body:
                 body["variables"] = variables
             options["json"] = body
-        with self.http_client.stream(bound.method, url, **options) as response:
+        request = self.http_client.build_request(bound.method, url, **options)
+        with ExitStack() as stack:
+            client = self.http_client
+            if self._handoff is not None:
+                from .session_handoff import BrowserSessionHandoff
+
+                login_url, profile_directory = self._handoff
+                transport = stack.enter_context(
+                    BrowserSessionHandoff.capture(endpoint=str(request.url), login_url=login_url, profile_directory=profile_directory, body=request.content)
+                )
+                client = stack.enter_context(httpx.Client(transport=transport, follow_redirects=False))
+            response = stack.enter_context(closing(client.send(request, stream=True, follow_redirects=False)))
             if not 200 <= response.status_code < 300:
                 raise OperationError(
                     "Endpoint returned a non-success status; no automatic retry occurred.",

@@ -509,3 +509,31 @@ If no matching request arrives, open the correct view, check that a normal GET
 refresh issues that exact query, and attach again. If the page is closed, changes
 origin or cannot make a fresh successful request, the method fails without a
 fallback or automatic retry. Chrome and the selected tab stay open after detach.
+
+## Read over Python HTTP with an existing Chrome session
+
+Use the handoff example in your generated package's README. It gives the Python
+method and CLI command for a GraphQL POST query with no variables. Both contact
+the API directly after Chrome supplies the session. The API's current response
+is the result. A query that downloads a separate file needs a different workflow.
+
+1. Enable Chrome remote debugging and find the parent of **Profile Path** as
+   described under [Read through a Chrome tab you already use](#read-through-a-chrome-tab-you-already-use).
+   Use Playwright 1.61 or newer in the installed client's Python environment.
+2. In your signed-in Chrome session, leave exactly one tab open on the application's
+   HTTPS origin. Select the view and profile the query should read. The application
+   must send the same request when that view refreshes. Choose a view whose ordinary
+   refresh is appropriate for your account.
+3. Run the read from the package README. Supply the API endpoint from your capture,
+   the application URL from Chrome and the absolute Chrome user-data directory.
+   Click **Allow** if Chrome asks to approve the connection. The CLI selects this
+   mode with `--browser-handoff`, `--login-url` and `--profile`. In Python, use
+   `Client(endpoint, browser_handoff=True, login_url=app, profile_directory=profile)`
+   and call the generated query method.
+
+The client detaches before making its own HTTPS request, so Chrome can exit after
+capture. The session stays in memory for one request. This command reads records
+and leaves Chrome under your control. It follows no redirects and makes no
+automatic retries. If capture fails, check the open view, debugging permission
+and profile path. If the API rejects an expired session, sign in through Chrome
+and start a new capture.
