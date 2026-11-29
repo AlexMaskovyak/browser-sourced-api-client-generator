@@ -148,3 +148,9 @@ The installed login command is a sign-in interface for every dashboard, includin
 1. Generate and install a wheel from the full REST capture. Call its expense submission endpoint with the default client. Require a local confirmation error, zero backend requests, and an unchanged expense ledger.
 2. Opt in with `Client(..., allow_writes=True)`. Authorize the expense, submit it once with the returned confirmation token, and read the new record by ID. Compare the returned fields, ledger count and actual requests with the backend.
 3. Run the existing installed Python write tests and verify the CLI still requires its operation-specific confirmation.
+
+### Confirm a GraphQL expense in installed Python and CLI clients
+
+1. Capture the full GraphQL payroll workflow and install the generated wheel. Try submitting an expense through Python and the CLI with their default permissions. Each must report the missing confirmation locally and leave the backend request log and ledger unchanged.
+2. Confirm a distinct expense through each interface. Use the same signed-in session to authorize the expense and submit it once. Read it by its new ID and compare every field with the stored record.
+3. Run the existing Docker write tests. For each interface, verify one authorization, one submission, one new ledger entry, and one readback. Never retry a submission with an unknown outcome.
