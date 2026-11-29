@@ -17,5 +17,11 @@ async function loadMessages(cursor) {
   nextButton.disabled = nextCursor === null;
 }
 
-nextButton.addEventListener("click", () => loadMessages(nextCursor));
+/** Expose whether the page's own handler received a real browser input event. */
+function nextPageClicked(event) {
+  console.info(`fixture-next-click:${event.isTrusted ? "trusted" : "untrusted"}`);
+  loadMessages(nextCursor);
+}
+
+nextButton.addEventListener("click", nextPageClicked);
 loadMessages();

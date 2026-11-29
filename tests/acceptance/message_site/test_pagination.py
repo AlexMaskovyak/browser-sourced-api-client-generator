@@ -98,10 +98,26 @@ def generate_from_dashboard(site, tmp_path):
     arguments = ["login", "--url", site.url, "--output", str(generated.project_directory), "--profile", str(generated.profile_directory)]
     command = Command(site, args=arguments, env={"WEBSITE_CLIENT_BROWSER_PATH": BROWSER_PATH})
     expected_pages = copy.deepcopy(site.pages)
+    next_clicks = []
+
+    def record_next_click(message):
+        """Observe the fixture handler's trusted-input signal without activating any page control."""
+        if message.text.startswith("fixture-next-click:"):
+            next_clicks.append(message.text.removeprefix("fixture-next-click:"))
+
+    def command_finished():
+        """Collect browser events while the generator finishes and closes its browser."""
+        command.pump()
+        if command.status is not None:
+            return True
+        command.connection.page.wait_for_timeout(20)
+        return False
+
     try:
         eventually(command.ready)
         command.connect()
         page = command.connection.page
+        page.on("console", record_next_click)
         with page.expect_response(site.url.rsplit("/", 1)[0] + "/messages") as first_response:
             complete_login(command, site)
         assert first_response.value.request.method == "GET"
@@ -110,14 +126,17 @@ def generate_from_dashboard(site, tmp_path):
         eventually(lambda: page.locator("#next-page").is_enabled())
         assert expected_pages[0]["items"][0]["subject"] in page.locator("#messages").inner_text()
         assert len(site.page_requests) == 1, "The dashboard must wait for a Next action before fetching page two."
+        assert next_clicks == [], "The driver must not activate Next during sign-in."
 
         # Only the generator may follow Next after this human sign-in confirmation.
         os.write(command.terminal, b"\n")
-        assert command.wait() == 0, command.output
+        eventually(command_finished)
+        assert command.status == 0, command.output
         command.cleanup_verified()
         assert_no_credentials(command.output, site)
         assert site.counts == {"password": 1, "mfa": 1, "app": 1}
         assert_page_pair(site.page_requests, expected_pages, stage="Browser discovery must follow Next")
+        assert next_clicks == ["trusted"], "Discovery must activate the page's own Next handler through real browser input."
         for request in site.page_requests:
             assert request["fetch_mode"] == "cors"
             assert request["referer"] == site.url
@@ -125,6 +144,7 @@ def generate_from_dashboard(site, tmp_path):
         return generated
     finally:
         (tmp_path / "generator-output.txt").write_text(command.output)
+        (tmp_path / "browser-next-clicks.json").write_text(json.dumps(next_clicks) + "\n")
         command.stop()
 
 
