@@ -82,11 +82,13 @@ def test_view_allows_shell_queries_and_one_exact_native_sample():
         ("known-document", document, "GET", "", "view", "Document"),
         ("foreign-document", "https://app.example/other", "GET", "", "known-document", "Document"),
         ("setup", api, "POST", setup, None, "XHR"),
+        ("asset", "https://assets.example/script.js", "GET", "", "changed-cdn", "Script"),
         ("foreign-setup", "https://other.example/graphql", "POST", setup, None, "XHR"),
         ("mutation", api, "POST", mutation, None, "XHR"),
         ("target", api, "POST", target, None, "XHR"),
         ("repeat", api, "POST", target, None, "XHR"),
         ("redirected-target", api, "POST", target, "target", "XHR"),
+        ("redirected-get", "https://other.example/redirect", "GET", "", "target", "XHR"),
     ):
         guard.paused(
             connection,
@@ -98,4 +100,4 @@ def test_view_allows_shell_queries_and_one_exact_native_sample():
             },
         )
 
-    assert [request_id for method, request_id in calls if method == "Fetch.continueRequest"] == ["view", "known-document", "setup", "target"]
+    assert [request_id for method, request_id in calls if method == "Fetch.continueRequest"] == ["view", "known-document", "setup", "asset", "target"]

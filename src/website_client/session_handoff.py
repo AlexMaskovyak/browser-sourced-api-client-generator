@@ -148,10 +148,13 @@ class FreshViewRequests:
         self.sent_query = False
         self.supporting_reads = 0
         self.view_redirected = False
+        self.sent_posts = set()
 
     def paused(self, connection, event):
         """Continue or reject each Chrome request before it reaches the network."""
         if self._allows(event):
+            if event["request"]["method"] == "POST":
+                self.sent_posts.add(event["requestId"])
             connection.call("Fetch.continueRequest", {"requestId": event["requestId"]})
             return
         connection.call("Fetch.failRequest", {"requestId": event["requestId"], "errorReason": "BlockedByClient"})
@@ -166,9 +169,12 @@ class FreshViewRequests:
         native = event["request"]
         if event.get("resourceType") == "Document":
             return self._allows_document(native, event.get("redirectedRequestId"))
+        redirect_id = event.get("redirectedRequestId")
+        if redirect_id in self.sent_posts:
+            return False
         if native["method"] in {"GET", "HEAD", "OPTIONS"}:
             return True
-        if event.get("redirectedRequestId") or native["method"] != self.query.method:
+        if redirect_id or native["method"] != self.query.method:
             return False
         if urlsplit(native["url"])._replace(query="") != self.query_endpoint:
             return False
