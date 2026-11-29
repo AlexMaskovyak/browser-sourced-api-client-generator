@@ -92,6 +92,7 @@ def control(text="Next", **attributes):
 def page_with(*controls):
     """Expose only a bounded control inventory to the selector."""
     page = Mock()
+    page.frames = [object()]
     page.locator.return_value.count.return_value = len(controls)
     page.locator.return_value.nth.side_effect = controls.__getitem__
     return page
@@ -116,12 +117,13 @@ def test_next_selector_accepts_a_unique_ordinary_button():
     assert next_control(page_with(selected)) is selected
 
 
-def test_misleading_next_cannot_send_a_write_and_prior_reads_survive():
+def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch):
     """A Next handler's POST is aborted and capture retains the original observed page."""
+    monkeypatch.setattr("website_client.login_pagination.block_new_workers", lambda session: True)
     selected = control()
     page = page_with(selected)
     page.workers = []
-    context = Mock(service_workers=[])
+    context = Mock(service_workers=[], pages=[object()])
     capture = Mock()
     capture.discovery.entries = [page_entry()]
     connection = Mock(on_event=None)
@@ -147,16 +149,47 @@ def test_misleading_next_cannot_send_a_write_and_prior_reads_survive():
     context.unroute.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "channel_seen,workers,service_workers,blocked", [(True, [], [], True), (False, [object()], [], True), (False, [], [object()], True), (False, [], [], False)]
-)
-def test_existing_channels_or_unblocked_service_workers_skip_the_action(channel_seen, workers, service_workers, blocked):
-    """Automatic clicks require a context whose worker and socket traffic can be fenced."""
+@pytest.mark.parametrize("channel_seen,workers,service_workers", [(True, [], []), (False, [object()], []), (False, [], [object()])])
+def test_existing_worker_or_socket_channels_skip_the_action(channel_seen, workers, service_workers):
+    """An existing worker or socket prevents an automatic control click."""
     page = page_with(control())
     page.workers = workers
     context = Mock(service_workers=service_workers)
     capture = Mock()
     capture.discovery.entries = [page_entry()]
-    session = SimpleNamespace(_context=context, _page=page, _block_service_workers=blocked)
-    follow_next(session, capture, channel_seen)
+    session = SimpleNamespace(_context=context, _page=page)
+    follow_next(session, capture, lambda: channel_seen)
     context.route.assert_not_called()
+
+
+@pytest.mark.parametrize("event_stage", ["drain", "interception"])
+def test_socket_observed_during_preparation_prevents_click(event_stage, monkeypatch):
+    """A socket event delivered during drain or interception setup must stop the pending Next."""
+    from website_client.login_capture import LoginCapture
+
+    monkeypatch.setattr("website_client.login_pagination.block_new_workers", lambda session: True)
+    selected = control()
+    selected.click.side_effect = RuntimeError("Unexpected click")
+    page = page_with(selected)
+    page.workers = []
+    context = Mock(service_workers=[], pages=[object()])
+    connection = Mock(on_event=None)
+    session = SimpleNamespace(_context=context, _page=page, _connection=connection, _origin=("example.test", 443), _block_service_workers=True)
+    listener = LoginCapture(session)
+    listener.capture = Mock()
+    listener.capture.discovery.entries = [page_entry()]
+
+    def deliver_socket(*args):
+        """Deliver the queued browser event at the selected preparation boundary."""
+        if event_stage == "drain" or args[0] == "Fetch.enable":
+            listener.event("Network.webSocketCreated", {})
+
+    if event_stage == "drain":
+        listener.capture.drain.side_effect = deliver_socket
+    else:
+        connection.call.side_effect = deliver_socket
+
+    listener.follow_next()
+
+    assert listener.channel_seen is True
+    selected.click.assert_not_called()

@@ -71,7 +71,7 @@ class LoginCapture:
         """After confirmed sign-in, follow one safely guarded continuation control."""
         from .login_pagination import follow_next
 
-        follow_next(self.session, self.capture, self.channel_seen)
+        follow_next(self.session, self.capture, lambda: self.channel_seen)
 
     def finish(self):
         """Infer contracts offline from completed, sanitized successful JSON reads."""

@@ -3,6 +3,7 @@
 import json
 import re
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlsplit
 
@@ -17,7 +18,7 @@ CONTINUATION = re.compile(r"(?:next[_-]?(?:cursor|token)|continuation[_-]?(?:cur
 CURSOR_ARGUMENT = re.compile(r"(?:(?:next[_-]?|continuation[_-]?)?(?:cursor|token)|page[_-]?token)", re.I)
 
 
-def follow_next(session, capture, channel_seen=False):
+def follow_next(session, capture, channel_seen=None):
     """Try one evidenced Next; lookup, timeout or blocked navigation retains prior reads."""
     try:
         _follow_next(session, capture, channel_seen)
@@ -32,7 +33,9 @@ def _follow_next(session, capture, channel_seen):
     capture.drain()
     context, page = session._context, session._page
     target = collection_target(capture.discovery.entries)
-    if not target or channel_seen or not session._block_service_workers or page.workers or context.service_workers:
+    if not target or (channel_seen is not None and channel_seen()) or page.workers or context.service_workers:
+        return
+    if len(context.pages) != 1 or len(page.frames) != 1:
         return
     control = next_control(page)
     if control is None:
@@ -71,6 +74,13 @@ def _follow_next(session, capture, channel_seen):
     context.on("page", close_popup)
     connection.on_event = event
     connection.call("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
+    if not block_new_workers(session):
+        return
+    capture.drain()
+    if (channel_seen is not None and channel_seen()) or page.workers or context.service_workers:
+        return
+    if len(context.pages) != 1 or len(page.frames) != 1:
+        return
     control.click(timeout=ACTION_TIMEOUT_MILLISECONDS, no_wait_after=True)
     deadline = time.monotonic() + OBSERVE_SECONDS
     while time.monotonic() < deadline:
@@ -78,6 +88,18 @@ def _follow_next(session, capture, channel_seen):
         capture.drain()
     # Keep all guards until this temporary login context closes. Delayed page
     # callbacks must not acquire unrestricted traffic after observation ends.
+
+
+def block_new_workers(session):
+    """Apply worker-src only to an eligible, unregistered single-frame dashboard."""
+    connection = session._connection
+    frame = connection.call("Page.getFrameTree")["frameTree"]["frame"]
+    if origin(frame["url"]) != session._origin:
+        return False
+    world = connection.call("Page.createIsolatedWorld", {"frameId": frame["id"], "worldName": "website-client-pagination-safety"})
+    script = Path(__file__).with_name("pagination_workers.js").read_text(encoding="utf-8")
+    result = connection.call("Runtime.evaluate", {"expression": script, "contextId": world["executionContextId"], "awaitPromise": True, "returnByValue": True})
+    return not result.get("exceptionDetails") and result.get("result", {}).get("value") is True
 
 
 def collection_target(entries):
