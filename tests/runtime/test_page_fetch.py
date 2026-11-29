@@ -188,3 +188,22 @@ def test_known_http_post_remains_a_write_even_with_graphql_looking_fields(payloa
     request = httpx.Request("POST", ENDPOINT, json=payload, extensions=extensions)
 
     assert transport._is_page_read(request, request.content) is False
+
+
+@pytest.mark.parametrize("value", [[], {}, True, 7, "private-invalid-kind"])
+@pytest.mark.parametrize("entry_point", ["constructor", "shared_session", "request_extension"])
+def test_invalid_operation_kind_types_fail_with_bounded_errors(value, entry_point):
+    """All operation-kind input boundaries reject wrong types or names without echoing data or sending requests."""
+    transport, session, commands, request = prepare_page_transport()
+
+    with pytest.raises(BrowserError) as error:
+        if entry_point == "constructor":
+            BrowserLoginTransport(ENDPOINT, "POST", APPLICATION, operation_kind=value)
+        elif entry_point == "shared_session":
+            BrowserLoginTransport.for_session(session, ENDPOINT, "POST", operation_kind=value)
+        else:
+            request.extensions["website_client_operation_kind"] = value
+            transport.handle_request(request)
+
+    assert "private" not in str(error.value)
+    assert commands == []

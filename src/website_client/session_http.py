@@ -105,11 +105,11 @@ class BrowserLoginTransport(httpx.BaseTransport):
 
         A supplied download URL permits a single GET of that exact file after the
         endpoint succeeds. Shared sessions keep their original one-request scope.
-        operation_kind optionally records known HTTP, GraphQL query or mutation
-        metadata so ordinary HTTP fields are not treated as GraphQL documents.
+        operation_kind accepts "http", "query", "mutation" or None. Known SDK
+        metadata takes precedence over body detection. None detects safe HTTP
+        methods and bounded GraphQL documents; it adds no cross-origin permission.
         """
-        if operation_kind is not None and operation_kind not in {"http", "query", "mutation"}:
-            raise BrowserError("Choose a known HTTP or GraphQL operation kind.")
+        self._validate_operation_kind(operation_kind)
         self._operation_kind = operation_kind
         self._origin = origin(endpoint)
         self._login_url = login_url or endpoint
@@ -142,7 +142,11 @@ class BrowserLoginTransport(httpx.BaseTransport):
 
     @classmethod
     def for_session(cls, session, endpoint, method, headers=None, *, operation_kind=None):
-        """Send one scoped request without taking ownership of an open session."""
+        """Send one scoped request without taking ownership of an open session.
+
+        operation_kind accepts "http", "query", "mutation" or None, matching the
+        constructor. None detects operation syntax; the browser still enforces CORS.
+        """
         selected = {}
         for name, value in (headers or {}).items():
             if not isinstance(name, str):
@@ -167,6 +171,12 @@ class BrowserLoginTransport(httpx.BaseTransport):
             },
         )
         return transport
+
+    @staticmethod
+    def _validate_operation_kind(value):
+        """Reject unsupported kind values without including caller data in diagnostics."""
+        if value is not None and (type(value) is not str or value not in {"http", "query", "mutation"}):
+            raise BrowserError('Operation kind must be "http", "query", "mutation" or None.')
 
     @staticmethod
     def _validate_session_header_name(name):
@@ -244,10 +254,10 @@ class BrowserLoginTransport(httpx.BaseTransport):
         return request_body_bytes
 
     def _is_page_read(self, request, request_body_bytes):
-        """Select real GraphQL queries and fail closed when a declared document cannot be classified."""
-        declared = self._operation_kind or request.extensions.get("website_client_operation_kind")
-        if declared is not None and declared not in {"http", "query", "mutation"}:
-            raise BrowserError("Invalid operation kind.")
+        """Use known http/query/mutation metadata, or bounded syntax detection, and reject unclassified GraphQL."""
+        extension_kind = request.extensions.get("website_client_operation_kind")
+        self._validate_operation_kind(extension_kind)
+        declared = self._operation_kind or extension_kind
         if declared == "http":
             return request.method in {"GET", "HEAD", "OPTIONS"}
         if request.method in {"GET", "HEAD", "OPTIONS"}:
@@ -298,66 +308,79 @@ class BrowserLoginTransport(httpx.BaseTransport):
 
     def _fetch_page_read(self, request, request_body_bytes):
         """Send a normal isolated-world fetch tied to the validated signed-in document."""
+        try:
+            self._pin_page_read_document()
+            self._page_read_call(
+                "start",
+                {
+                    "url": str(request.url),
+                    "method": request.method,
+                    "headers": self._page_read_headers(request),
+                    "body": base64.b64encode(request_body_bytes).decode() if request_body_bytes else None,
+                    "timeoutMilliseconds": REQUEST_TIMEOUT_SECONDS * 1000,
+                    "maxResponseBytes": MAX_RESPONSE_BODY_BYTES,
+                },
+            )
+            return self._wait_for_page_read(request)
+        finally:
+            self._close_page_read()
+
+    def _pin_page_read_document(self):
+        """Validate the current frame and pin an isolated object before supplying any request headers."""
         connection = self._session._connection
         frame = connection.call("Page.getFrameTree")["frameTree"]["frame"]
         address = urlsplit(frame["url"])
         if origin(urlunsplit(address._replace(fragment=""))) != self._login_origin:
             raise BrowserError("The signed-in page changed origin. Confirm the application page before reading.")
         world = connection.call("Page.createIsolatedWorld", {"frameId": frame["id"], "worldName": "website-client-read-" + uuid.uuid4().hex})
-        try:
-            self._page_read_source = Path(__file__).with_name("browser_fetch.js").read_text()
-            evaluation = connection.call(
-                "Runtime.callFunctionOn",
-                {
-                    "functionDeclaration": self._page_read_source,
-                    "executionContextId": world["executionContextId"],
-                    "arguments": [{"value": "create"}],
-                    "returnByValue": False,
-                },
-            )
-            # A remote object belongs to this document; navigation invalidates it
-            # instead of reusing a numeric context ID for a replacement page.
-            self._page_read_object = evaluation.get("result", {}).get("objectId")
-            if not isinstance(self._page_read_object, str) or "exceptionDetails" in evaluation:
-                raise BrowserError("The browser could not prepare the page read.")
-            context = self._page_read_call("context")
-            if not isinstance(context, dict) or origin(context.get("origin")) != self._login_origin:
-                raise BrowserError("The signed-in page changed origin. Confirm the application page before reading.")
-            headers = self._page_read_headers(request)
-            self._page_read_call(
-                "start",
-                {
-                    "url": str(request.url),
-                    "method": request.method,
-                    "headers": headers,
-                    "body": base64.b64encode(request_body_bytes).decode() if request_body_bytes else None,
-                    "timeoutMilliseconds": REQUEST_TIMEOUT_SECONDS * 1000,
-                    "maxResponseBytes": MAX_RESPONSE_BODY_BYTES,
-                },
-            )
-            deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
-            while time.monotonic() < deadline:
-                self._session._check()
-                result = self._page_read_call("poll")
-                if not isinstance(result, dict):
-                    raise BrowserError("The browser page read returned an invalid result.")
-                if result.get("error") == "response_too_large":
-                    raise BrowserError("Browser response exceeds the 8 MiB limit.")
-                if result.get("error"):
-                    raise BrowserError("The browser page read was blocked or failed. No fallback request was sent.")
-                if not result.get("pending"):
-                    return self._page_read_response(request, result)
-                connection.pump(timeout=BROWSER_EVENT_POLL_SECONDS)
-            raise BrowserError("Browser endpoint request timed out. No automatic retry occurred.")
-        finally:
-            if self._page_read_object is not None:
-                try:
-                    self._page_read_call("cancel")
-                    connection.call("Runtime.releaseObject", {"objectId": self._page_read_object})
-                except Exception:
-                    pass
-                self._page_read_object = None
-            self._page_read_source = None
+        self._page_read_source = Path(__file__).with_name("browser_fetch.js").read_text()
+        evaluation = connection.call(
+            "Runtime.callFunctionOn",
+            {
+                "functionDeclaration": self._page_read_source,
+                "executionContextId": world["executionContextId"],
+                "arguments": [{"value": "create"}],
+                "returnByValue": False,
+            },
+        )
+        # A remote object belongs to this document; navigation invalidates it
+        # instead of reusing a numeric context ID for a replacement page.
+        self._page_read_object = evaluation.get("result", {}).get("objectId")
+        if not isinstance(self._page_read_object, str) or "exceptionDetails" in evaluation:
+            raise BrowserError("The browser could not prepare the page read.")
+        context = self._page_read_call("context")
+        if not isinstance(context, dict) or origin(context.get("origin")) != self._login_origin:
+            raise BrowserError("The signed-in page changed origin. Confirm the application page before reading.")
+
+    def _wait_for_page_read(self, request):
+        """Poll the pinned fetch within its deadline while preserving cancellation and browser events."""
+        deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            self._session._check()
+            result = self._page_read_call("poll")
+            if not isinstance(result, dict):
+                raise BrowserError("The browser page read returned an invalid result.")
+            if result.get("error") == "response_too_large":
+                raise BrowserError("Browser response exceeds the 8 MiB limit.")
+            if result.get("error"):
+                raise BrowserError("The browser page read was blocked or failed. No fallback request was sent.")
+            if not result.get("pending"):
+                return self._page_read_response(request, result)
+            self._session._connection.pump(timeout=BROWSER_EVENT_POLL_SECONDS)
+        raise BrowserError("Browser endpoint request timed out. No automatic retry occurred.")
+
+    def _close_page_read(self):
+        """Abort any unfinished read and release its isolated reference, including after navigation."""
+        if self._page_read_object is not None:
+            try:
+                self._page_read_call("cancel")
+            except Exception:
+                pass
+            try:
+                self._session._connection.call("Runtime.releaseObject", {"objectId": self._page_read_object})
+            except Exception:
+                pass
+        self._page_read_object = self._page_read_source = None
 
     def _page_read_call(self, method, argument=None):
         """Invoke only the pinned isolated object; navigation invalidates its remote reference."""
