@@ -62,7 +62,7 @@ class PaginationRequestHandler(MessageRequestHandler):
         next_offset = offset + self.site.page_size
         cursor = None
         if next_offset < len(self.site.records):
-            cursor = "c_" + secrets.token_urlsafe(24)
+            cursor = self.site.cursor_prefix + secrets.token_urlsafe(24)
             self.site.cursor_offsets = {cursor: next_offset}
         return {"items": self.site.records[offset:next_offset], "next_cursor": cursor}
 
@@ -78,6 +78,7 @@ class PaginationSite(MessageSite):
         self.message_requests = []
         self.page_requests = []
         self.page_size = 3
+        self.cursor_prefix = "c_"
         self.replace_records("Browser observation")
         Site.__init__(self, root, handler=PaginationRequestHandler)
 
