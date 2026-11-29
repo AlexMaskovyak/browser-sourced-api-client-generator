@@ -1,12 +1,13 @@
 """Standalone HTTPX client runtime for captured operation documents."""
 
 import json
+import re
 from dataclasses import dataclass
 from functools import cache
 from importlib.resources import files
 from types import MappingProxyType
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
 
@@ -33,6 +34,7 @@ class BoundOperation:
     operation: Operation
     method: str
     operation_name_in_url: bool
+    download: "DownloadContract | None" = None
 
     def __post_init__(self):
         """Validate packaged metadata before any transport activity or mutation."""
@@ -43,8 +45,68 @@ class BoundOperation:
             or type(self.operation_name_in_url) is not bool
         ):
             raise ValueError("Invalid operation request metadata.")
+        if self.download is not None and (
+            type(self.download) is not DownloadContract
+            or self.operation.write
+            or len(self.operation.variables) != 1
+            or self.operation.variables[0].name != self.download.variable
+            or self.operation.variables[0].type != "ID!"
+        ):
+            raise ValueError("Downloads require a query and a valid route contract.")
         if self.operation.write and self.method != "POST":
             raise ValueError("Mutation requests cannot use GET.")
+
+
+@dataclass(frozen=True, slots=True)
+class DownloadContract:
+    """Describe one evidenced response URL field and its selected-record PDF route."""
+
+    response_path: tuple[str, str]
+    variable: str
+    path_prefix: str
+    path_suffix: str
+
+    @classmethod
+    def from_dict(cls, value):
+        """Reject unsafe or malformed route metadata before sending any request."""
+        if type(value) is not dict or set(value) != {"responsePath", "variable", "pathPrefix", "pathSuffix"}:
+            raise ValueError("Invalid download metadata.")
+        fields = value["responsePath"]
+        if (
+            not isinstance(fields, list)
+            or len(fields) != 2
+            or any(type(field) is not str or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", field) for field in fields)
+        ):
+            raise ValueError("Invalid download response fields.")
+        variable, prefix, suffix = value["variable"], value["pathPrefix"], value["pathSuffix"]
+        if type(variable) is not str or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", variable):
+            raise ValueError("Invalid download variable.")
+        if type(prefix) is not str or not re.fullmatch(r"/(?:[A-Za-z][A-Za-z_-]{0,31}/)*", prefix):
+            raise ValueError("Invalid download path prefix.")
+        if type(suffix) is not str or not re.fullmatch(r"(?:/[A-Za-z][A-Za-z_-]{0,31})*", suffix):
+            raise ValueError("Invalid download path suffix.")
+        return cls(tuple(fields), variable, prefix, suffix)
+
+    def expected_url(self, endpoint, variables):
+        """Return the only destination allowed for this call's selected record."""
+        record = variables.get(self.variable)
+        if type(record) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", record):
+            raise ValueError("Download record ID must be a plain nonempty identifier.")
+        parts = urlsplit(endpoint)
+        return urlunsplit((parts.scheme, parts.netloc, self.path_prefix + quote(record, safe="") + self.path_suffix, "", ""))
+
+    def response_url(self, endpoint, data, variables):
+        """Require the fresh response URL to match the selected record's exact safe route."""
+        value = data
+        for field in self.response_path:
+            value = value.get(field) if isinstance(value, dict) else None
+        expected = self.expected_url(endpoint, variables)
+        if type(value) is not str or any(character in value for character in "\\\r\n\t"):
+            raise RuntimeError("Download response has no safe URL.")
+        destination = urljoin(endpoint, value)
+        if destination != expected or urlsplit(value).fragment or any(segment in {".", ".."} for segment in value.split("/")):
+            raise RuntimeError("Download URL does not match the selected record's observed route.")
+        return destination
 
 
 @cache
@@ -56,7 +118,9 @@ def contracts(package):
         operations = compile_operations((item["document"],))
         if len(operations) != 1 or operations[0].name != name:
             raise ValueError("Operation metadata does not match its document.")
-        result[name] = BoundOperation(operations[0], item["httpMethod"], item["operationNameInUrl"])
+        result[name] = BoundOperation(
+            operations[0], item["httpMethod"], item["operationNameInUrl"], DownloadContract.from_dict(item["download"]) if "download" in item else None
+        )
     return MappingProxyType(result)
 
 
@@ -118,6 +182,8 @@ class OperationClient:
         bound = self._operations[name]
         operation = bound.operation
         variables = validate_variables(operation, arguments)
+        if bound.download is not None:
+            bound.download.expected_url(self.url, variables)
         # Validate before any transport or browser activity. Missing values have
         # already been omitted by generated methods; explicit None stays null.
         if operation.write and not self.allow_writes:
@@ -147,18 +213,37 @@ class OperationClient:
                     "Endpoint returned a non-success status; no automatic retry occurred.",
                     http_status=response.status_code,
                 )
-            response_chunks = []
-            response_size_bytes = 0
-            for chunk in response.iter_bytes():
-                response_size_bytes += len(chunk)
-                if response_size_bytes > MAX_DOCUMENT_BYTES:
-                    raise RuntimeError("Endpoint response exceeds the 8 MiB limit.")
-                response_chunks.append(chunk)
 
+            response_bytes = read_response_bytes(response)
             try:
-                response_payload = json.loads(b"".join(response_chunks))
+                response_payload = json.loads(response_bytes)
             except Exception:
                 raise RuntimeError("Endpoint returned invalid JSON.") from None
         if not isinstance(response_payload, dict) or response_payload.get("errors") or not isinstance(response_payload.get("data"), dict):
             raise RuntimeError("GraphQL response failed; partial results were not marked successful.")
-        return response_payload["data"]
+        data = response_payload["data"]
+        if bound.download is None:
+            return data
+        return self._download(bound.download.response_url(self.url, data, variables))
+
+    def _download(self, destination):
+        """Fetch one validated selected-record PDF without redirects or retries."""
+        with self.http_client.stream("GET", destination, headers=self.headers, follow_redirects=False) as response:
+            if not 200 <= response.status_code < 300:
+                raise OperationError("Download returned a non-success status; no automatic retry occurred.", http_status=response.status_code)
+            if response.status_code != 200 or "content-range" in response.headers:
+                raise RuntimeError("Download did not return a complete PDF.")
+            if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/pdf":
+                raise RuntimeError("Download did not return a PDF.")
+            return read_response_bytes(response)
+
+
+def read_response_bytes(response):
+    """Read decoded response bytes once within the shared 8 MiB memory limit."""
+    chunks, size_bytes = [], 0
+    for chunk in response.iter_bytes():
+        size_bytes += len(chunk)
+        if size_bytes > MAX_DOCUMENT_BYTES:
+            raise RuntimeError("Endpoint response exceeds the 8 MiB limit.")
+        chunks.append(chunk)
+    return b"".join(chunks)

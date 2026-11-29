@@ -317,8 +317,8 @@ def bind_input_arguments(function, data):
     return arguments
 
 
-def enter_browser_transport(stack, options, operation):
-    """Open a one-request authenticated browser transport only when --login is selected."""
+def enter_browser_transport(stack, options, operation, download_url):
+    """Open a browser for the endpoint and, when present, its selected PDF."""
     if not options.login:
         return None
     from .session_http import BrowserLoginTransport
@@ -331,6 +331,7 @@ def enter_browser_transport(stack, options, operation):
             options.browser or "chrome",
             options.browser_path,
             options.session_header,
+            download_url=download_url,
         )
     )
 
@@ -368,7 +369,8 @@ def execute_operation(options, operation, function, arguments, headers, state):
     Set request uncertainty immediately before method invocation. ExitStack closes
     owned resources on success, cancellation and failure before result serialization."""
     with ExitStack() as stack:
-        transport = enter_browser_transport(stack, options, operation)
+        download_url = validate_graphql_inputs(options, operation, arguments)
+        transport = enter_browser_transport(stack, options, operation, download_url)
         client = enter_generated_client(stack, options, operation, headers, transport)
         state.started = True
         if operation["kind"] == "openapi":
@@ -384,6 +386,26 @@ def execute_operation(options, operation, function, arguments, headers, state):
 
         method = getattr(client, operation["method"])
         return method(**arguments)
+
+
+def validate_graphql_inputs(options, operation, arguments):
+    """Validate captured GraphQL inputs and scope browser login to the selected file."""
+    if operation["kind"] != "graphql-operation":
+        return None
+
+    from .operation_runtime import validate_arguments
+
+    variables = validate_arguments(__package__, options.operation, arguments)
+    if not operation.get("download"):
+        return None
+    if not options.output:
+        raise ValueError("Downloads require --output with a new filename")
+    if not options.login or operation["write"]:
+        return None
+
+    from .operation_runtime import DownloadContract
+
+    return DownloadContract.from_dict(operation["download"]).expected_url(options.url, variables)
 
 
 def write_result(result, output_path):
@@ -458,10 +480,6 @@ def main(args=None):
         data = read_input_json(options.input)
         headers = read_runtime_headers(options.headers_stdin)
         arguments = bind_input_arguments(function, data)
-        if operation["kind"] == "graphql-operation":
-            from .operation_runtime import validate_arguments
-
-            validate_arguments(__package__, options.operation, arguments)
         result = execute_operation(options, operation, function, arguments, headers, state)
         write_result(result, options.output)
         return 0

@@ -17,6 +17,7 @@ from graphql.language.visitor import Visitor, visit
 from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
 from .graphql_approvals import AUTH_OPERATION, ApprovalCapture, approval_candidate
+from .graphql_downloads import DownloadCapture
 from .operation_contracts import MAX_DOCUMENT_TOKENS
 
 MAX_CAPTURE_BODY_BYTES = 1024 * 1024
@@ -274,6 +275,7 @@ class Discovery:
         self.graphql_endpoints = set()
         self.collection_ids = {}
         self._approvals = ApprovalCapture()
+        self._downloads = DownloadCapture()
         self.omitted = 0
         self.failures = 0
         self.capture_failures = 0
@@ -424,6 +426,7 @@ class Discovery:
             )
             if graphql and graphql["document"]:
                 self._approvals.observe(graphql, payload, body, status, base + path, request["url"], endpoint, safe_request)
+            self._downloads.observe(graphql, payload, body, status, request["url"], method, response_mime, endpoint, response.get("headers", []))
             if 200 <= status < 300:
                 self._record_response_definition(request["url"], response_mime, body, raw)
         except Exception:
@@ -473,6 +476,7 @@ class Discovery:
     def har_text(self):
         """Serialize sanitized exchanges after resolving observed business approval pairs."""
         self._approvals.publish(self.documents, self.document_sources)
+        self._downloads.publish()
         return (
             json.dumps(
                 {
@@ -498,6 +502,7 @@ class Discovery:
         do not conflict; inferred shapes never claim complete or live-verified coverage.
         """
         self._approvals.publish(self.documents, self.document_sources)
+        self._downloads.publish()
         endpoints = list(self.endpoints.values())
         groups = {}
         for endpoint in endpoints:
