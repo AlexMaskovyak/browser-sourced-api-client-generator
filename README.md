@@ -118,7 +118,7 @@ The script signs in to a disposable site, installs its generated client, changes
 
 To sign in as a demo employee, start the Docker sites and get the disposable account for the site you want to open. In Chrome, enter that account's username, password and verification code. You can then view expenses, submit one after confirmation and download paystubs. [Start the sites and get the sign-in details](tests/README.md#open-both-sites-yourself)
 
-To test both sites in Chromium, run `./scripts/test-payroll-sites.sh` from the repository root with Docker running. [See what the payroll tests check](tests/README.md#verify-the-payroll-websites)
+With Docker running, use `./scripts/test-payroll-sites.sh` from the repository root to check the websites and the clients generated from them. Use `--sites` for the browser workflows or `--clients` for the installed Python and CLI workflows. [See what the payroll tests check](tests/README.md#verify-the-payroll-websites-and-generated-clients)
 
 ## Capture your own site
 

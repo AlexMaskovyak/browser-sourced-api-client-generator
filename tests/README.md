@@ -25,15 +25,25 @@ For the message-client milestone, start Docker and run `./scripts/test-message-s
    a setup failure does not establish that installed pagination works. Test failures
    return a nonzero status; do not treat a printed proof alone as a pass.
 
-## Verify the payroll websites
+## Verify the payroll websites and generated clients
 
-Start Docker. From the repository root, run:
+Start Docker and run the payroll checks from the repository root:
 
 ```sh
 ./scripts/test-payroll-sites.sh
 ```
 
-The first build downloads dependencies. The tests run Chromium and the websites in a disposable container with external networking disabled. The fixture creates the test credentials. Look for passing cases for both REST and GraphQL. On failure, inspect the first failed assertion for that protocol. The [fixture contract](acceptance/payroll_site/README.md) describes the API operations and independent backend checks.
+The first build downloads dependencies. The checks run against disposable employee accounts with external networking disabled. Choose a smaller run when you need to locate a failure.
+
+| Run | Behavior under test |
+| --- | --- |
+| `./scripts/test-payroll-sites.sh --sites` | Chromium can complete the employee workflows through each website. |
+| `./scripts/test-payroll-sites.sh --clients` | The generator can capture those workflows and its installed Python package and CLI can perform them. |
+| `./scripts/test-payroll-sites.sh` | Runs both sets of checks. |
+
+The client tests compare each result with the running backend. They check both expense pages, details for a different expense, confirmation before creating a record, the paystub list and the selected PDF's bytes. The full capture includes a confirmed expense and a PDF download. The smaller `rest-reads` capture covers only expense and paystub reads. A failure to generate the full package blocks its installed checks even if the smaller package works. Check the reported generation error first. A successful website check alone covers only the browser workflow.
+
+The website suite also checks these actions. [Read its fixture contract](acceptance/payroll_site/README.md).
 
 | Action in the browser | What the test checks |
 | --- | --- |
