@@ -45,7 +45,9 @@ def capture_manifest(discovery, files) -> Manifest:
             sources = locations(discovery.definition_sources.get((kind.value, sha256(graphql_schema(content))), ()))
         elif name.startswith("operations") and name.endswith(".graphql"):
             kind = Kind.GRAPHQL_OPERATIONS
-            key = sha256(content.rstrip("\n"))
+            key = sha256(content)
+            if key not in discovery.document_sources and key not in discovery.document_declarations:
+                key = sha256(content.rstrip("\n"))
             sources = locations(discovery.document_sources.get(key, ()))
             declarations = locations(discovery.document_declarations.get(key, ()))
             source = Source.CAPTURED if sources else Source.FRONTEND

@@ -7,7 +7,7 @@ from enum import StrEnum
 from .browser import BrowserError
 from .discovery_manifest.model import observed_endpoint
 from .discovery_manifest.records import Kind, Manifest
-from .operation_runtime import DownloadContract
+from .operation_runtime import DEFAULT_POST_FIELDS, DownloadContract, validate_post_fields
 
 
 class RequestMethod(StrEnum):
@@ -22,17 +22,23 @@ class RequestStyle:
     """HTTP conventions observed for one named operation at an exact endpoint.
 
     Without capture evidence, use POST with operationName in the JSON body only.
-    observed distinguishes that default from a convention seen on the wire."""
+    observed distinguishes that default from a convention seen on the wire.
+    post_fields keeps only observed standard body names, including omissions."""
 
     method: RequestMethod = RequestMethod.POST
     operation_name_in_url: bool = False
     observed: bool = False
     download: dict | None = None
+    post_fields: tuple[str, ...] = DEFAULT_POST_FIELDS
 
     def __post_init__(self):
         """Keep raw JSON strings and truthy substitutes outside the typed contract."""
         if type(self.method) is not RequestMethod or type(self.operation_name_in_url) is not bool or type(self.observed) is not bool:
             raise BrowserError("Invalid operation request style.")
+        try:
+            validate_post_fields(self.post_fields)
+        except ValueError as error:
+            raise BrowserError(str(error)) from None
         if self.download is not None:
             DownloadContract.from_dict(self.download)
 
@@ -75,11 +81,15 @@ def request_styles(manifest: Manifest, endpoint: str) -> dict[str, RequestStyle]
                 raise BrowserError("Captured query parameter names must be strings.")
             download = item.get("download") if operation.get("kind") == "query" else None
             download_observations.setdefault(name, []).append(download)
+            fields = operation.get("postFields", list(DEFAULT_POST_FIELDS))
+            if type(fields) is not list:
+                raise BrowserError("Captured POST field names must be a list.")
             candidate = RequestStyle(
                 RequestMethod(item["method"]),
                 "operationName" in parameters,
                 True,
                 download,
+                tuple(fields),
             )
             prior = styles.get(name)
             # A query can be observed using both verbs. Prefer POST so generated

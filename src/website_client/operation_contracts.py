@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from graphql import GraphQLBoolean, GraphQLFloat, GraphQLID, GraphQLInt, GraphQLString, parse, parse_type, print_ast, value_from_ast_untyped
+from graphql.language import TokenKind
 from graphql.language.ast import Node
 
 MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
@@ -140,7 +141,7 @@ def compile_operations(sources: tuple[str, ...]) -> tuple[Operation, ...]:
     """Resolve fragments per source, deduplicate equivalent operations, fail closed."""
     if not sources or sum(len(text.encode()) for text in sources) > MAX_DOCUMENT_BYTES:
         raise ValueError("Operation documents are missing or exceed the 8 MiB limit.")
-    operations = {}
+    operations, signatures = {}, {}
     for source in sources:
         try:
             document = parse(source, max_tokens=MAX_DOCUMENT_TOKENS)
@@ -183,7 +184,11 @@ def compile_operations(sources: tuple[str, ...]) -> tuple[Operation, ...]:
             for item in nodes(definition):
                 if item.kind == "fragment_spread":
                     visit(item.name.value)
-            parts = [definition] + [fragments[name] for name in sorted(reached)]
+            parts = [
+                part
+                for part in document.definitions
+                if part is definition or (part.kind == "fragment_definition" and part.name.value in reached and part is fragments[part.name.value])
+            ]
             used = {item.name.value for part in parts for item in nodes(part) if item.kind == "variable"}
             variables, names, parameters = [], set(), set()
             # graphql-core 3.2 uses an empty tuple for absent variables; 3.3 can
@@ -213,7 +218,7 @@ def compile_operations(sources: tuple[str, ...]) -> tuple[Operation, ...]:
                 raise ValueError("Undefined GraphQL variable.")
             if names - used:
                 raise ValueError("Unused GraphQL variable.")
-            text = "\n\n".join(print_ast(part) for part in parts) + "\n"
+            text = document_text(document, parts)
             operation = Operation(
                 definition.name.value,
                 method_name(definition.name.value),
@@ -221,16 +226,49 @@ def compile_operations(sources: tuple[str, ...]) -> tuple[Operation, ...]:
                 text,
                 tuple(variables),
             )
-            prior = operations.get(operation.name)
-            if prior is not None and prior != operation:
+            signature = tuple(sorted(print_ast(part) for part in parts))
+            if operation.name in signatures and signatures[operation.name] != signature:
                 raise ValueError("Conflicting GraphQL operation definitions.")
-            operations[operation.name] = operation
+            signatures[operation.name] = signature
+            operations.setdefault(operation.name, operation)
     if not operations:
         raise ValueError("No named GraphQL operations were supplied.")
     result = tuple(operations[name] for name in sorted(operations))
     if len({item.method for item in result}) != len(result):
         raise ValueError("GraphQL operation names collide as Python method names.")
     return result
+
+
+def document_text(document, definitions=None):
+    """Retain source syntax and definition order while removing comments and excluded definitions.
+
+    Source locations come from the parsed document. Removing complete ranges avoids
+    copying private comments without changing the remaining GraphQL tokens.
+    """
+    source = document.loc.source.body
+    selected_ids = {id(part) for part in (document.definitions if definitions is None else definitions)}
+    selected = [part for part in document.definitions if id(part) in selected_ids]
+    complete = len(selected) == len(document.definitions)
+    ranges = [(0, len(source))] if complete else [(part.loc.start, part.loc.end) for part in selected]
+    comments = []
+    token = document.loc.start_token
+    while token is not None:
+        if token.kind is TokenKind.COMMENT:
+            comments.append((token.start, token.end))
+        token = token.next
+    parts = []
+    for start, end in ranges:
+        segments, position = [], start
+        for comment_start, comment_end in comments:
+            if comment_start < start or comment_end > end:
+                continue
+            segments.append(source[position:comment_start])
+            position = comment_end
+        segments.append(source[position:end])
+        parts.append("".join(segments))
+    # Filtering drops unrelated definitions and their surrounding trivia so a
+    # shared large whitespace gap cannot be copied into every emitted operation.
+    return "".join(parts) if complete else "\n\n".join(parts) + "\n"
 
 
 def validate_value(value: Any, type_node):

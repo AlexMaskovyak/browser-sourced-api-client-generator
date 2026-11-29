@@ -18,7 +18,7 @@ from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
 from .graphql_approvals import AUTH_OPERATION, ApprovalCapture, approval_candidate
 from .graphql_downloads import DownloadCapture
-from .operation_contracts import MAX_DOCUMENT_TOKENS
+from .operation_contracts import MAX_DOCUMENT_TOKENS, document_text
 
 MAX_CAPTURE_BODY_BYTES = 1024 * 1024
 ENDPOINT_ID_HEX_CHARACTERS = 12
@@ -215,14 +215,19 @@ def operation(payload, *, include_authorization_candidate=False):
                 return None
         checker = LiteralCheck()
         visit(document, checker)
+        selected_definitions = None
         if any(item is not selected and AUTH_OPERATION.search(item.name.value) for item in operations):
-            document = separate_operations(document)[selected.name.value]
-        return {
+            selected_definitions = separate_operations(document)[selected.name.value].definitions
+        declaration = {
             "name": selected.name.value,
             "kind": selected.operation.value,
-            "document": None if checker.found else print_ast(document),
+            "document": None if checker.found else document_text(document, selected_definitions),
             "variables": {item.variable.name.value: print_ast(item.type) for item in selected.variable_definitions},
         }
+        fields = [key for key in payload if key in {"operationName", "query", "variables"}]
+        if "query" in fields:
+            declaration["postFields"] = fields
+        return declaration
     except Exception:
         return None
 
@@ -390,6 +395,8 @@ class Discovery:
                     if graphql and not authorization_candidate
                     else redact(payload)
                 )
+                if graphql and not authorization_candidate and "postFields" in graphql:
+                    safe_payload = {field: safe_payload[field] for field in graphql["postFields"]}
                 safe_request["postData"] = {"mimeType": "application/json", "text": json.dumps(safe_payload)}
             elif post.get("text"):
                 safe_request["_bodyOmitted"] = True
@@ -545,7 +552,7 @@ class Discovery:
             # A document may contain multiple operations and shared fragments.
             # Preserve distinct documents separately to avoid duplicate definitions.
             for index, text in enumerate(self.documents.values(), 1):
-                files[f"operations-{index:04}.graphql"] = text + "\n"
+                files[f"operations-{index:04}.graphql"] = text
                 for definition in parse(text).definitions:
                     key = (definition.kind, definition.name.value)
                     if key in combined and print_ast(combined[key]) != print_ast(definition):

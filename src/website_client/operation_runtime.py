@@ -14,6 +14,7 @@ import httpx
 from .operation_contracts import MAX_DOCUMENT_BYTES, Operation, compile_operations, validate_variables
 
 REQUEST_TIMEOUT_SECONDS = 30
+DEFAULT_POST_FIELDS = ("operationName", "query", "variables")
 
 UNSET = object()
 
@@ -35,6 +36,7 @@ class BoundOperation:
     method: str
     operation_name_in_url: bool
     download: "DownloadContract | None" = None
+    post_fields: tuple[str, ...] = DEFAULT_POST_FIELDS
 
     def __post_init__(self):
         """Validate packaged metadata before any transport activity or mutation."""
@@ -45,6 +47,7 @@ class BoundOperation:
             or type(self.operation_name_in_url) is not bool
         ):
             raise ValueError("Invalid operation request metadata.")
+        validate_post_fields(self.post_fields)
         if self.download is not None and (
             type(self.download) is not DownloadContract
             or self.operation.write
@@ -55,6 +58,18 @@ class BoundOperation:
             raise ValueError("Downloads require a query and a valid route contract.")
         if self.operation.write and self.method != "POST":
             raise ValueError("Mutation requests cannot use GET.")
+
+
+def validate_post_fields(fields):
+    """Require a unique standard-field tuple containing the query before any request."""
+    if (
+        type(fields) is not tuple
+        or any(type(field) is not str for field in fields)
+        or "query" not in fields
+        or len(set(fields)) != len(fields)
+        or not set(fields) <= set(DEFAULT_POST_FIELDS)
+    ):
+        raise ValueError("POST fields must be unique standard GraphQL names containing query.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,8 +133,15 @@ def contracts(package):
         operations = compile_operations((item["document"],))
         if len(operations) != 1 or operations[0].name != name:
             raise ValueError("Operation metadata does not match its document.")
+        fields = item.get("postFields", list(DEFAULT_POST_FIELDS))
+        if type(fields) is not list:
+            raise ValueError("Packaged POST field names must be a list.")
         result[name] = BoundOperation(
-            operations[0], item["httpMethod"], item["operationNameInUrl"], DownloadContract.from_dict(item["download"]) if "download" in item else None
+            operations[0],
+            item["httpMethod"],
+            item["operationNameInUrl"],
+            DownloadContract.from_dict(item["download"]) if "download" in item else None,
+            tuple(fields),
         )
     return MappingProxyType(result)
 
@@ -206,7 +228,10 @@ class OperationClient:
                 "variables": json.dumps(variables, allow_nan=False),
             }
         else:
-            options["json"] = payload
+            body = {field: payload[field] for field in bound.post_fields}
+            if variables and "variables" not in body:
+                body["variables"] = variables
+            options["json"] = body
         with self.http_client.stream(bound.method, url, **options) as response:
             if not 200 <= response.status_code < 300:
                 raise OperationError(
