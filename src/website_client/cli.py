@@ -39,9 +39,9 @@ def main(args=None):
     discover = commands.add_parser(
         "discover",
         help="Find schemas or capture traffic after login, or import a HAR offline.",
-        description="Save a sanitized HAR, endpoint evidence, GraphQL operations and inferred OpenAPI. "
-        "Actual OpenAPI and introspection responses are validated separately. "
-        "Manual capture never replays traffic. --auto sends definition reads after login.",
+        description="With --url, sign in and press Enter in the terminal. For manual capture, reload the page, "
+        "browse in the same tab, then press Enter again to save and close. For automatic capture, "
+        "choose --auto or --explore. With --har, read a saved browser network archive offline.",
     )
     source = discover.add_mutually_exclusive_group(required=True)
     source.add_argument("--url", help="HTTPS website to open for manual login, then capture.")
@@ -58,7 +58,7 @@ def main(args=None):
     discover.add_argument(
         "--auto",
         action="store_true",
-        help="After login, reload and find service definitions automatically. Sends schema GETs and read-only GraphQL introspection queries.",
+        help="Scan the starting page. Reload it, observe its requests, check for API definitions, then save and close automatically.",
     )
     discover.add_argument(
         "--max-probes",
@@ -79,7 +79,7 @@ def main(args=None):
     discover.add_argument(
         "--explore",
         action="store_true",
-        help="Walk pages, menus, tabs and pagination algorithmically, inventory forms and loaded frontend operations, then discover schemas. Implies --auto; no model or API key.",
+        help="Follow eligible links and controls without submitting forms. When the walk ends, check for API definitions, then save and close automatically.",
     )
     discover.add_argument("--max-pages", type=int, help="Exploration page limit, 1 to 100 (default 20).")
     discover.add_argument(

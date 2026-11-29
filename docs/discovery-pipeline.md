@@ -51,7 +51,7 @@ Replace example website addresses with the actual website before using discovery
 
 ## Discover, inspect and generate
 
-1. Read the website and save its discovery results:
+1. Choose how to browse. Follow [the three capture options](../README.md#start-here-website-to-client) to record your own clicks, scan one page, or explore linked pages. This example explores linked pages:
 
    ```sh
    poetry run website-client discover --url https://app.example.com --explore --output ./captures/walk
@@ -81,7 +81,7 @@ Replace example website addresses with the actual website before using discovery
 
    If several APIs are ready, add `--service` followed by the chosen ID from step
    2. Generation creates a Python project and `generation.json` with input hashes
-   and producer history. Follow [client installation and usage](../README.md#run-a-generated-client)
+   and producer history. Follow [client installation and usage](browser-commands.md#run-a-generated-client)
    to install it. Calling its API commands requires fresh runtime authentication.
 
 You can also pass the saved manifest directly to `generate`; it normalizes first.
@@ -136,7 +136,7 @@ Help lists the actual endpoint commands and whether each reads or writes. Use
 one listed name with `--help` to see its required JSON fields and URL options.
 That operation name and its input fields depend on the API you discovered, so a
 universal executable service command cannot be supplied here. Follow
-[generated client login](../README.md#log-into-a-generated-client) when ready to
+[generated client login](browser-commands.md#log-into-a-generated-client) when ready to
 send a real request. Each browser-authenticated operation opens a fresh login;
 the discovery session is not retained. Return to the generator root before
 running the pipeline commands below.
