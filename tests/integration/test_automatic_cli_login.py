@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(not DOCKER_CHROMIUM.is_file(), reason="Requires 
 FIXTURES = REPOSITORY / "tests" / "fixtures"
 RECORDS_VIEW = "/records"
 API_PATH = "/record-api?operationName=ReadRecords"
-REDIRECT_TARGET = "/unexpected-post"
+REDIRECT_TARGET = "/unexpected-request"
 
 
 @pytest.mark.parametrize("login_path", ["/login", "/app"], ids=["login-page", "discovery-entry"])
@@ -43,15 +43,16 @@ def test_installed_read_finishes_after_mfa_without_terminal_or_navigation(instal
     assert direct["ids"] == expected_ids
 
 
-def test_installed_read_stops_when_browser_sample_redirects(installed_records_cli, tmp_path):
-    """A 307 during the native sample must reach neither the redirect target nor the direct read."""
+@pytest.mark.parametrize("redirect_status", [307, 303])
+def test_installed_read_stops_when_browser_sample_redirects(installed_records_cli, tmp_path, redirect_status):
+    """A redirected sample must reach neither its destination nor the direct read, even if Chrome changes the method."""
     site, executable = installed_records_cli
-    site.redirect_sample = True
+    site.redirect_status = redirect_status
     login_url = site.url.removesuffix("/app") + "/login"
 
     result = sign_in_without_terminal_input(read_arguments(executable, site, login_url), site, tmp_path)
 
-    assert site.redirect_posts == 0, "The browser must stop the redirected POST before the destination"
+    assert site.redirect_requests == [], "The browser must stop every redirected request before its destination"
     assert result.returncode != 0
     assert not result.stdout
     assert site.counts == {"password": 1, "mfa": 1, "app": 1}
@@ -183,6 +184,16 @@ def records_site(tmp_path):
     class RecordHandler(SiteRequestHandler):
         """Require the secure session cookie and the authenticated view's fresh context value."""
 
+        def parse_request(self):
+            """Record every request to the redirect destination regardless of HTTP method."""
+            if not super().parse_request():
+                return False
+            if self.path != REDIRECT_TARGET:
+                return True
+            self.site.redirect_requests.append(self.command)
+            self.send_error(409)
+            return False
+
         def do_GET(self):
             """Let only authenticated viewers load the records page and its script."""
             if self.path not in {RECORDS_VIEW, "/records.js"}:
@@ -205,10 +216,6 @@ def records_site(tmp_path):
 
         def do_POST(self):
             """Log each endpoint call and change the authoritative result after the browser sample."""
-            if self.path == REDIRECT_TARGET:
-                self.site.redirect_posts += 1
-                self.send_error(409)
-                return
             if self.path != API_PATH:
                 return super().do_POST()
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -220,8 +227,8 @@ def records_site(tmp_path):
                 return self.send_json({"errors": [{"message": "Writes disabled"}]}, 405)
             if not authorized:
                 return self.send_json({"errors": [{"message": "Read rejected"}]}, 403)
-            if browser and self.site.redirect_sample:
-                self.send_response(307)
+            if browser and self.site.redirect_status is not None:
+                self.send_response(self.site.redirect_status)
                 self.send_header("Location", REDIRECT_TARGET)
                 self.end_headers()
                 return
@@ -237,6 +244,6 @@ def records_site(tmp_path):
     site.attempt_write = False
     site.api_receipts = []
     site.record_visits = 0
-    site.redirect_sample = False
-    site.redirect_posts = 0
+    site.redirect_status = None
+    site.redirect_requests = []
     return closing(site)
