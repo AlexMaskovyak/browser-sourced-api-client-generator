@@ -1,0 +1,63 @@
+"""Add local write permission before the upstream OpenAPI request builders run."""
+
+import ast
+from pathlib import Path
+
+from .browser import BrowserError
+
+TEMPLATES = Path(__file__).with_name("templates")
+
+
+def configure_openapi_writes(project, package, operations):
+    """Keep upstream constructors and HTTP code while guarding both write paths."""
+    module = project / package
+    add_client_write_option(module / "client.py")
+    (module / "_openapi_request.py").write_text((TEMPLATES / "openapi_request.py.tmpl").read_text())
+    for operation in operations.values():
+        if operation["write"]:
+            path = project.joinpath(*operation["module"].split(".")).with_suffix(".py")
+            guard_endpoint_request_builders(path)
+
+
+def add_client_write_option(path):
+    """Add keyword-only permission to both upstream attrs clients or reject changes."""
+    source = path.read_text()
+    classes = [node for node in ast.parse(source).body if isinstance(node, ast.ClassDef) and node.name in {"Client", "AuthenticatedClient"}]
+    fields = [field for node in classes for field in node.body if isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name)]
+    base_fields = [field for field in fields if field.target.id == "_base_url"]
+    if len(classes) != 2 or len(base_fields) != 2 or any(field.target.id == "allow_writes" for field in fields):
+        raise BrowserError("Upstream OpenAPI client classes changed; no client was published.")
+    lines = source.splitlines(keepends=True)
+    permission_field = (TEMPLATES / "openapi_client_fields.py.tmpl").read_text()
+    for field in sorted(base_fields, key=lambda node: node.lineno, reverse=True):
+        lines.insert(field.lineno - 1, permission_field)
+    path.write_text("from attrs.validators import instance_of\n" + "".join(lines))
+
+
+def guard_endpoint_request_builders(path):
+    """Wrap actual sync and async builder calls without changing their arguments."""
+    source = path.read_text()
+    functions = [
+        node
+        for node in ast.parse(source).body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in {"sync_detailed", "asyncio_detailed"}
+    ]
+    calls = [
+        node
+        for function in functions
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_get_kwargs"
+    ]
+    if len(functions) != 2 or len(calls) != 2:
+        raise BrowserError("Upstream OpenAPI request builders changed; no client was published.")
+    lines = source.splitlines(keepends=True)
+    for call in sorted(calls, key=lambda node: (node.lineno, node.col_offset), reverse=True):
+        line_index = call.func.lineno - 1
+        line = lines[line_index]
+        end = call.func.end_col_offset
+        if line[end : end + 1] != "(":
+            raise BrowserError("Upstream OpenAPI request call syntax changed; no client was published.")
+        remaining = line[end + 1 :]
+        separator = ("," if remaining.startswith("\n") else ", ") if call.args or call.keywords else ""
+        lines[line_index] = line[: call.func.col_offset] + "_openapi_request.build_request(_get_kwargs, client" + separator + remaining
+    path.write_text("from ... import _openapi_request\n" + "".join(lines))

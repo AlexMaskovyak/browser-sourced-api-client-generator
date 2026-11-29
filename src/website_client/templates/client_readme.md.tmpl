@@ -31,8 +31,18 @@ sign-in. Ctrl+C cancels. Browser session state is not saved or printed. As an
 alternative to browser login, `--headers-stdin` accepts temporary headers as a JSON
 object. Do not combine the two authentication methods.
 
-Writes require `--confirm-write` followed by the exact operation name. Requests
-are never retried automatically. Use `--output NEW_FILE` to save a result privately.
+The OpenAPI Python client refuses writes by default. After you confirm a change,
+create a client for that work with
+`Client(base_url=base_url, headers=headers, allow_writes=True)`. Pass it as the
+`client` argument to the generated write operation.
+
+Permission lasts for the life of that client. The service can also require
+approval. For example, if it issues a confirmation token, call its authorization
+operation first and submit the token with the write using the same session.
+Use `openapi.json` to find the operation names and request fields for your service.
+
+For the CLI, pass `--confirm-write` followed by the exact operation name.
+Requests are never retried automatically. Use `--output NEW_FILE` to save a result privately.
 
 For an inferred REST PDF download, find the GET path with an `application/pdf`
 response in `openapi.json`. Its `operationId` names the CLI command. Use that

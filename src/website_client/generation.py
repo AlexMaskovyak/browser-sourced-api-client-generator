@@ -21,6 +21,7 @@ from graphql import build_schema, parse, print_ast, validate
 from .browser import BrowserError
 from .definitions import graphql_schema, openapi_document, openapi_operations, read_document
 from .discovery import new_output
+from .openapi_generation import configure_openapi_writes
 
 GENERATOR_TIMEOUT_SECONDS = 120
 PRIVATE_DIRECTORY_MODE = 0o700
@@ -206,6 +207,7 @@ def generate_openapi_project(stage, name, package, source):
         stage,
     )
     operations = operation_metadata(project, package)
+    configure_openapi_writes(project, package, operations)
     if not operations and openapi_operations(spec):
         raise BrowserError("No callable OpenAPI operations were generated for the declared endpoints.")
     write_json(project / "openapi.json", spec)
