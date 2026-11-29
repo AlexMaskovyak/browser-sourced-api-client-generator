@@ -297,3 +297,28 @@ Reads with response status details wait for those details before returning data.
    the returned records and their order with one authenticated HTTP request.
    Run the full Docker suite and contributor checks before handoff. This
    milestone uses only synthetic data and leaves GitHub merge to the owner.
+
+## Fetch a captured GraphQL read after a fresh Chrome sign-in
+
+1. Use a synthetic HTTPS site to exercise the regular `discover --url` workflow.
+   The tester signs in, completes MFA, starts recording on the dashboard, and
+   opens the read view. The resulting installed wheel must accept the ordinary
+   `--login` command with stdin closed. Its user fills only the browser sign-in
+   and MFA forms. Record the baseline failure before changing runtime code.
+2. Record the confirmed post-login page and the page that initiated a successful
+   parameterless GraphQL query. Export only safe same-origin page paths without
+   account identifiers, query parameters or fragments. Associate those paths with
+   the selected operation in the generated package. Ambiguous or missing page
+   evidence leaves the existing login instructions in effect.
+3. For an eligible installed read, wait for the recorded landing page in the
+   Chrome window the client launches. Open the recorded read view once, observe
+   its exact successful query, collect the session in memory, and close that
+   Chrome window. Send the generated request over Python HTTPS with normal TLS
+   checks and no automatic retries. Return only the direct API response. Keep
+   the explicit existing-browser and manual login workflows available.
+4. Exercise the installed wheel against current synthetic backend records,
+   including ordered IDs, zero API reads before MFA, one application query
+   and one direct request after MFA, and no writes. Verify cancellation,
+   authentication timeout, invalid page evidence and the legacy login behavior.
+   Update the calling instructions and run the full relevant Docker suite
+   before handoff. The caller supplies live credentials only to the website.

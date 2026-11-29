@@ -287,3 +287,21 @@ attachment. A capture or HTTP failure ends the call. Correct the selected tab,
 Chrome attachment permission or expired sign-in before starting another
 capture. Existing browser-backed requests and mutation confirmation use their
 own transports and permissions.
+
+### Fresh browser sign-in for a captured GraphQL read
+
+The browser capture records the application page the user confirms after sign-in
+and the page that issues a successful query. Discovery keeps only safe page paths
+on the application origin. The generated operation stores those paths alongside
+the existing request format. The original capture remains the source of request
+evidence, and the generated request builder still owns serialization.
+
+The CLI launches and owns a temporary Chrome profile. The user enters credentials
+and completes verification on the website. The client waits for the recorded
+landing page and opens the recorded read view once. After the page sends the exact
+generated query successfully, the client keeps the observed session in memory
+and closes Chrome. The existing one-request HTTPS transport returns the direct
+API response. Any failed stage stops the call without retrying the API. Closing
+the window or cancelling causes the client to release Chrome and its temporary
+profile. Reads without sufficient page evidence continue to use the manual
+browser flow, as do writes and downloads.
