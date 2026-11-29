@@ -134,6 +134,27 @@ def test_generated_methods_send_exact_requests_and_guard_mutations(tmp_path, mon
     assert_generated_cli_help_and_write_confirmation(output)
 
 
+def test_closed_handoff_client_cannot_attach_to_chrome(tmp_path, monkeypatch):
+    """A closed generated client rejects a handoff before opening a browser attachment."""
+    output = tmp_path / "client"
+    source = manifest(tmp_path, "query ListRecords { records { id } }")
+    generate_bundle(source, output, "closed-handoff-client")
+    monkeypatch.syspath_prepend(str(output))
+    module = importlib.import_module("closed_handoff_client.client")
+    handoff = importlib.import_module("closed_handoff_client.session_handoff")
+
+    def unexpected_capture(**_options):
+        """Fail the test if the closed client tries to attach to Chrome."""
+        pytest.fail("A closed client attempted a Chrome handoff")
+
+    monkeypatch.setattr(handoff.BrowserSessionHandoff, "capture", unexpected_capture)
+    client = module.Client("https://example.test/graphql", browser_handoff=True, login_url="https://example.test/app", profile_directory=tmp_path)
+    client.close()
+
+    with pytest.raises(RuntimeError, match="client has been closed"):
+        client.list_records()
+
+
 def test_operation_only_import_normalize_generate_pipe(tmp_path):
     """Operation documents pass through import, normalization, and generation using standard-input pipes."""
     cli = [sys.executable, "-m", "website_client.cli"]

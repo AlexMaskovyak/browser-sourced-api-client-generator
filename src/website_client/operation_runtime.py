@@ -253,6 +253,8 @@ class OperationClient:
         with ExitStack() as stack:
             client = self.http_client
             if self._handoff is not None:
+                if client.is_closed:
+                    raise RuntimeError("Cannot send a request, as the client has been closed.")
                 from .session_handoff import BrowserSessionHandoff
 
                 login_url, profile_directory = self._handoff
