@@ -19,6 +19,7 @@ from .definitions import graphql_schema, openapi_document
 from .graphql_approvals import AUTH_OPERATION, ApprovalCapture, approval_candidate
 from .graphql_downloads import DownloadCapture
 from .operation_contracts import MAX_DOCUMENT_TOKENS, document_text
+from .operation_requests import sanitized_graphql_body
 
 MAX_CAPTURE_BODY_BYTES = 1024 * 1024
 ENDPOINT_ID_HEX_CHARACTERS = 12
@@ -390,14 +391,8 @@ class Discovery:
                 "bodySize": -1,
             }
             if payload is not None:
-                safe_payload = (
-                    {"operationName": graphql["name"], "query": graphql["document"], "variables": {}}
-                    if graphql and not authorization_candidate
-                    else redact(payload)
-                )
-                if graphql and not authorization_candidate and "postFields" in graphql:
-                    safe_payload = {field: safe_payload[field] for field in graphql["postFields"]}
-                safe_request["postData"] = {"mimeType": "application/json", "text": json.dumps(safe_payload)}
+                body_text = sanitized_graphql_body(graphql) if graphql and not authorization_candidate else json.dumps(redact(payload))
+                safe_request["postData"] = {"mimeType": "application/json", "text": body_text}
             elif post.get("text"):
                 safe_request["_bodyOmitted"] = True
             safe_response = {

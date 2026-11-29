@@ -199,4 +199,6 @@ When a site sends a named query without a published schema, capture saves the qu
 
 The discovery report records which standard JSON fields the site used and their order. For example, a POST containing only `query` produces a client that sends only `query` for an empty call. If the caller supplies variables, the client adds `variables` with the caller’s values. Older reports use the default order of `operationName`, `query`, and `variables`.
 
+Saved sanitized GraphQL POST bodies use compact UTF-8 JSON, matching ordinary browser `JSON.stringify` requests and the installed transport. Redaction still removes captured variable values, comments and extra fields. The saved body does not preserve arbitrary original JSON formatting.
+
 The runtime validates these field names before sending the request. Schema-backed clients use Ariadne Codegen’s request builder.

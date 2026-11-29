@@ -14,6 +14,7 @@ from urllib.parse import unquote_plus, urlsplit
 from graphql import parse
 
 from .operation_contracts import method_name
+from .operation_requests import sanitized_graphql_body
 
 AUTH_OPERATION = re.compile(r"auth|token|password|credential|session|log.?in|sign.?in", re.I)
 TOKEN_FIELDS = {"confirmation_token", "approval_token"}
@@ -110,7 +111,7 @@ class ApprovalCapture:
             sources.setdefault(pending.digest, set()).add(pending.address)
             pending.endpoint["graphql"] = declaration
             pending.endpoint["graphqlUnmodeled"] = False
-            pending.request["postData"]["text"] = json.dumps({"operationName": declaration["name"], "query": declaration["document"], "variables": {}})
+            pending.request["postData"]["text"] = sanitized_graphql_body(declaration)
 
 
 def approval_candidate(document, selected):

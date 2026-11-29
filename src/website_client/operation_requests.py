@@ -100,3 +100,15 @@ def request_styles(manifest: Manifest, endpoint: str) -> dict[str, RequestStyle]
         if any(value != observations[0] for value in observations):
             styles[name] = replace(styles[name], download=None)
     return styles
+
+
+def sanitized_graphql_body(declaration):
+    """Encode sanitized capture metadata as compact UTF-8 JSON with observed standard fields.
+
+    The caller supplies a sanitized operation declaration. Captured variable values
+    never enter this body; only an empty variables object can be published.
+    """
+    values = {"operationName": declaration["name"], "query": declaration["document"], "variables": {}}
+    fields = tuple(declaration.get("postFields", DEFAULT_POST_FIELDS))
+    validate_post_fields(fields)
+    return json.dumps({field: values[field] for field in fields}, ensure_ascii=False, separators=(",", ":"))
