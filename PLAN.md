@@ -329,9 +329,10 @@ Reads with response status details wait for those details before returning data.
    independent test author record the missing shell on the baseline before
    starting implementation.
 2. Add the installed `shell` command for captured parameterless GraphQL reads
-   with confirmed sign-in and read page evidence. Use the packaged API endpoint
-   and recorded application pages. Let the caller complete sign-in and MFA in
-   one temporary Chrome window, and close the window before reading commands.
+   with confirmed sign-in and read page evidence. Use only requests whose
+   complete URL can be rebuilt from the captured API endpoint and operation.
+   Let the caller complete sign-in and MFA in one temporary Chrome window,
+   and close the window before reading commands.
 3. Implement `list`, `describe NAME`, `run NAME`, and `exit`. Pass each
    selected read to the generated method over Python HTTPS. Keep the one-shot
    CLI command available. End the shell on HTTP 401 or 403 without replay.

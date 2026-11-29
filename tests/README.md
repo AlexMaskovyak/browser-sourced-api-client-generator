@@ -165,6 +165,24 @@ The [product plan](../PLAN.md) defines the public interface before implementatio
 
 The parent-domain session case serves `app.fixture.test` over HTTPS on container loopback. Chromium must accept the login cookie issued for `fixture.test`. After it closes, the installed Python and CLI calls must each authenticate using the saved profile.
 
+## Verify the installed authenticated read shell
+
+Start Docker and run `./scripts/test-docker.sh` from the repository root.
+The image build installs the generator wheel. The tests run with external
+networking disabled and use a disposable HTTPS site. No real account is involved.
+
+The cases in `integration/test_interactive_cli_shell.py` capture a protected
+GraphQL view, generate and install a client wheel, and run its `shell` command
+with no flags. The test signs in once, completes MFA and checks that Chrome has
+closed before it enters a command. It compares two ordered JSON results with
+backend records changed between calls. The backend log must show one browser
+sample and one direct request per `run`, with no writes or redirects followed.
+
+The same test file also covers HTTP 401 and 403 after a successful read and
+HTTP 307 during a direct read. An expiry ends the shell before any queued
+command can replay the request. On failure, check the first failed assertion
+and the recorded stage. A setup failure provides no installed-shell evidence.
+
 ## Component and integration tests
 
 Use these directories to locate regressions or run a smaller set while developing. From the repository root with its Poetry development dependencies installed, for example, `poetry run pytest tests/capture` exercises the recorder. Run `./scripts/test-docker.sh` for the complete suite, including tests that need a real browser or installed wheel.

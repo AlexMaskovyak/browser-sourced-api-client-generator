@@ -310,10 +310,16 @@ browser flow, as do writes and downloads.
 
 The generated package supplies the endpoint, exact request format, and the
 recorded application pages that mark successful sign-in and initiate a read.
+A browser capture can also supply the address originally opened for sign-in
+when it is a fixed, same-site HTTPS address. For an older capture, the shell
+starts at the recorded landing page and relies on its usual sign-in redirect.
 The shell prepares requests using the same generated code as the one-shot CLI.
-Chrome owns the sign-in and MFA interaction. The website decides whether
-authentication succeeds and supplies the headers on the observed read.
-The shell closes its temporary browser and profile before reading commands.
+Chrome runs the website's normal sign-in and MFA flow. The website decides
+whether authentication succeeds and supplies the headers on the observed read.
+After sign-in, the client opens the recorded read views with a browser request
+filter that permits the captured queries and blocks other write methods. The
+shell closes its temporary browser and removes its profile before reading
+commands.
 
 Direct Python HTTPS owns subsequent requests. Its in-memory permissions are
 limited to exact allowlisted read requests and session headers observed for

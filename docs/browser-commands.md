@@ -515,6 +515,34 @@ refresh issues that exact query, and attach again. If the page is closed, change
 origin or cannot make a fresh successful request, the method fails without a
 fallback or automatic retry. Chrome and the selected tab stay open after detach.
 
+## Use the authenticated read shell
+
+Install your generated client and Chrome. If the installed command's `--help`
+lists an authenticated read shell, you can run supported reads repeatedly
+after one sign-in.
+For a client generated with `--name site-client`, start the shell from the
+environment where you installed it.
+
+```sh
+site-client shell
+```
+
+1. Sign in and complete any multi-factor authentication (MFA) in the Chrome
+   window. The client opens its recorded application views and closes Chrome
+   before the terminal prompt appears.
+2. Type `list` and copy a name it prints. Type `describe NAME` with that name
+   to view the operation's description, or `run NAME` to print its current JSON
+   result. Listing and describing are local. Each `run` sends one HTTPS read.
+3. Use `exit` or Ctrl+C when you finish. The session stays in memory for the
+   life of the shell. If the API rejects the session with HTTP 401 or 403,
+   the shell closes. Start a new shell to sign in again.
+
+The shell covers captured GraphQL POST queries with no arguments or downloads
+and with recorded pages for sign-in and the read. If Chrome cannot reach those
+pages after sign-in, check the error. Capture and regenerate the client if
+the website's pages or requests have changed. The installed command reports
+HTTP failures without following an API redirect or retrying a read.
+
 ## Read over Python HTTP with an existing Chrome session
 
 Use the handoff example in your generated package's README. It gives the Python
