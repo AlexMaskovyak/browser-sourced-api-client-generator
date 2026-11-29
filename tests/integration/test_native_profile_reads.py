@@ -165,7 +165,7 @@ def test_installed_read_refreshes_selected_profile_and_matches_fresh_native_resp
             process.wait(timeout=10)
 
 
-def install_captured_client(site, root):
+def install_captured_client(site, root, *, additional_observations=()):
     """Generate from the actual employee request, sanitize its evidence and install its wheel outside source."""
     receipt = next(request for request in reversed(site.receipts) if request["method"] == "POST" and request["path"] == "/graphql" and request["body"] == BODY)
     discovery = Discovery()
@@ -175,6 +175,8 @@ def install_captured_client(site, root):
             "response": {"status": 200, "content": {"mimeType": "application/json", "text": json.dumps(receipt["response"])}},
         }
     )
+    for observation in additional_observations:
+        discovery.add(observation)
     manifest = root / "manifest.json"
     write_bundle(capture_bundle(discovery, discovery.files("browser")), manifest)
     project = root / "generated"

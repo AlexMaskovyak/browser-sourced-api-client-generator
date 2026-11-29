@@ -22,6 +22,9 @@ from test_native_profile_reads import BODY, FIXTURES, ProfileSite, install_captu
 pytestmark = pytest.mark.skipif(CHROME is None, reason="Requires disposable headless Chrome or the Docker Chromium wrapper")
 
 
+RENAME_RECORD = {"operationName": "RenameRecord", "query": "mutation RenameRecord { renameRecord { id } }", "variables": {}}
+
+
 @dataclass
 class HandoffSite(ProfileSite):
     """Require independent session and selected-profile proof on each backend read."""
@@ -29,6 +32,9 @@ class HandoffSite(ProfileSite):
     cookie: str = field(default_factory=lambda: "fixture_session=" + secrets.token_hex(16), repr=False)
     context_token: str = field(default_factory=lambda: secrets.token_hex(16), repr=False)
     apollo_name: str = "independent-handoff-fixture"
+    sign_ins: int = 0
+    read_status: int = 200
+    writes: int = 0
 
 
 @pytest.fixture
@@ -75,7 +81,7 @@ def handoff_browser(tmp_path, monkeypatch):
             browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{int(port_file.read_text().splitlines()[0])}")
             context = browser.contexts[0]
             page = context.pages[0]
-            page.goto(site.url)
+            page.goto(site.url.removesuffix("/app") + "/sign-in")
             page.locator("#result").filter(has_text="captured-employee").wait_for()
             context.new_page()
             yield site, profile, chrome, context, page, tmp_path / "ca.crt"
@@ -147,6 +153,130 @@ def test_installed_handoff_refreshes_once_then_reads_after_chrome_exits(handoff_
             process.wait(timeout=10)
 
 
+@pytest.mark.parametrize(("interface", "backend_status"), [("cli", 200), ("python", 200), ("cli", 503)])
+def test_installed_public_handoff_reads_after_chrome_exits(handoff_browser, tmp_path, interface, backend_status):
+    """The installed command and Python method send one direct GraphQL read after Chrome exits, even on HTTP failure."""
+    site, profile, chrome, context, page, ca = handoff_browser
+    installed, consumer = install_captured_client(site, tmp_path)
+    command, environment = public_consumer(interface, "ListRecords", site, profile, ca, installed, consumer)
+    initial_requests = len(site.receipts)
+    initial_loads = site.app_loads
+    initial_pages = list(context.pages)
+    initial_records = site.records["employee"]
+
+    with subprocess.Popen(
+        command, cwd=consumer.parent, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    ) as process:
+        try:
+            wait_for_python_connection(process, consumer.parent / "connecting")
+            captured_requests = site.receipts[initial_requests:]
+            assert len(captured_requests) == 1, "Capture should observe one authenticated browser read before Python connects"
+            assert captured_requests[0]["response"] == {"data": {"records": initial_records}}
+            assert captured_requests[0]["authorized"] is True
+            assert site.app_loads == initial_loads + 1
+            assert chrome.poll() is None, "Capturing session context should leave the existing browser open"
+            assert context.pages == initial_pages and page.url == site.url
+            assert site.sign_ins == 1
+
+            chrome.terminate()
+            chrome.wait(timeout=15)
+            site.records["employee"] = [{"id": f"{interface}-changed-z"}, {"id": f"{interface}-changed-a"}]
+            site.read_status = backend_status
+            (consumer.parent / "resume").touch()
+            stdout, stderr = process.communicate(timeout=35)
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+    direct_requests = site.receipts[initial_requests + 1 :]
+    assert len(direct_requests) == 1, "A handoff must send one read, including after a backend error"
+    assert (consumer.parent / "connecting").read_text().splitlines() == ["connect"]
+    direct_request = direct_requests[0]
+    assert direct_request["method"] == "POST"
+    assert direct_request["target"] == captured_requests[0]["target"] == "/graphql?operationName=ListRecords"
+    assert direct_request["bytes"] == captured_requests[0]["bytes"] == json.dumps(BODY, separators=(",", ":")).encode()
+    assert direct_request["authorized"] is True
+    assert direct_request["status"] == backend_status
+    assert site.app_loads == initial_loads + 1, "The actual result must not come from a browser page refresh"
+    assert (site.sign_ins, site.writes) == (1, 0)
+    if backend_status == 503:
+        assert process.returncode != 0
+        assert "HTTP 503" in stderr
+        assert not stdout
+        return
+
+    assert process.returncode == 0, stderr
+    backend_records = site.records["employee"]
+    backend_ids = [record["id"] for record in backend_records]
+    returned_ids = [record["id"] for record in json.loads(stdout)["records"]]
+    assert direct_request["response"] == {"data": {"records": backend_records}}
+    assert returned_ids == backend_ids
+    print(f"{interface}: backend IDs {backend_ids}, installed IDs {returned_ids}, one capture and one direct read")
+
+
+@pytest.mark.parametrize("interface", ["cli", "python"])
+def test_installed_public_handoff_rejects_a_confirmed_write(handoff_browser, tmp_path, interface):
+    """Even explicit write permission cannot send a generated mutation through the read-only handoff."""
+    site, profile, _, _, _, ca = handoff_browser
+    write_observation = {
+        "request": {"url": site.endpoint, "method": "POST", "postData": {"text": json.dumps(RENAME_RECORD)}},
+        "response": {"status": 200, "content": {"mimeType": "application/json", "text": '{"data":{"renameRecord":{"id":"synthetic-record"}}}'}},
+    }
+    installed, consumer = install_captured_client(site, tmp_path, additional_observations=[write_observation])
+    command, environment = public_consumer(interface, "RenameRecord", site, profile, ca, installed, consumer)
+    before = (site.sign_ins, site.app_loads, len(site.receipts), site.writes)
+
+    result = subprocess.run(command, cwd=consumer.parent, env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=35)
+
+    assert result.returncode != 0
+    assert "read-only" in result.stderr, result.stderr
+    assert not result.stdout
+    assert (site.sign_ins, site.app_loads, len(site.receipts), site.writes) == before
+    assert not (consumer.parent / "connecting").exists()
+
+
+def public_consumer(interface, operation, site, profile, ca, installed, consumer):
+    """Build public wheel invocations and add a process-local barrier for observing the Python socket."""
+    hook = consumer.parent / "sitecustomize.py"
+    shutil.copyfile(FIXTURES / "browser_handoff_socket_barrier.py", hook)
+    environment = dict(
+        os.environ,
+        PYTHONPATH=os.pathsep.join((str(installed), str(consumer.parent))),
+        SSL_CERT_FILE=str(ca),
+        HANDOFF_TEST_BARRIER=str(consumer.parent),
+        HANDOFF_TEST_BACKEND_PORT=str(urlsplit(site.endpoint).port),
+    )
+    if interface == "python":
+        shutil.copyfile(FIXTURES / "consume_public_browser_handoff.py", consumer)
+        return [sys.executable, str(consumer), site.endpoint, site.url, str(profile), str(installed), operation], environment
+
+    command = [
+        str(installed / "bin/native-profile-client"),
+        operation,
+        "--url",
+        site.endpoint,
+        "--browser-handoff",
+        "--login-url",
+        site.url,
+        "--profile",
+        str(profile),
+    ]
+    if operation == "RenameRecord":
+        command += ["--confirm-write", operation]
+    return command, environment
+
+
+def wait_for_python_connection(process, marker):
+    """Report early command errors and require the direct Python connect before changing backend data."""
+    deadline = time.monotonic() + 30
+    while not marker.is_file():
+        if process.poll() is not None:
+            stdout, stderr = process.communicate()
+            pytest.fail(f"Installed consumer exited {process.returncode} before a direct Python connection.\n{stderr}{stdout}")
+        assert time.monotonic() < deadline, "Installed consumer did not attempt a direct Python connection"
+        time.sleep(0.02)
+
+
 def handoff_handler(site):
     """Check the website's native cookie and context at the actual receiving backend."""
 
@@ -158,8 +288,18 @@ def handoff_handler(site):
 
         def do_GET(self):
             """Issue a secure HttpOnly session cookie and the application's own read code."""
+            if self.path == "/sign-in":
+                site.sign_ins += 1
+                self.send_response(302)
+                self.send_header("Location", "/app")
+                self.send_header("Set-Cookie", site.cookie + "; Secure; HttpOnly; SameSite=Lax; Path=/")
+                self.end_headers()
+                return
             if self.path == "/app":
                 site.app_loads += 1
+                if self.headers.get("Cookie") != site.cookie:
+                    self.send_error(401)
+                    return
                 content = (FIXTURES / "browser-session-handoff.html").read_bytes()
                 media_type = "text/html"
             elif self.path == "/app.js":
@@ -179,8 +319,6 @@ def handoff_handler(site):
             self.send_response(200)
             self.send_header("Content-Type", media_type)
             self.send_header("Cache-Control", "no-store")
-            if self.path == "/app":
-                self.send_header("Set-Cookie", site.cookie + "; Secure; HttpOnly; SameSite=Lax; Path=/")
             self.end_headers()
             self.wfile.write(content)
 
@@ -194,7 +332,9 @@ def handoff_handler(site):
                 and self.headers.get("apollographql-client-name") == site.apollo_name
             )
             exact_read = self.path == "/graphql?operationName=ListRecords" and body == BODY
-            status = 200 if authorized and exact_read else 403
+            if authorized and body == RENAME_RECORD:
+                site.writes += 1
+            status = site.read_status if authorized and exact_read else 403
             response = {"data": {"records": site.records["employee"]}} if status == 200 else {"errors": [{"message": "Read rejected"}]}
             site.receipts.append(
                 {
@@ -204,6 +344,7 @@ def handoff_handler(site):
                     "body": body,
                     "bytes": raw_body,
                     "authorized": authorized,
+                    "status": status,
                     "response": response,
                 }
             )
