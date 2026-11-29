@@ -17,10 +17,53 @@ pytestmark = pytest.mark.skipif(not DOCKER_CHROMIUM.is_file(), reason="Requires 
 FIXTURES = REPOSITORY / "tests" / "fixtures"
 RECORDS_VIEW = "/records"
 API_PATH = "/record-api?operationName=ReadRecords"
+REDIRECT_TARGET = "/unexpected-post"
 
 
-def test_installed_read_finishes_after_mfa_without_terminal_or_navigation(tmp_path, monkeypatch):
-    """After MFA alone, the installed CLI blocks an incidental write and fetches newer ordered IDs over HTTP."""
+@pytest.mark.parametrize("login_path", ["/login", "/app"], ids=["login-page", "discovery-entry"])
+def test_installed_read_finishes_after_mfa_without_terminal_or_navigation(installed_records_cli, tmp_path, login_path):
+    """After MFA alone from either entry, the CLI blocks incidental writes and fetches newer ordered IDs."""
+    site, executable = installed_records_cli
+    expected_ids = [record["id"] for record in site.after_sample]
+    login_url = site.url.removesuffix("/app") + login_path
+
+    result = sign_in_without_terminal_input(read_arguments(executable, site, login_url), site, tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert [record["id"] for record in json.loads(result.stdout)["records"]] == expected_ids
+    assert site.counts == {"password": 1, "mfa": 1, "app": 1}
+    assert site.record_visits == 1, "The command should open the recorded view once after MFA"
+    assert site.api_writes == 0, "Loading the recorded read view must block its incidental mutation"
+    assert len(site.api_receipts) == 2, "Expected one native read and one direct read"
+    native, direct = site.api_receipts
+    assert native["browser"] and not direct["browser"]
+    assert native["authorized"] and direct["authorized"]
+    assert native["body"] == direct["body"]
+    assert native["ids"] == ["during-session-capture"]
+    assert direct["ids"] == expected_ids
+
+
+def test_installed_read_stops_when_browser_sample_redirects(installed_records_cli, tmp_path):
+    """A 307 during the native sample must reach neither the redirect target nor the direct read."""
+    site, executable = installed_records_cli
+    site.redirect_sample = True
+    login_url = site.url.removesuffix("/app") + "/login"
+
+    result = sign_in_without_terminal_input(read_arguments(executable, site, login_url), site, tmp_path)
+
+    assert site.redirect_posts == 0, "The browser must stop the redirected POST before the destination"
+    assert result.returncode != 0
+    assert not result.stdout
+    assert site.counts == {"password": 1, "mfa": 1, "app": 1}
+    assert site.record_visits == 1 and site.api_writes == 0
+    assert len(site.api_receipts) == 1, "A rejected sample must stop before any direct read or retry"
+    native = site.api_receipts[0]
+    assert native["browser"] and native["authorized"]
+
+
+@pytest.fixture
+def installed_records_cli(tmp_path, monkeypatch):
+    """Capture the synthetic view and install its generated wheel in an isolated Python environment."""
     monkeypatch.syspath_prepend(str(REPOSITORY / "docker"))
     monkeypatch.setenv("HOME", str(tmp_path))
     from test_login import install_generated_wheel
@@ -41,37 +84,26 @@ def test_installed_read_finishes_after_mfa_without_terminal_or_navigation(tmp_pa
 
         site.records = [{"id": "during-session-capture"}]
         site.after_sample = [{"id": "fresh-z"}, {"id": "fresh-a"}]
-        expected_ids = [record["id"] for record in site.after_sample]
         site.session_context = secrets.token_hex(16)
         site.attempt_write = True
         site.api_receipts.clear()
         site.record_visits = 0
         site.counts = dict.fromkeys(site.counts, 0)
-        args = [
-            str(installed / "bin/automatic-record-client"),
-            "ReadRecords",
-            "--url",
-            site.url.removesuffix("/app") + API_PATH,
-            "--login",
-            "--login-url",
-            site.url.removesuffix("/app") + "/login",
-            *BROWSER,
-        ]
+        yield site, installed / "bin/automatic-record-client"
 
-        result = sign_in_without_terminal_input(args, site, tmp_path)
 
-        assert result.returncode == 0, result.stderr
-        assert [record["id"] for record in json.loads(result.stdout)["records"]] == expected_ids
-        assert site.counts == {"password": 1, "mfa": 1, "app": 1}
-        assert site.record_visits == 1, "The command should open the recorded view once after MFA"
-        assert site.api_writes == 0, "Loading the recorded read view must block its incidental mutation"
-        assert len(site.api_receipts) == 2, "Expected one native read and one direct read"
-        native, direct = site.api_receipts
-        assert native["browser"] and not direct["browser"]
-        assert native["authorized"] and direct["authorized"]
-        assert native["body"] == direct["body"]
-        assert native["ids"] == ["during-session-capture"]
-        assert direct["ids"] == expected_ids
+def read_arguments(executable, site, login_url):
+    """Build the documented read invocation without session headers or application navigation inputs."""
+    return [
+        str(executable),
+        "ReadRecords",
+        "--url",
+        site.url.removesuffix("/app") + API_PATH,
+        "--login",
+        "--login-url",
+        login_url,
+        *BROWSER,
+    ]
 
 
 def capture_record_read(site, output):
@@ -173,6 +205,10 @@ def records_site(tmp_path):
 
         def do_POST(self):
             """Log each endpoint call and change the authoritative result after the browser sample."""
+            if self.path == REDIRECT_TARGET:
+                self.site.redirect_posts += 1
+                self.send_error(409)
+                return
             if self.path != API_PATH:
                 return super().do_POST()
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -184,6 +220,11 @@ def records_site(tmp_path):
                 return self.send_json({"errors": [{"message": "Writes disabled"}]}, 405)
             if not authorized:
                 return self.send_json({"errors": [{"message": "Read rejected"}]}, 403)
+            if browser and self.site.redirect_sample:
+                self.send_response(307)
+                self.send_header("Location", REDIRECT_TARGET)
+                self.end_headers()
+                return
             records = self.site.records
             if browser and self.site.after_sample is not None:
                 self.site.records = self.site.after_sample
@@ -196,4 +237,6 @@ def records_site(tmp_path):
     site.attempt_write = False
     site.api_receipts = []
     site.record_visits = 0
+    site.redirect_sample = False
+    site.redirect_posts = 0
     return closing(site)
