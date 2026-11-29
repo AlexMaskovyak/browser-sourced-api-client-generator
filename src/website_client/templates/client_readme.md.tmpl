@@ -32,7 +32,16 @@ alternative to browser login, `--headers-stdin` accepts temporary headers as a J
 object. Do not combine the two authentication methods.
 
 Writes require `--confirm-write` followed by the exact operation name. Requests
-are never retried automatically. Use `--output NEW_FILE` for private JSON output.
+are never retried automatically. Use `--output NEW_FILE` to save a result privately.
+
+For an inferred REST PDF download, find the GET path with an `application/pdf`
+response in `openapi.json`. Its `operationId` names the CLI command. Use that
+command's `--help` to find the input name for the record ID. Pass the selected
+ID in the input JSON and use `--output statement.pdf` with a new filename.
+In Python, call the endpoint module's `sync_detailed` with the selected ID and
+your authenticated client. After checking the response status, save its
+`content` bytes with `Path("statement.pdf").write_bytes(response.content)`
+from Python's `pathlib` module.
 If a request fails, check the service before retrying because it may have succeeded.
 
 Complex input conversions and custom scalar mappings may require the Python API.
