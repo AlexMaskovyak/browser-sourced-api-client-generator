@@ -51,22 +51,35 @@ From the repository root, use Docker Compose to start both sites:
 docker compose -f docker/payroll.compose.yaml up --build --wait
 ```
 
-Open [REST payroll](https://localhost:18443/app) or [GraphQL payroll](https://localhost:18444/app). Each site has its own employee account, data and local HTTPS certificate. Run the command for the site you selected to display its disposable credentials:
+Open [REST payroll](http://localhost:18080/app) or [GraphQL payroll](http://localhost:18081/app) in Chrome. These localhost HTTP addresses need no certificate installation. Each protocol has its own disposable account and records. Use `localhost`, because Chrome accepts these sites' Secure session cookies on localhost.
+
+Run the command for the site you selected to read its current credentials. These commands read data only:
+
+REST credentials:
 
 ```sh
 docker compose -f docker/payroll.compose.yaml exec rest cat /tmp/payroll/credentials.json
+```
+
+GraphQL credentials:
+
+```sh
 docker compose -f docker/payroll.compose.yaml exec graphql cat /tmp/payroll/credentials.json
 ```
 
-Sign in with the username and password, then enter the verification code. Confirming an expense creates a record in memory on that site only. The GraphQL site returns a file URL for the selected paystub and the browser downloads the PDF with its signed-in session.
+Enter `username` and `password` in the first form, then enter `code` in the verification form. Credentials change when the service restarts. If sign-in fails, read them again from the same service whose URL you opened. If you started Compose with `-p <project-name>`, include that same option in every credentials, copy and stop command to address that project's containers.
 
-The tests trust the local certificates inside their container. If your manual browser requires a trusted certificate, copy the selected site's public test CA and trust it in your test browser environment. For example, this command copies the REST CA to the current directory:
+Confirming an expense creates a record in memory on that site only. The GraphQL site returns a file URL for the selected paystub and the browser downloads the PDF with its signed-in session.
+
+HTTPS remains available at [REST HTTPS](https://localhost:18443/app) and [GraphQL HTTPS](https://localhost:18444/app). Each HTTP and HTTPS pair shares the same credentials, sessions and records. The HTTPS test certificate is not trusted by ordinary Chrome. To use HTTPS, copy the selected site's public test CA and trust it in your test browser environment. This read-only command copies the REST CA to the current directory:
 
 ```sh
 docker compose -f docker/payroll.compose.yaml cp rest:/tmp/payroll/ca.crt ./payroll-rest-ca.crt
 ```
 
-If a port is occupied, set `PAYROLL_REST_PORT` or `PAYROLL_GRAPHQL_PORT` before starting Compose and use the chosen port in the URL. Stop both services and discard their records with:
+If a port is occupied, set `PAYROLL_REST_HTTP_PORT` or `PAYROLL_GRAPHQL_HTTP_PORT` for HTTP, or `PAYROLL_REST_PORT` or `PAYROLL_GRAPHQL_PORT` for HTTPS before starting Compose. Use the chosen port in the URL. The published ports accept connections only from this computer. The standalone server enables HTTP only when given `--http-port`; Compose supplies that option for manual browser use.
+
+Stop both services and discard their records with this state-changing command:
 
 ```sh
 docker compose -f docker/payroll.compose.yaml down

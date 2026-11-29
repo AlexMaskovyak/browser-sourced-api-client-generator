@@ -24,11 +24,13 @@ x-payroll-site: &payroll-site
 services:
   rest:
     <<: *payroll-site
-    command: ["python", "docker/serve_payroll.py", "--protocol", "rest", "--port", "8443", "--state-directory", "/tmp/payroll"]
+    command: ["python", "docker/serve_payroll.py", "--protocol", "rest", "--port", "8443", "--state-directory", "/tmp/payroll", "--http-port", "8080"]
     ports:
       - "127.0.0.1:${PAYROLL_REST_PORT:-18443}:8443"
+      - "127.0.0.1:${PAYROLL_REST_HTTP_PORT:-18080}:8080"
   graphql:
     <<: *payroll-site
-    command: ["python", "docker/serve_payroll.py", "--protocol", "graphql", "--port", "8443", "--state-directory", "/tmp/payroll"]
+    command: ["python", "docker/serve_payroll.py", "--protocol", "graphql", "--port", "8443", "--state-directory", "/tmp/payroll", "--http-port", "8080"]
     ports:
       - "127.0.0.1:${PAYROLL_GRAPHQL_PORT:-18444}:8443"
+      - "127.0.0.1:${PAYROLL_GRAPHQL_HTTP_PORT:-18081}:8080"
