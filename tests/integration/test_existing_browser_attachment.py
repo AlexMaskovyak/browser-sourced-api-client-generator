@@ -20,8 +20,19 @@ from website_client.discovery_manifest import artifact, new_bundle, service, wri
 from website_client.pipeline import generate_bundle
 
 REPOSITORY = Path(__file__).resolve().parents[2]
-CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-pytestmark = pytest.mark.skipif(not CHROME.is_file(), reason="Requires host Chrome; launches only a disposable headless test profile")
+DOCKER_CHROMIUM = Path("/work/docker/test-chromium.sh")
+CHROME = next(
+    (
+        path
+        for path in (
+            DOCKER_CHROMIUM,
+            Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+        )
+        if path.is_file()
+    ),
+    None,
+)
+pytestmark = pytest.mark.skipif(CHROME is None, reason="Requires the Docker Chromium wrapper or installed Chrome; uses a disposable headless test profile")
 
 
 @pytest.fixture(scope="module")
@@ -33,8 +44,12 @@ def installed_attachment_client(tmp_path_factory):
     write_bundle(new_bundle([document], [service("graphql", "https://example.test/graphql", operations=[document["id"]])]), manifest)
     project = root / "generated"
     generate_bundle(manifest, project, "page-read-client")
+    if DOCKER_CHROMIUM.is_file():
+        build_command = ["poetry", "--directory", str(project), "build", "--format", "wheel"]
+    else:
+        build_command = [sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-build-isolation", "--wheel-dir", str(project / "dist"), str(project)]
     subprocess.run(
-        [sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-build-isolation", "--wheel-dir", str(project / "dist"), str(project)],
+        build_command,
         check=True,
         capture_output=True,
         text=True,
