@@ -2,13 +2,27 @@
 
 Browser-Sourced API Client Generator records API requests and responses from a signed-in browser session or reads them from an HTTP Archive (HAR) file. It generates a standalone Python client that lets you call the REST and GraphQL operations it recognizes from Python or the command line.
 
-For example, when you open a message on the sample site, your browser sends the message ID to the server. The generator records the request and response and creates a method called `get_message`. Your script can then fetch a different message by ID:
+For example, when you open a message on the sample site, your browser sends the message ID to the server. The generator records the request and response and creates a method called `get_message`. Once the client is installed and signed in, fetch message `m2` from Python or the command line.
+
+**Python**
 
 ```python
 from login_client import Client
 
 message = Client().get_message(message_id="m2")
 print(message.subject)
+```
+
+**Command line**
+
+```sh
+login-client get-message --message-id m2
+```
+
+The command prints the message as JSON. With the sample site's initial data, it returns:
+
+```json
+{"id": "m2", "subject": "Second fixture message"}
 ```
 
 [Try it in Docker](#try-the-message-example-with-docker) · [Capture your own site](#capture-your-own-site) · [See a generated contract](#what-contract-do-i-get)
@@ -47,11 +61,7 @@ GET /message?message_id=m1
 
 The response model requires two strings, `id` and `subject`. The inferred contract marks the query parameter optional. The test site returns a message only for a valid ID.
 
-**What you can call.** The Docker example uses `website-client login` to generate the `Client().get_message(message_id="m2")` method shown above. It uses the private sign-in profile saved on your machine. If that session expires, run `login-client login` and sign in again. The installed CLI exposes the same read:
-
-```sh
-login-client get-message --message-id m2
-```
+**What you can call.** The Docker example uses `website-client login` to generate the `Client().get_message(message_id="m2")` method shown above. It uses the private sign-in profile saved on your machine. If that session expires, run `login-client login` and sign in again.
 
 For **GraphQL**, the contract can be the named query the browser sent. This example from the local site requires an ID and requests two fields from the matching item:
 
