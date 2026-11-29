@@ -27,6 +27,26 @@ class BrowserError(Exception):
     """A bounded message safe to show without browser diagnostics."""
 
 
+class BrowserControlError(BrowserError):
+    """Identify a failed Chrome command without retaining its private diagnostic."""
+
+    def __init__(self, method, diagnostic):
+        """Map recognized protocol failures to fixed descriptions."""
+        super().__init__("The browser could not complete a control request.")
+        self.method = method
+        normalized = diagnostic.lower()
+        if "target page, context or browser has been closed" in normalized or "session closed" in normalized or "target closed" in normalized:
+            self.reason = "Chrome closed the control session"
+        elif "invalid interceptionid" in normalized:
+            self.reason = "Chrome no longer recognizes the intercepted request"
+        elif "frame was detached" in normalized or "frame not found" in normalized:
+            self.reason = "Chrome no longer recognizes the selected page frame"
+        elif "no resource with given identifier" in normalized or "no data found for resource" in normalized:
+            self.reason = "Chrome no longer has the response body"
+        else:
+            self.reason = "Chrome rejected the control command"
+
+
 def origin(value):
     """Validate an HTTPS URL and return its lowercase host and effective port.
 
@@ -81,8 +101,8 @@ class Connection:
             return self.session.send(method, params or {})
         except KeyboardInterrupt:
             raise
-        except Exception:
-            raise BrowserError("The browser could not complete a control request.") from None
+        except Exception as error:
+            raise BrowserControlError(method, str(error)) from None
 
     def pump(self, timeout=EVENT_POLL_SECONDS):
         """Wait through Playwright so browser events continue dispatching during terminal waits."""

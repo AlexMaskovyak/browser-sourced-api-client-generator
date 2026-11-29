@@ -4,7 +4,7 @@ import ssl
 
 import httpx
 
-from .browser import AttachedBrowserSession, BrowserError, origin
+from .browser import AttachedBrowserSession, BrowserControlError, BrowserError, origin
 from .http_response import decoded_response
 from .native_page_read import NativePageRead
 
@@ -37,8 +37,11 @@ class BrowserSessionHandoff(httpx.BaseTransport):
         if not isinstance(body, bytes) or not 0 < len(body) <= MAX_BODY_BYTES:
             raise BrowserError("Supply the bounded JSON body of the generated GraphQL query.")
         request = httpx.Request("POST", endpoint, content=body)
-        with AttachedBrowserSession(login_url, profile_directory, None) as session:
-            headers = _capture_headers(session, request, origin(login_url))
+        try:
+            with AttachedBrowserSession(login_url, profile_directory, None) as session:
+                headers = _capture_headers(session, request, origin(login_url))
+        except BrowserControlError as error:
+            raise BrowserError(f"Chrome handoff failed ({error.method}). {error.reason}. Python sent no API request.") from None
         return cls(request.url, body, headers)
 
     def __init__(self, endpoint, body, headers):
