@@ -5,8 +5,9 @@ import json
 import os
 import ssl
 import subprocess
+from hashlib import sha256
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -46,17 +47,21 @@ def test_fixture_pagination_requires_mfa_and_accepts_only_current_cursor(paginat
         assert client.get("/messages").status_code == 401
         assert client.post("/mfa", data={"code": site.secrets["code"]}).status_code == 303
 
+        expected_records = copy.deepcopy(site.records)
+        requests_before = len(site.page_requests)
         first = client.get("/messages")
         cursor = first.json()["next_cursor"]
         second = client.get("/messages", params={"cursor": cursor})
-        assert [first.json(), second.json()] == site.pages
+        assert_page_pair(site.page_requests[requests_before:], [first.json(), second.json()], expected_records)
         assert first.status_code == second.status_code == 200
         assert second.json()["next_cursor"] is None
         assert client.get("/messages", params={"cursor": "invented"}).status_code == 400
-        site.replace_pages("Changed backend")
-        assert site.pages[0]["next_cursor"] != cursor
+        site.replace_records("Changed backend")
+        assert cursor not in site.cursor_offsets
         assert client.get("/messages", params={"cursor": cursor}).status_code == 400
-        assert client.get("/messages").json() == site.pages[0]
+        refreshed_first = client.get("/messages").json()
+        assert refreshed_first["items"] == site.records[: site.page_size]
+        assert refreshed_first["next_cursor"] != cursor
         for path in ("/openapi.json", "/swagger.json", "/api-docs", "/graphql"):
             assert client.get(path).status_code == 404
         site.sessions_active = False
@@ -71,22 +76,22 @@ def test_installed_pagination_reads_fresh_pages_using_returned_cursor(pagination
     assert_pagination_capture(generated.project_directory)
     assert_pagination_inference(generated.project_directory)
     application = install_application(generated, tmp_path, consumer_filename="consume_pages.py")
-    observed_cursor = site.pages[0]["next_cursor"]
+    observed_cursor = site.page_requests[0]["body"]["next_cursor"]
     login_counts = site.counts.copy()
-    site.replace_pages(f"Fresh {interface} {uuid4()}")
-    expected_pages = copy.deepcopy(site.pages)
-    assert expected_pages[0]["next_cursor"] != observed_cursor
+    site.replace_records(f"Fresh {interface} {uuid4()}")
+    expected_records = copy.deepcopy(site.records)
+    assert observed_cursor not in site.cursor_offsets
     requests_before = len(site.page_requests)
 
     actual_pages = consume_pages(application, interface)
 
-    assert_page_pair(site.page_requests[requests_before:], expected_pages)
-    assert actual_pages == expected_pages
-    expected_records = [item for page in expected_pages for item in page["items"]]
-    actual_records = [item for page in actual_pages for item in page["items"]]
-    assert actual_records == expected_records
-    assert actual_pages[1]["next_cursor"] is None
+    actual_requests = site.page_requests[requests_before:]
+    save_consumer_proof(tmp_path / "pagination-proof.txt", interface, expected_records, actual_pages, actual_requests)
+    assert_page_pair(actual_requests, actual_pages, expected_records)
+    assert actual_pages[0]["next_cursor"] != observed_cursor
+    assert site.cursor_offsets == {actual_pages[0]["next_cursor"]: site.page_size}
     assert site.counts == login_counts, "Installed pagination reopened browser sign-in or the dashboard."
+    print((tmp_path / "pagination-proof.txt").read_text())
 
 
 def generate_from_dashboard(site, tmp_path):
@@ -97,7 +102,7 @@ def generate_from_dashboard(site, tmp_path):
     generated = GeneratedApplication(tmp_path / "message-client", tmp_path / "private-runtime-profile")
     arguments = ["login", "--url", site.url, "--output", str(generated.project_directory), "--profile", str(generated.profile_directory)]
     command = Command(site, args=arguments, env={"WEBSITE_CLIENT_BROWSER_PATH": BROWSER_PATH})
-    expected_pages = copy.deepcopy(site.pages)
+    expected_records = copy.deepcopy(site.records)
     next_clicks = []
 
     def record_next_click(message):
@@ -122,9 +127,11 @@ def generate_from_dashboard(site, tmp_path):
             complete_login(command, site)
         assert first_response.value.request.method == "GET"
         assert first_response.value.status == 200
-        assert first_response.value.json() == expected_pages[0]
+        first_page = first_response.value.json()
+        assert first_page["items"] == expected_records[: site.page_size]
+        assert isinstance(first_page["next_cursor"], str) and first_page["next_cursor"]
         eventually(lambda: page.locator("#next-page").is_enabled())
-        assert expected_pages[0]["items"][0]["subject"] in page.locator("#messages").inner_text()
+        assert expected_records[0]["subject"] in page.locator("#messages").inner_text()
         assert len(site.page_requests) == 1, "The dashboard must wait for a Next action before fetching page two."
         assert next_clicks == [], "The driver must not activate Next during sign-in."
 
@@ -135,7 +142,8 @@ def generate_from_dashboard(site, tmp_path):
         command.cleanup_verified()
         assert_no_credentials(command.output, site)
         assert site.counts == {"password": 1, "mfa": 1, "app": 1}
-        assert_page_pair(site.page_requests, expected_pages, stage="Browser discovery must follow Next")
+        browser_pages = [request["body"] for request in site.page_requests]
+        assert_page_pair(site.page_requests, browser_pages, expected_records, stage="Browser discovery must follow Next")
         assert next_clicks == ["trusted"], "Discovery must activate the page's own Next handler through real browser input."
         for request in site.page_requests:
             assert request["fetch_mode"] == "cors"
@@ -148,16 +156,47 @@ def generate_from_dashboard(site, tmp_path):
         command.stop()
 
 
-def assert_page_pair(requests, expected_pages, *, stage="Installed pagination"):
-    """Verify the exact authenticated request pair and both actual backend response bodies."""
-    assert len(requests) == 2, f"{stage}: expected exactly two authenticated GETs; observed {[request['path'] for request in requests]}"
-    expected_paths = ["/messages", "/messages?" + urlencode({"cursor": expected_pages[0]["next_cursor"]})]
-    for request, expected_path, expected_page in zip(requests, expected_paths, expected_pages):
+def assert_page_pair(requests, actual_pages, expected_records, *, stage="Installed pagination"):
+    """Compare complete ordered results with the pre-call backend snapshot and require exactly two authenticated reads."""
+    assert len(requests) == 2, f"{stage}: expected exactly two authenticated GETs; observed {len(requests)}"
+    assert len(actual_pages) == 2
+    assert [len(page["items"]) for page in actual_pages] == [3, 3]
+    actual_records = [item for page in actual_pages for item in page["items"]]
+    assert actual_records == expected_records, f"{stage}: returned records differ from the ordered backend snapshot"
+    first_cursor = actual_pages[0]["next_cursor"]
+    assert isinstance(first_cursor, str) and first_cursor
+    assert actual_pages[1]["next_cursor"] is None
+    expected_paths = ["/messages", "/messages?" + urlencode({"cursor": first_cursor})]
+    for request, expected_path, actual_page in zip(requests, expected_paths, actual_pages):
         assert request["method"] == "GET"
         assert request["path"] == expected_path
         assert request["authenticated"] is True
         assert request["status"] == 200
-        assert request["body"] == expected_page
+        assert request["body"] == actual_page
+
+
+def save_consumer_proof(path, interface, expected_records, actual_pages, requests):
+    """Save readable backend and consumer IDs with hashed cursors and no authentication material."""
+    first_cursor = actual_pages[0]["next_cursor"]
+    cursor_fingerprint = sha256(first_cursor.encode()).hexdigest()[:12]
+    lines = [
+        f"Interface: {interface}",
+        "Expected ordered IDs (backend snapshot taken before calls): " + json.dumps([record["id"] for record in expected_records]),
+        "Observed ordered IDs (installed consumer): " + json.dumps([record["id"] for page in actual_pages for record in page["items"]]),
+        f"First response cursor SHA-256 prefix: {cursor_fingerprint}",
+        f"Terminal next_cursor: {actual_pages[-1]['next_cursor']!r}",
+    ]
+    for number, request in enumerate(requests, start=1):
+        target = urlsplit(request["path"])
+        request_cursor = parse_qs(target.query).get("cursor", [None])[0]
+        safe_path = target.path
+        if request_cursor is not None:
+            safe_path += "?cursor=sha256:" + sha256(request_cursor.encode()).hexdigest()[:12]
+        lines.append(f"Request {number}: {request['method']} {safe_path}; authenticated={request['authenticated']}; status={request['status']}")
+        lines.append("Response IDs: " + json.dumps([record["id"] for record in request["body"].get("items", [])]))
+        if number == 2:
+            lines.append(f"Request cursor equals first response cursor: {request_cursor == first_cursor}")
+    path.write_text("\n".join(lines) + "\n")
 
 
 def assert_pagination_capture(project):

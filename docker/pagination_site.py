@@ -37,9 +37,9 @@ class PaginationRequestHandler(MessageRequestHandler):
         if not self.authenticated:
             status, body = 401, {"error": "Sign-in required"}
         elif not query:
-            status, body = 200, self.site.pages[0]
-        elif query == {"cursor": [self.site.pages[0]["next_cursor"]]}:
-            status, body = 200, self.site.pages[1]
+            status, body = 200, self.page_from_offset(0)
+        elif set(query) == {"cursor"} and len(query["cursor"]) == 1 and query["cursor"][0] in self.site.cursor_offsets:
+            status, body = 200, self.page_from_offset(self.site.cursor_offsets[query["cursor"][0]])
         else:
             status, body = 400, {"error": "Unknown cursor"}
 
@@ -57,6 +57,15 @@ class PaginationRequestHandler(MessageRequestHandler):
         )
         self.send_json(body, status)
 
+    def page_from_offset(self, offset):
+        """Slice the backend collection and issue an opaque cursor for the next unread offset."""
+        next_offset = offset + self.site.page_size
+        cursor = None
+        if next_offset < len(self.site.records):
+            cursor = "c_" + secrets.token_urlsafe(24)
+            self.site.cursor_offsets = {cursor: next_offset}
+        return {"items": self.site.records[offset:next_offset], "next_cursor": cursor}
+
 
 class PaginationSite(MessageSite):
     def __init__(self, root):
@@ -68,22 +77,23 @@ class PaginationSite(MessageSite):
         self.messages = {}
         self.message_requests = []
         self.page_requests = []
-        self.replace_pages("Browser observation")
+        self.page_size = 3
+        self.replace_records("Browser observation")
         Site.__init__(self, root, handler=PaginationRequestHandler)
 
-    def replace_pages(self, label):
-        """Replace both records and invalidate all previous opaque continuation cursors."""
-        cursor = "c_" + secrets.token_urlsafe(24)
-        self.pages = [
+    def replace_records(self, label):
+        """Replace the ordered backend records and invalidate every previously issued cursor."""
+        dataset = secrets.token_hex(4)
+        names = ("amber", "birch", "cedar", "dahlia", "elm", "fern")
+        self.records = [
             {
-                "items": [{"id": "m1", "subject": f"{label} first", "sender": {"name": f"{label} sender one", "address": "one@example.test"}}],
-                "next_cursor": cursor,
-            },
-            {
-                "items": [{"id": "m2", "subject": f"{label} second", "sender": {"name": f"{label} sender two", "address": "two@example.test"}}],
-                "next_cursor": None,
-            },
+                "id": f"{dataset}-{index:02d}-{name}",
+                "subject": f"{label} {name}",
+                "sender": {"name": f"{label} sender {name}", "address": f"{name}@example.test"},
+            }
+            for index, name in enumerate(names, start=1)
         ]
+        self.cursor_offsets = {}
 
     def save_requests(self, path):
         """Preserve synthetic request and response evidence without login credentials."""
