@@ -123,3 +123,10 @@ The installed login command is a sign-in interface for every dashboard, includin
 1. Open each Docker site in a fresh Chrome profile using the documented address. The employee must reach the form without configuring certificates. Keep the HTTPS address available for generator tests.
 2. Use that running site's private employee credentials. Reject an incorrect password or verification code with visible instructions. Let the employee retry and reach the protected expense list.
 3. Verify both published addresses from the host, with normal browser settings, and run the Docker payroll suite. Both browser addresses for a site must share its records and its login checks.
+
+## Verify the installed client against the payroll sites
+
+1. Start a disposable REST or GraphQL payroll site. Use the public generator to record an employee signing in and using the five workflows. Generate a package from that recording and install its wheel outside the source tree. Record which stage failed if the package cannot be installed.
+2. Use each installed interface to read both expense pages, look up a different expense by ID and list paystubs. Compare the results and actual requests with the backend's records after capture.
+3. Call a generated write without opting in. Require a confirmation error, zero outgoing write requests and an unchanged ledger. For the authorized case, grant permission with `allow_writes=True` in Python or `--confirm-write <operation>` on the CLI. Check that exactly one record with the supplied values appears.
+4. Select a paystub by ID and compare the downloaded bytes with its original PDF. A returned download address alone leaves this workflow incomplete. The milestone passes when both the installed Python and CLI interfaces complete these checks for both sites.
