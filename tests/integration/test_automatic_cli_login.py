@@ -227,11 +227,14 @@ def records_site(tmp_path):
                 return self.send_json({"errors": [{"message": "Writes disabled"}]}, 405)
             if not authorized:
                 return self.send_json({"errors": [{"message": "Read rejected"}]}, 403)
-            if browser and self.site.redirect_status is not None:
-                self.send_response(self.site.redirect_status)
+            status = self.site.redirect_status if browser else self.site.direct_status
+            if status in (303, 307):
+                self.send_response(status)
                 self.send_header("Location", REDIRECT_TARGET)
                 self.end_headers()
                 return
+            if status in (401, 403):
+                return self.send_json({"errors": [{"message": "Session expired"}]}, status)
             records = self.site.records
             if browser and self.site.after_sample is not None:
                 self.site.records = self.site.after_sample
@@ -245,5 +248,6 @@ def records_site(tmp_path):
     site.api_receipts = []
     site.record_visits = 0
     site.redirect_status = None
+    site.direct_status = None
     site.redirect_requests = []
     return closing(site)
