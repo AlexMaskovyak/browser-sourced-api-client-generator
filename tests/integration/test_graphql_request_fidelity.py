@@ -5,8 +5,8 @@ import json
 import os
 import subprocess
 import sys
-import sysconfig
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -61,16 +61,12 @@ def installed_captured_graphql(tmp_path_factory):
     project = root / "generated"
     generate_bundle(manifest, project, "fidelity-client")
 
-    run_checked([sys.executable, "-c", "from poetry.core.masonry.api import build_wheel; build_wheel('dist')"], project)
+    run_checked([sys.executable, "-m", "pip", "wheel", "--no-deps", "--wheel-dir", str(project / "dist"), str(project)], root)
     environment = root / "installed"
-    # Reuse the test runtime's dependencies while installing the generated wheel itself.
-    run_checked([sys.executable, "-m", "venv", "--system-site-packages", str(environment)], root)
-    # A nested venv inherits the base interpreter's packages, so add this test venv's dependencies too.
-    site_packages = next((environment / "lib").glob("python*/site-packages"))
-    (site_packages / "test-runtime-dependencies.pth").write_text(sysconfig.get_path("purelib") + "\n")
+    run_checked([sys.executable, "-m", "venv", str(environment)], root)
     python = environment / "bin/python"
     wheel = next((project / "dist").glob("*.whl"))
-    run_checked([str(python), "-m", "pip", "install", "--no-index", "--no-deps", str(wheel)], root)
+    run_checked([str(python), "-m", "pip", "install", str(wheel)], root)
     consumer = root / "consumer"
     consumer.mkdir()
     return python, environment, consumer
@@ -108,8 +104,7 @@ def recorded_graphql_server():
 
 
 @pytest.mark.parametrize("interface", ["python", "cli"])
-@pytest.mark.parametrize("preserved_part", ["query-source", "json-field-order"])
-def test_installed_graphql_post_preserves_captured_source_and_envelope_order(installed_captured_graphql, recorded_graphql_server, interface, preserved_part):
+def test_installed_graphql_post_preserves_captured_source_and_envelope_order(installed_captured_graphql, recorded_graphql_server, interface):
     """Each installed interface sends exact safe query text and observed field order with fresh caller variables."""
     python, environment, consumer = installed_captured_graphql
     url, requests, current_record = recorded_graphql_server
@@ -137,15 +132,15 @@ def test_installed_graphql_post_preserves_captured_source_and_envelope_order(ins
     assert (observed_method, observed_path) == ("POST", "/graphql")
     assert observed_payload["variables"] == caller_variables
     assert observed_payload["operationName"] == "FindRecord"
-    if preserved_part == "query-source":
-        assert observed_payload["query"] == CAPTURED_QUERY
-    else:
-        assert list(observed_payload) == OBSERVED_FIELD_ORDER
+    assert observed_payload["query"] == CAPTURED_QUERY
+    assert list(observed_payload) == OBSERVED_FIELD_ORDER
 
 
 def run_checked(arguments, directory):
     """Run a setup or consumer command without importing from the generator checkout."""
     environment = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    if Path("/opt/client-wheels").is_dir():
+        environment.update(PIP_NO_INDEX="1", PIP_FIND_LINKS="/opt/client-wheels")
     result = subprocess.run(arguments, cwd=directory, env=environment, capture_output=True, text=True, timeout=90)
     assert result.returncode == 0, result.stdout + result.stderr
     return result
