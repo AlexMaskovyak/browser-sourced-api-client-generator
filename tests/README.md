@@ -10,7 +10,9 @@ For the message-client milestone, start Docker and run `./scripts/test-message-s
    ./scripts/test-message-site.sh --pagination
    ```
 
-   This builds a local image and runs only `acceptance/message_site/test_pagination.py`.
+   This builds a local image and runs `acceptance/message_site/test_pagination.py`
+   for installed behavior and `acceptance/message_site/test_pagination_readme.py`
+   for the executable examples delivered with the wheel.
    The first build needs network access; tests use a disposable website on container
    loopback with external networking disabled. No real website or account is changed.
 2. Require exit status zero and all cases to pass. For Python and CLI, the output

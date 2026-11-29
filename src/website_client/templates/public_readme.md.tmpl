@@ -47,24 +47,9 @@ Use the activated environment for the Python and shell examples below. Python
 reads return generated models. Access individual fields as attributes, or
 use `to_dict()` to display the complete record.
 
-```python
-from $package import Client
-
-client = Client()
-$python_examples
-print(result.to_dict())
-```
-
-The command line calls the same Python methods and prints JSON:
-
-```sh
-$cli_examples
-```
-
-These are examples. Replace `value` and numeric values with actual inputs from the
-website. Run `$name --help` to list operations, then use the listed command
-with `--help` to see its required flags. Reads run without a browser or terminal
-input. TLS certificates must be trusted by Playwright's request runtime.
+$usage_examples
+Reads run without a browser or terminal input. TLS certificates must be trusted
+by Playwright's request runtime.
 
 A missing record raises `not_found (HTTP 404)`. Expired or missing login reports
 `authentication_required`. To recover, explicitly sign in again:

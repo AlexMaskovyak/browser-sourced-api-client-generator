@@ -2,9 +2,11 @@
 
 import ast
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from string import Template
+
+from .login_pagination import CONTINUATION, CURSOR_ARGUMENT
 
 SCALAR_TYPES = {"string": "str", "integer": "int", "number": "float", "boolean": "bool"}
 EXAMPLES = {"string": "'value'", "integer": "1", "number": "1.0", "boolean": "True"}
@@ -27,6 +29,7 @@ class PublicOperation:
     parameters: tuple[Parameter, ...]
     annotation: str
     imports: tuple[str, ...]
+    pagination: tuple[Parameter, str] | None = None
 
 
 def template(filename, **values):
@@ -99,8 +102,50 @@ def public_operations(project, spec):
             item.get("parameters", []) + operation.get("parameters", []),
         )
         if described:
-            selected.append(described)
+            selected.append(replace(described, pagination=pagination_fields(described, spec, schema)))
     return selected
+
+
+def pagination_fields(operation, spec, schema):
+    """Identify an unambiguous optional cursor and collection continuation from inferred schema evidence."""
+    if len(operation.parameters) != 1:
+        return None
+    parameter = operation.parameters[0]
+    if parameter.required or parameter.type != "string" or not CURSOR_ARGUMENT.fullmatch(parameter.wire):
+        return None
+    if not isinstance(schema, dict):
+        return None
+    visited = set()
+    while "$ref" in schema:
+        reference = schema["$ref"]
+        if not isinstance(reference, str) or reference in visited or not reference.startswith("#/"):
+            return None
+        visited.add(reference)
+        schema = spec
+        for segment in reference[2:].split("/"):
+            schema = schema.get(segment.replace("~1", "/").replace("~0", "~"), {})
+            if not isinstance(schema, dict):
+                return None
+    properties = schema.get("properties", {})
+    if not isinstance(properties, dict) or any(not isinstance(value, dict) for value in properties.values()):
+        return None
+    if not any(value.get("type") == "array" for value in properties.values()):
+        return None
+    continuations = []
+    for name, value in properties.items():
+        types = value.get("type", [])
+        types = [types] if isinstance(types, str) else types
+        if not isinstance(types, list):
+            return None
+        alternatives = value.get("anyOf", [])
+        if not isinstance(alternatives, list) or any(not isinstance(variant, dict) for variant in alternatives):
+            return None
+        variants = [variant.get("type") for variant in alternatives]
+        if CONTINUATION.fullmatch(name) and "string" in [*types, *variants]:
+            continuations.append(name)
+    if len(continuations) != 1:
+        return None
+    return parameter, continuations[0]
 
 
 def render_method(operation):
@@ -159,12 +204,37 @@ def write_public_readme(project, name, website, operations):
     """Write typed-read examples and retain upstream instructions for any remaining operations."""
     python_examples = []
     cli_examples = []
+    pagination_examples = []
     for operation in operations:
+        if operation.pagination:
+            parameter, continuation = operation.pagination
+            pagination_examples.append(
+                template(
+                    "public_pagination_readme.md.tmpl",
+                    package=project.package_name,
+                    operation=operation.name,
+                    parameter=parameter.python,
+                    continuation=repr(continuation),
+                    command=repr(name),
+                    cli_operation=repr(operation.name.replace("_", "-")),
+                    cli_flag=repr("--" + parameter.python.replace("_", "-")),
+                )
+            )
+            continue
         arguments = ", ".join(parameter.python + "=" + EXAMPLES[parameter.type] for parameter in operation.parameters)
         python_examples.append(f"result = client.{operation.name}({arguments})")
         parameter_flags = (render_example_flag(parameter) for parameter in operation.parameters)
         flags = " ".join(parameter_flags)
         cli_examples.append(f"{name} {operation.name.replace('_', '-')} {flags}".rstrip())
+    ordinary_examples = ""
+    if python_examples:
+        ordinary_examples = template(
+            "public_examples_readme.md.tmpl",
+            package=project.package_name,
+            name=name,
+            python_examples="\n".join(python_examples),
+            cli_examples="\n".join(cli_examples),
+        )
     readme = project.directory / "README.md"
     previous = readme.read_text()
     readme.write_text(
@@ -173,8 +243,7 @@ def write_public_readme(project, name, website, operations):
             package=project.package_name,
             name=name,
             website=website,
-            python_examples="\n".join(python_examples),
-            cli_examples="\n".join(cli_examples),
+            usage_examples=ordinary_examples + "\n".join(pagination_examples),
         )
     )
     if set(project.operations) - {operation.name for operation in operations}:

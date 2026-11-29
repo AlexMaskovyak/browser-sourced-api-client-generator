@@ -1,0 +1,45 @@
+## Read two pages with `$operation`
+
+Choose either Python or the shell example below. Each makes exactly two reads:
+page one without a cursor, then page two using the continuation returned by page
+one. Keep that first response; do not request it again to recover a cursor. The
+examples retain both complete pages and print them as one JSON array, in order.
+They require a nonempty continuation on page one. If page one ends the list, they
+stop with an error before another request. They do not fetch pages after page two.
+
+Python:
+
+```python
+import json
+from $package import Client
+
+client = Client()
+first_page = client.$operation()
+cursor = first_page.to_dict()[$continuation]
+if not isinstance(cursor, str) or not cursor:
+    raise SystemExit("Page one has no continuation; keep its response and stop.")
+second_page = client.$operation($parameter=cursor)
+pages = [first_page, second_page]
+print(json.dumps([page.to_dict() for page in pages]))
+```
+
+Shell, using the installed command and Python's standard library for JSON:
+
+```sh
+python - <<'PY'
+import json
+import subprocess
+
+command = [$command, $cli_operation]
+first = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True)
+first_page = json.loads(first.stdout)
+cursor = first_page[$continuation]
+if not isinstance(cursor, str) or not cursor:
+    raise SystemExit("Page one has no continuation; keep its response and stop.")
+second = subprocess.run(command + [$cli_flag, cursor], check=True, stdout=subprocess.PIPE, text=True)
+second_page = json.loads(second.stdout)
+pages = [first_page, second_page]
+print(json.dumps(pages))
+PY
+```
+
