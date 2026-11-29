@@ -12,7 +12,7 @@ import httpx
 from graphql import Source, get_operation_ast, parse
 from graphql.language import Lexer, TokenKind
 
-from .browser import BrowserError, BrowserSession, origin
+from .browser import AttachedBrowserSession, BrowserError, BrowserSession, origin
 from .http_response import decoded_response
 
 BYTES_PER_MEBIBYTE = 1024 * 1024
@@ -86,6 +86,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
     the exact API origin. Cookies and
     browser-managed headers remain under browser control. Normal construction
     owns login and browser cleanup; for_session borrows an existing browser.
+    attach observes one existing Chrome tab and owns only its detach-only connection.
     A PDF operation can also fetch its selected file once after a successful query.
     The transport never retries or follows redirects.
     """
@@ -132,6 +133,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
         self._headers = {}
         self._session = None
         self._owns_session = True
+        self._attached = False
         self._request_connection = None
         self._target = None
         self._page_read_object = None
@@ -140,6 +142,26 @@ class BrowserLoginTransport(httpx.BaseTransport):
     def __repr__(self):
         """Return a fixed description without exposing endpoint or observed credential values."""
         return "<BrowserLoginTransport temporary; credentials not exported>"
+
+    @classmethod
+    def attach(cls, endpoint, method, *, login_url, profile_directory):
+        """Observe one existing Chrome tab before sending one generated read.
+
+        Chrome must publish DevToolsActivePort in the supplied absolute user-data
+        directory and approve the connection. Exactly one existing HTTPS tab must
+        match login_url's origin. Perform the website's native read after this
+        method returns to observe selected application headers. Closing this
+        transport detaches only; user-owned tabs and Chrome remain open.
+        """
+        transport = cls(endpoint, method, login_url=login_url)
+        transport._attached = True
+        try:
+            transport._session = AttachedBrowserSession(login_url, profile_directory, transport._observe)
+            transport._session.__enter__()
+            return transport
+        except BaseException:
+            transport.close()
+            raise
 
     @classmethod
     def for_session(cls, session, endpoint, method, headers=None, *, operation_kind=None):
@@ -220,6 +242,8 @@ class BrowserLoginTransport(httpx.BaseTransport):
         # The CLI and HTTPX both enter this transport. They share one login.
         if self._session is not None:
             return self
+        if self._attached:
+            raise BrowserError("This Chrome attachment is closed. Create a new explicit attachment before reading.")
 
         try:
             self._session = BrowserSession(
@@ -590,6 +614,8 @@ class BrowserLoginTransport(httpx.BaseTransport):
                     self._next_request = self._after_success
                 self._after_success = None
                 return response
+            if self._attached:
+                raise BrowserError("An attached Chrome transport permits reads only. No write or navigation was sent.")
             self._open_request_target()
             try:
                 self._target.goto(

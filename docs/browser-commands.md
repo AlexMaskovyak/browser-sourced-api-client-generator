@@ -387,3 +387,66 @@ login client. From that directory, install it with
 run `login-client login --url "$login_url"` in that environment. An interrupted sign-in also
 leaves a login client. To try discovery again, rerun the generator with a new
 directory.
+
+## Read through a Chrome tab you already use
+
+`BrowserLoginTransport.attach` connects a generated Python read to one existing
+signed-in Chrome tab. Chrome and all its tabs stay open when the call succeeds,
+fails or is canceled. This Python entry point does not prompt for login, open a
+page, or provide a CLI attachment option.
+
+1. In your normal Chrome, open `chrome://inspect/#remote-debugging` and enable
+   remote debugging for the current browser. Approve Chrome's connection prompt
+   when the Python attachment asks to connect. This requires a Chrome version that
+   offers that permission. If the page or permission is unavailable, stop and
+   update Chrome; this procedure does not relaunch your browser with flags.
+2. Open `chrome://version` and find **Profile Path**. Supply its parent user-data
+   directory as `profile_directory`, for example the parent of a `Default` or
+   `Profile 1` directory. Chrome publishes `DevToolsActivePort` there. The runtime
+   reads only that discovery file, then connects to its loopback socket. It does
+   not read or copy your profile's credential stores.
+3. Leave exactly one HTTPS tab open for the login origin you declare. Tabs on other
+   origins can remain open. If several tabs share that origin and effective port,
+   attachment fails so you can close the duplicates and retry explicitly.
+4. Use Playwright 1.61 or newer in the installed client's Python environment.
+   Attachment requires `connect_over_cdp(no_defaults=True)` so existing download,
+   focus and media settings are preserved. An incompatible runtime fails without
+   falling back to a connection that changes these settings.
+5. Attach first, perform the desired read using the website's own controls, then
+   call your generated read through the returned HTTPX transport. Observation is
+   installed before `attach` returns. Only selected headers from the configured API
+   origin are retained in memory. Reloading or using a website control can perform
+   additional website actions; choose the native read you intend yourself.
+
+The following is an API example, not a runnable site-specific procedure. Replace
+`your_generated_package`, URLs, the absolute directory and the request with the
+values and generated read documented in your installed client's README:
+
+```python
+import httpx
+from your_generated_package.session_http import BrowserLoginTransport
+
+with BrowserLoginTransport.attach(
+    "https://api.example.com/records",
+    "GET",
+    login_url="https://app.example.com/home",
+    profile_directory="/absolute/path/to/Chrome/user-data",
+) as transport:
+    input("Perform the read in the existing website tab, then press Enter: ")
+    with httpx.Client(transport=transport) as client:
+        response = client.get("https://api.example.com/records")
+        response.raise_for_status()
+        records = response.json()
+```
+
+A GraphQL query can use `POST`; the transport validates the selected query before
+sending it. An attached transport permits one read and rejects writes before any
+navigation. Normal browser CORS, content security, origin checks, redirects, size
+limits and time limits still apply. A denied read has no direct-HTTP or navigation
+fallback. Create a new explicit attachment for another read.
+
+If attachment fails, check Chrome's permission, the supplied user-data directory,
+Playwright compatibility and the number of matching tabs. Error messages omit
+profile contents, endpoint details and observed headers. Exiting the context clears
+observed headers, detaches the page connection and stops the local driver. It never
+closes your browser, its contexts or tabs.

@@ -210,3 +210,23 @@ For browser-login reads, the signed-in document supplies the request context. Th
 The transport uses known generated HTTP/GraphQL metadata before inspecting a body. Ordinary REST fields named `query` or `operationName` remain HTTP inputs. For GraphQL, it validates the selected parsed operation rather than treating every POST as a write; invalid, ambiguous or oversized GraphQL documents fail without a navigation fallback. Existing mutation confirmations remain in generated methods and CLI validation. One selected read consumes the existing request permission; a successful documented download query may permit its exact PDF GET. Request bytes, decoded response bytes and elapsed time remain bounded. Generated runtimes package the JavaScript source alongside Python, while upstream SDKs retain serialization and response models. Browser closure or document navigation aborts the read without retry, and a borrowed session remains owned by its caller.
 
 Schema discovery runs after exploration replaces active application pages with a blank tab, stopping page timers and business actions. Its repository-only probe adapter uses the existing separate-target request mechanism for a selected definition GET or the fixed introspection POST. It checks the exact endpoint, method and body before sending. Generated packages do not contain this adapter, and a failed page read never selects it as a fallback.
+
+## Existing Chrome attachment
+
+Chrome remains the owner of its user-data directory, browser contexts, pages and
+credentials. The caller explicitly supplies that directory and the HTTPS login
+origin. The runtime reads only `DevToolsActivePort`, validates its port and browser
+socket path, and connects on `127.0.0.1` without applying Playwright context defaults.
+Exactly one existing page must match the login origin, including its effective
+port. Missing or ambiguous pages fail without opening or navigating anything.
+
+The attachment owns only its Playwright driver and page-specific protocol session.
+It installs the existing network header observer before returning. The user then
+performs the website's native read, allowing selected origin-scoped request headers
+to be retained only in memory. No credential-store or page-storage extraction is
+used. A generated read uses the existing document validation, isolated-world fetch,
+CORS, redirect policy, byte limits and one-request permission. Attached writes fail
+before the navigation-based write path. Cleanup detaches the page protocol session
+and stops the local driver; it never closes the browser, context or page. Connection
+failure and cancellation use that same cleanup path. Recovery requires correcting
+Chrome permission or tab selection and making a new explicit attachment.

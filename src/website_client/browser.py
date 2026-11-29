@@ -1,6 +1,7 @@
-"""Own a temporary login browser through Playwright's Python API."""
+"""Manage temporary browser ownership or detach-only attachment through Playwright."""
 
 import os
+import re
 import selectors
 import shutil
 import signal
@@ -8,7 +9,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -17,6 +18,7 @@ NAVIGATION_TIMEOUT_MILLISECONDS = 30_000
 EVENT_POLL_SECONDS = 0.1
 MAX_ORIGIN_URL_CHARACTERS = 8192
 ASCII_SPACE_CODEPOINT = 32
+MAX_DEVTOOLS_DISCOVERY_BYTES = 1024
 
 
 class BrowserError(Exception):
@@ -355,3 +357,95 @@ class BrowserSession:
     def __exit__(self, *_args):
         """Release the owned browser resources when leaving the context manager."""
         self.close()
+
+
+class AttachedBrowserSession:
+    """Own only a driver and protocol session connected to an existing Chrome page."""
+
+    def __init__(self, url, profile_directory, on_event):
+        """Stage a loopback attachment without inspecting credentials or launching Chrome."""
+        self._origin = origin(url)
+        self._url = url
+        self._endpoint = _published_browser_socket(profile_directory)
+        self._on_event = on_event
+        self._playwright = self._context = self._page = self._connection = None
+
+    def __enter__(self):
+        """Select one existing HTTPS tab and install observation before returning."""
+        try:
+            self._playwright = sync_playwright().start()
+            try:
+                browser = self._playwright.chromium.connect_over_cdp(
+                    self._endpoint,
+                    timeout=BROWSER_START_TIMEOUT_MILLISECONDS,
+                    no_defaults=True,
+                )
+            except TypeError:
+                raise BrowserError("Chrome attachment requires Playwright 1.61 or newer. Upgrade Playwright in this client's Python environment.") from None
+
+            matches = [(context, page) for context in browser.contexts for page in context.pages if _matches_page_origin(page.url, self._origin)]
+            if len(matches) != 1:
+                raise BrowserError("Keep exactly one existing HTTPS tab open for the declared login origin, then retry attachment.")
+            self._context, self._page = matches[0]
+            self._connection = Connection(self._page, self._context.new_cdp_session(self._page))
+            self._connection.on_event = self._on_event
+            self._connection.call("Network.enable")
+            return self
+        except BaseException as error:
+            self.close()
+            if isinstance(error, (BrowserError, KeyboardInterrupt, SystemExit)):
+                raise
+            raise BrowserError("Could not attach to existing Chrome. Check remote debugging permission and the supplied user-data directory.") from None
+
+    def _check(self):
+        """Stop the read when the user closes the selected page."""
+        if self._page is None or self._page.is_closed():
+            raise BrowserError("The attached Chrome tab closed. Open the application tab and attach again.")
+
+    def close(self):
+        """Detach our protocol session and driver while preserving every user-owned resource."""
+        for resource, action in ((self._connection, "close"), (self._playwright, "stop")):
+            if resource is None:
+                continue
+            try:
+                getattr(resource, action)()
+            except BaseException:
+                # Cancellation must not leave the local driver attached or close Chrome.
+                pass
+        self._connection = self._playwright = self._context = self._page = None
+
+    def __exit__(self, *_args):
+        """Detach without closing the browser, context or page on every outcome."""
+        self.close()
+
+
+def _published_browser_socket(profile_directory):
+    """Read only Chrome's bounded discovery file and construct a loopback-only socket."""
+    try:
+        directory = Path(profile_directory).expanduser()
+        if not directory.is_absolute():
+            raise ValueError()
+        discovery = directory / "DevToolsActivePort"
+        if discovery.is_symlink() or not discovery.is_file():
+            raise ValueError()
+        with discovery.open("rb") as source:
+            contents = source.read(MAX_DEVTOOLS_DISCOVERY_BYTES + 1)
+        if len(contents) > MAX_DEVTOOLS_DISCOVERY_BYTES:
+            raise ValueError()
+        lines = contents.decode("ascii").splitlines()
+        if len(lines) != 2 or not re.fullmatch(r"[0-9]{1,5}", lines[0]):
+            raise ValueError()
+        port = int(lines[0])
+        if not 1 <= port <= 65535 or not re.fullmatch(r"/devtools/browser(?:/[A-Za-z0-9-]+)?", lines[1]):
+            raise ValueError()
+        return f"ws://127.0.0.1:{port}{lines[1]}"
+    except (OSError, ValueError, TypeError):
+        raise BrowserError("Chrome did not publish a valid DevToolsActivePort. Enable remote debugging and supply its absolute user-data directory.") from None
+
+
+def _matches_page_origin(url, expected):
+    """Ignore unrelated browser pages while matching the HTTPS origin and effective port."""
+    try:
+        return origin(urlunsplit(urlsplit(url)._replace(fragment=""))) == expected
+    except BrowserError:
+        return False

@@ -183,3 +183,31 @@ Capture can include both sign-in approvals and approvals for a business write. I
    that the website read passes and the installed browser-backed read fails when
    the runtime drops that header. Retain the observed name in the existing
    origin-scoped session state and check the receiving server again.
+
+## Attach a generated read to existing Chrome
+
+1. Prove the missing `BrowserLoginTransport.attach` entry point with an independent
+   synthetic installed-client test before changing runtime code.
+2. Read only Chrome's `DevToolsActivePort` in the explicitly supplied user-data
+   directory. Connect to its loopback browser socket without default context
+   overrides. Select exactly one existing HTTPS tab for the declared login origin.
+3. Install the existing origin-scoped header observer before returning the transport.
+   Reuse the guarded page-read path for one request. Reject attached writes before
+   any navigation. Do not launch, navigate, copy profiles, inspect credential stores,
+   or close user-owned pages, contexts or Chrome.
+4. Verify missing or malformed discovery files, absent or ambiguous tabs, startup
+   failure, cancellation and repeat cleanup with focused tests. Run the independent
+   installed read against synthetic HTTPS and verify Chrome remains open.
+5. Document normal Chrome permission, the required native website read after attach,
+   runtime-only installation without regeneration, and rollback. Completion requires
+   passing focused and relevant regression tests, reviewable commits and no live
+   account access.
+
+Attachment milestone evidence: independent installed-wheel baseline at `8279e51`
+failed because `attach` did not exist. The unchanged independent tests in `36e3222`
+pass after implementation. The affected runtime, authentication and installed
+attachment suite passes all 134 cases. It covers Chrome's actual UUID socket in a
+fresh synthetic profile; a focused test covers Chrome's bare consent socket path.
+The normal user's Chrome consent dialog and real accounts remain untested. No
+browser launch, profile-copy, live-account read, private-client regeneration or
+push is part of this milestone.

@@ -1,0 +1,189 @@
+"""Check attachment scope and cleanup without contacting a real browser."""
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import httpx
+import pytest
+
+from website_client.browser import BrowserError
+from website_client.session_http import BrowserLoginTransport
+
+
+def prepare_attachment(tmp_path, monkeypatch, urls=("https://app.example.test/home",)):
+    """Supply a fake published Chrome socket and user-owned contexts to the runtime."""
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "DevToolsActivePort").write_text("9222\n/devtools/browser/12345678-1234-1234-1234-123456789abc\n")
+    pages = []
+    for url in urls:
+        page = Mock()
+        page.url = url
+        page.is_closed.return_value = False
+        pages.append(page)
+    context = Mock()
+    context.pages = pages
+    session = context.new_cdp_session.return_value
+    browser = Mock()
+    browser.contexts = [context]
+    driver = Mock()
+    driver.chromium.connect_over_cdp.return_value = browser
+    monkeypatch.setattr("website_client.browser.sync_playwright", lambda: SimpleNamespace(start=lambda: driver))
+    return profile, pages, context, session, browser, driver
+
+
+def test_attachment_observes_before_return_and_preserves_user_resources(tmp_path, monkeypatch):
+    """Attach installs observation without navigation and detach never closes Chrome or tabs."""
+    profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
+
+    transport = BrowserLoginTransport.attach("https://api.example.test/graphql", "POST", login_url="https://app.example.test", profile_directory=profile)
+    transport.__enter__()
+    transport.close()
+    transport.close()
+
+    driver.chromium.connect_over_cdp.assert_called_once_with(
+        "ws://127.0.0.1:9222/devtools/browser/12345678-1234-1234-1234-123456789abc",
+        timeout=20_000,
+        no_defaults=True,
+    )
+    session.send.assert_called_once_with("Network.enable", {})
+    session.detach.assert_called_once()
+    driver.stop.assert_called_once()
+    context.new_page.assert_not_called()
+    pages[0].goto.assert_not_called()
+    for resource in (pages[0], context, browser):
+        resource.close.assert_not_called()
+    assert transport._headers == {}
+
+
+@pytest.mark.parametrize(
+    "urls",
+    [
+        (),
+        ("http://app.example.test/home",),
+        ("https://other.example.test",),
+        ("https://app.example.test:444",),
+        ("https://app.example.test/one", "https://app.example.test/two"),
+    ],
+)
+def test_attachment_requires_one_matching_https_tab(tmp_path, monkeypatch, urls):
+    """No match and multiple matching tabs fail while keeping all user-owned resources open."""
+    profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch, urls)
+
+    with pytest.raises(BrowserError, match="exactly one"):
+        BrowserLoginTransport.attach("https://api.example.test/graphql", "POST", login_url="https://app.example.test", profile_directory=profile)
+
+    driver.stop.assert_called_once()
+    context.new_cdp_session.assert_not_called()
+    for resource in (*pages, context, browser):
+        resource.close.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "",
+        "9222\n/devtools/browser/../../secret",
+        "65536\n/devtools/browser/token",
+        "9222\nws://foreign.test",
+        "9222\n/devtools/browser/token\nextra",
+        "x" * 1025,
+    ],
+)
+def test_attachment_rejects_untrusted_discovery_before_connect(tmp_path, monkeypatch, contents):
+    """Malformed discovery files cannot select a remote host, extra endpoint or oversized input."""
+    profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
+    (profile / "DevToolsActivePort").write_text(contents)
+
+    with pytest.raises(BrowserError, match="DevToolsActivePort"):
+        BrowserLoginTransport.attach("https://api.example.test/graphql", "POST", login_url="https://app.example.test", profile_directory=profile)
+
+    driver.chromium.connect_over_cdp.assert_not_called()
+
+
+def test_attachment_startup_failure_detaches_without_closing(tmp_path, monkeypatch):
+    """Failure after creating a page session releases only that session and the local driver."""
+    profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
+    session.send.side_effect = RuntimeError("private diagnostics")
+
+    with pytest.raises(BrowserError) as error:
+        BrowserLoginTransport.attach("https://api.example.test/graphql", "POST", login_url="https://app.example.test", profile_directory=profile)
+
+    assert "private" not in str(error.value)
+    session.detach.assert_called_once()
+    driver.stop.assert_called_once()
+    for resource in (pages[0], context, browser):
+        resource.close.assert_not_called()
+
+
+def test_attachment_rejects_writes_without_a_new_target(tmp_path, monkeypatch):
+    """An attached mutation fails before opening a tab or navigating the user's document."""
+    profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
+    transport = BrowserLoginTransport.attach("https://api.example.test/graphql", "POST", login_url="https://app.example.test", profile_directory=profile)
+
+    with transport, pytest.raises(BrowserError, match="read"):
+        transport.handle_request(httpx.Request("POST", "https://api.example.test/graphql", json={"query": "mutation { changeStatus }"}))
+
+    context.new_page.assert_not_called()
+    pages[0].goto.assert_not_called()
+    session.detach.assert_called_once()
+
+
+def test_closed_attachment_cannot_reopen_a_temporary_browser(tmp_path, monkeypatch):
+    """Reentering after detach fails instead of launching an ordinary login browser."""
+    profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
+    launch = Mock(side_effect=AssertionError("Must never launch"))
+    monkeypatch.setattr("website_client.session_http.BrowserSession", launch)
+    transport = BrowserLoginTransport.attach("https://api.example.test/graphql", "POST", login_url="https://app.example.test", profile_directory=profile)
+    transport.close()
+
+    with pytest.raises(BrowserError, match="closed"):
+        transport.__enter__()
+
+    launch.assert_not_called()
+    driver.stop.assert_called_once()
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), TypeError("unsupported keyword"), RuntimeError("private socket details")])
+def test_attachment_connection_failure_stops_only_its_driver(tmp_path, monkeypatch, error):
+    """Cancellation and connection errors release the driver and never close user-owned Chrome."""
+    profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
+    driver.chromium.connect_over_cdp.side_effect = error
+    expected_error = KeyboardInterrupt if isinstance(error, KeyboardInterrupt) else BrowserError
+
+    with pytest.raises(expected_error) as observed:
+        BrowserLoginTransport.attach("https://api.example.test/graphql", "POST", login_url="https://app.example.test", profile_directory=profile)
+
+    if isinstance(error, TypeError):
+        assert "Upgrade Playwright" in str(observed.value)
+    assert "private socket" not in str(observed.value)
+    driver.stop.assert_called_once()
+    session.detach.assert_not_called()
+    for resource in (*pages, context, browser):
+        resource.close.assert_not_called()
+
+
+def test_attachment_missing_discovery_does_not_start_driver(tmp_path, monkeypatch):
+    """A missing Chrome discovery file fails before starting a driver or connecting."""
+    profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
+    (profile / "DevToolsActivePort").unlink()
+
+    with pytest.raises(BrowserError, match="DevToolsActivePort"):
+        BrowserLoginTransport.attach("https://api.example.test/graphql", "POST", login_url="https://app.example.test", profile_directory=profile)
+
+    driver.chromium.connect_over_cdp.assert_not_called()
+    driver.stop.assert_not_called()
+
+
+def test_attachment_accepts_chrome_permission_socket_without_identifier(tmp_path, monkeypatch):
+    """Chrome's consent workflow can publish the bare browser socket instead of a UUID suffix."""
+    profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
+    (profile / "DevToolsActivePort").write_text("9222\n/devtools/browser\n")
+
+    with BrowserLoginTransport.attach("https://api.example.test/graphql", "POST", login_url="https://app.example.test", profile_directory=profile):
+        pass
+
+    driver.chromium.connect_over_cdp.assert_called_once_with("ws://127.0.0.1:9222/devtools/browser", timeout=20_000, no_defaults=True)
+    session.detach.assert_called_once()
+    for resource in (*pages, context, browser):
+        resource.close.assert_not_called()
