@@ -79,6 +79,18 @@ docker compose -f docker/payroll.compose.yaml cp rest:/tmp/payroll/ca.crt ./payr
 
 If a port is occupied, set `PAYROLL_REST_HTTP_PORT` or `PAYROLL_GRAPHQL_HTTP_PORT` for HTTP, or `PAYROLL_REST_PORT` or `PAYROLL_GRAPHQL_PORT` for HTTPS before starting Compose. Use the chosen port in the URL. The published ports accept connections only from this computer. The standalone server enables HTTP only when given `--http-port`; Compose supplies that option for manual browser use.
 
+### Check the sign-in from your own Chrome installation
+
+Leave both Docker sites running. Install Chrome and the project's development dependencies (`poetry sync --with dev`). From the repository root, run:
+
+```sh
+poetry run pytest -q host_tests/payroll/test_compose_sign_in.py
+```
+
+If you started Compose with `-p <project-name>`, set `PAYROLL_COMPOSE_PROJECT` to that name for the test. Expect two passing cases. Playwright opens each published sign-in page in a fresh Chrome session, enters a wrong password, retries with the site's current credentials, and compares the displayed expenses with the server response. This signs in and reads records. If Compose cannot find the services, check the project name and that both sites are running.
+
+### Stop the sites
+
 Stop both services and discard their records with this state-changing command:
 
 ```sh

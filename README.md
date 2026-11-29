@@ -116,7 +116,9 @@ The script signs in to a disposable site, installs its generated client, changes
 
 ## Try the synthetic payroll sites in Docker
 
-Run `./scripts/test-payroll-sites.sh` from the repository root with Docker running. It tests five employee workflows on both a REST site and a GraphQL site: list expenses, read an expense, confirm a submission, list paystubs and download a selected PDF. [Open the sites and check their behavior](tests/README.md#verify-the-payroll-websites)
+To sign in as a demo employee, start the Docker sites and get the disposable account for the site you want to open. In Chrome, enter that account's username, password and verification code. You can then view expenses, submit one after confirmation and download paystubs. [Start the sites and get the sign-in details](tests/README.md#open-both-sites-yourself)
+
+To test both sites in Chromium, run `./scripts/test-payroll-sites.sh` from the repository root with Docker running. [See what the payroll tests check](tests/README.md#verify-the-payroll-websites)
 
 ## Capture your own site
 
