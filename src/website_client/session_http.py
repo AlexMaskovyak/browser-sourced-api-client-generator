@@ -1,11 +1,16 @@
 """Send a typed endpoint request and its optional PDF download through a signed-in browser."""
 
 import base64
+import json
 import re
 import time
+import uuid
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+from graphql import Source, get_operation_ast, parse
+from graphql.language import Lexer, TokenKind
 
 from .browser import BrowserError, BrowserSession, origin
 from .http_response import decoded_response
@@ -26,6 +31,7 @@ MAX_SESSION_HEADERS = 32
 # This bounds the endpoint request; manual sign-in itself has no time limit.
 REQUEST_TIMEOUT_SECONDS = 30
 BROWSER_EVENT_POLL_SECONDS = 0.1
+MAX_GRAPHQL_TOKENS = 20_000
 
 DEFAULT_HEADERS = {
     "authorization",
@@ -47,6 +53,24 @@ MANAGED_HEADERS = {
 }
 
 
+PAGE_MANAGED_HEADERS = MANAGED_HEADERS | {
+    "accept-charset",
+    "accept-language",
+    "access-control-request-headers",
+    "access-control-request-method",
+    "cookie2",
+    "date",
+    "dnt",
+    "expect",
+    "keep-alive",
+    "set-cookie",
+    "te",
+    "trailer",
+    "upgrade",
+    "via",
+}
+
+
 def canonical(url):
     """Normalize a browser URL for exact request and redirect comparisons."""
     parsed = urlsplit(str(url))
@@ -56,7 +80,9 @@ def canonical(url):
 class BrowserLoginTransport(httpx.BaseTransport):
     """Send a generated operation through a temporary signed-in browser session.
 
-    Observe only selected session headers at the exact API origin. Cookies and
+    Reads use normal fetch in the validated signed-in document. Confirmed writes
+    retain their separate request path. Observe only selected session headers at
+    the exact API origin. Cookies and
     browser-managed headers remain under browser control. Normal construction
     owns login and browser cleanup; for_session borrows an existing browser.
     A PDF operation can also fetch its selected file once after a successful query.
@@ -73,12 +99,18 @@ class BrowserLoginTransport(httpx.BaseTransport):
         session_headers=(),
         *,
         download_url=None,
+        operation_kind=None,
     ):
         """Validate endpoint/login origins and selected headers without launching a browser.
 
         A supplied download URL permits a single GET of that exact file after the
         endpoint succeeds. Shared sessions keep their original one-request scope.
+        operation_kind optionally records known HTTP, GraphQL query or mutation
+        metadata so ordinary HTTP fields are not treated as GraphQL documents.
         """
+        if operation_kind is not None and operation_kind not in {"http", "query", "mutation"}:
+            raise BrowserError("Choose a known HTTP or GraphQL operation kind.")
+        self._operation_kind = operation_kind
         self._origin = origin(endpoint)
         self._login_url = login_url or endpoint
         self._login_origin = origin(self._login_url)
@@ -101,13 +133,15 @@ class BrowserLoginTransport(httpx.BaseTransport):
         self._owns_session = True
         self._request_connection = None
         self._target = None
+        self._page_read_object = None
+        self._page_read_source = None
 
     def __repr__(self):
         """Return a fixed description without exposing endpoint or observed credential values."""
         return "<BrowserLoginTransport temporary; credentials not exported>"
 
     @classmethod
-    def for_session(cls, session, endpoint, method, headers=None):
+    def for_session(cls, session, endpoint, method, headers=None, *, operation_kind=None):
         """Send one scoped request without taking ownership of an open session."""
         selected = {}
         for name, value in (headers or {}).items():
@@ -121,6 +155,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
             method,
             login_url=session._url,
             session_headers=tuple(selected),
+            operation_kind=operation_kind,
         )
         transport._session = session
         transport._owns_session = False
@@ -207,6 +242,156 @@ class BrowserLoginTransport(httpx.BaseTransport):
         if len(request_body_bytes) > MAX_REQUEST_BODY_BYTES:
             raise BrowserError("The request exceeds the 8 MiB browser transport limit.")
         return request_body_bytes
+
+    def _is_page_read(self, request, request_body_bytes):
+        """Select real GraphQL queries and fail closed when a declared document cannot be classified."""
+        declared = self._operation_kind or request.extensions.get("website_client_operation_kind")
+        if declared is not None and declared not in {"http", "query", "mutation"}:
+            raise BrowserError("Invalid operation kind.")
+        if declared == "http":
+            return request.method in {"GET", "HEAD", "OPTIONS"}
+        if request.method in {"GET", "HEAD", "OPTIONS"}:
+            if declared == "mutation":
+                raise BrowserError("GraphQL mutations require POST.")
+            return True
+        if request.method != "POST":
+            return False
+        try:
+            payload = json.loads(request_body_bytes)
+        except Exception:
+            if declared is not None:
+                raise BrowserError("The declared GraphQL operation has no valid request document.") from None
+            return False
+        text = payload.get("query") if isinstance(payload, dict) else None
+        if not isinstance(text, str):
+            if declared is not None:
+                raise BrowserError("The declared GraphQL operation has no valid request document.")
+            return False
+        executable_prefix = self._graphql_prefix(text)
+        known_graphql = declared is not None or "operationName" in payload or executable_prefix
+        try:
+            document = parse(text, max_tokens=MAX_GRAPHQL_TOKENS)
+        except Exception:
+            if known_graphql:
+                raise BrowserError("The GraphQL operation is invalid or exceeds its parsing limit.") from None
+            return False
+        operations = [part for part in document.definitions if part.kind == "operation_definition"]
+        if not operations and not known_graphql:
+            return False
+        selected = get_operation_ast(document, payload.get("operationName"))
+        selected_names = [part for part in operations if selected is not None and part.name == selected.name]
+        if selected is None or len(selected_names) != 1 or selected.operation.value not in {"query", "mutation"}:
+            raise BrowserError("The GraphQL request must select one supported query or mutation.")
+        if declared is not None and declared != selected.operation.value:
+            raise BrowserError("The GraphQL request does not match its declared operation kind.")
+        return selected.operation.value == "query"
+
+    def _graphql_prefix(self, text):
+        """Recognize executable syntax before bounded parsing without reclassifying ordinary REST search text."""
+        try:
+            token = Lexer(Source(text)).advance()
+            return token.kind is TokenKind.BRACE_L or (
+                token.kind is TokenKind.NAME and token.value in {"query", "mutation", "subscription", "fragment"} and "{" in text
+            )
+        except Exception:
+            return False
+
+    def _fetch_page_read(self, request, request_body_bytes):
+        """Send a normal isolated-world fetch tied to the validated signed-in document."""
+        connection = self._session._connection
+        frame = connection.call("Page.getFrameTree")["frameTree"]["frame"]
+        address = urlsplit(frame["url"])
+        if origin(urlunsplit(address._replace(fragment=""))) != self._login_origin:
+            raise BrowserError("The signed-in page changed origin. Confirm the application page before reading.")
+        world = connection.call("Page.createIsolatedWorld", {"frameId": frame["id"], "worldName": "website-client-read-" + uuid.uuid4().hex})
+        try:
+            self._page_read_source = Path(__file__).with_name("browser_fetch.js").read_text()
+            evaluation = connection.call(
+                "Runtime.callFunctionOn",
+                {
+                    "functionDeclaration": self._page_read_source,
+                    "executionContextId": world["executionContextId"],
+                    "arguments": [{"value": "create"}],
+                    "returnByValue": False,
+                },
+            )
+            # A remote object belongs to this document; navigation invalidates it
+            # instead of reusing a numeric context ID for a replacement page.
+            self._page_read_object = evaluation.get("result", {}).get("objectId")
+            if not isinstance(self._page_read_object, str) or "exceptionDetails" in evaluation:
+                raise BrowserError("The browser could not prepare the page read.")
+            context = self._page_read_call("context")
+            if not isinstance(context, dict) or origin(context.get("origin")) != self._login_origin:
+                raise BrowserError("The signed-in page changed origin. Confirm the application page before reading.")
+            headers = self._page_read_headers(request)
+            self._page_read_call(
+                "start",
+                {
+                    "url": str(request.url),
+                    "method": request.method,
+                    "headers": headers,
+                    "body": base64.b64encode(request_body_bytes).decode() if request_body_bytes else None,
+                    "timeoutMilliseconds": REQUEST_TIMEOUT_SECONDS * 1000,
+                    "maxResponseBytes": MAX_RESPONSE_BODY_BYTES,
+                },
+            )
+            deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
+            while time.monotonic() < deadline:
+                self._session._check()
+                result = self._page_read_call("poll")
+                if not isinstance(result, dict):
+                    raise BrowserError("The browser page read returned an invalid result.")
+                if result.get("error") == "response_too_large":
+                    raise BrowserError("Browser response exceeds the 8 MiB limit.")
+                if result.get("error"):
+                    raise BrowserError("The browser page read was blocked or failed. No fallback request was sent.")
+                if not result.get("pending"):
+                    return self._page_read_response(request, result)
+                connection.pump(timeout=BROWSER_EVENT_POLL_SECONDS)
+            raise BrowserError("Browser endpoint request timed out. No automatic retry occurred.")
+        finally:
+            if self._page_read_object is not None:
+                try:
+                    self._page_read_call("cancel")
+                    connection.call("Runtime.releaseObject", {"objectId": self._page_read_object})
+                except Exception:
+                    pass
+                self._page_read_object = None
+            self._page_read_source = None
+
+    def _page_read_call(self, method, argument=None):
+        """Invoke only the pinned isolated object; navigation invalidates its remote reference."""
+        options = {
+            "objectId": self._page_read_object,
+            "functionDeclaration": self._page_read_source,
+            "arguments": [{"value": method}],
+            "returnByValue": True,
+        }
+        if argument is not None:
+            options["arguments"].append({"value": argument})
+        result = self._session._connection.call("Runtime.callFunctionOn", options)
+        if "exceptionDetails" in result:
+            raise BrowserError("The browser page read was interrupted. No automatic retry occurred.")
+        return result.get("result", {}).get("value")
+
+    def _page_read_headers(self, request):
+        """Pass approved application headers while leaving browser identity and credentials policy native."""
+        headers = {**self._headers, **dict(request.headers)}
+        return {name: value for name, value in headers.items() if name.lower() not in PAGE_MANAGED_HEADERS and not name.lower().startswith(("sec-", "proxy-"))}
+
+    def _page_read_response(self, request, result):
+        """Decode a bounded browser response without exposing hidden CORS headers or decoding twice."""
+        status, encoded, headers = result.get("status"), result.get("body"), result.get("headers")
+        if type(status) is not int or not 100 <= status <= 599 or type(encoded) is not str or type(headers) is not list:
+            raise BrowserError("The browser page read returned an invalid result.")
+        if len(encoded) > MAX_BASE64_RESPONSE_CHARACTERS:
+            raise BrowserError("Encoded browser response exceeds its size limit.")
+        body = base64.b64decode(encoded, validate=True)
+        if len(body) > MAX_RESPONSE_BODY_BYTES:
+            raise BrowserError("Browser response exceeds the 8 MiB limit.")
+        if any(type(pair) is not list or len(pair) != 2 or any(type(value) is not str for value in pair) for pair in headers):
+            raise BrowserError("The browser page read returned invalid response headers.")
+        return decoded_response(request, status, [{"name": name, "value": value} for name, value in headers], body)
 
     def _collect_paused_request(self, method, event):
         """Handle intercepted request/response events without throwing inside Playwright callbacks.
@@ -358,9 +543,9 @@ class BrowserLoginTransport(httpx.BaseTransport):
         raise BrowserError("Browser endpoint request timed out. Check the service before retrying.")
 
     def handle_request(self, request):
-        """Send exactly one typed request through browser interception without retries.
+        """Send one scoped read from its signed-in page or preserve the confirmed write path.
 
-        Use a separate tab so the signed-in application remains available. Aborted
+        Reads use normal Fetch/CORS policy without a navigation fallback. Aborted
         navigation can be expected after response capture; the intercepted result or
         recorded failure is authoritative. Always close the request tab afterward."""
         request_body_bytes = self._validate_request(request)
@@ -372,6 +557,12 @@ class BrowserLoginTransport(httpx.BaseTransport):
         self._response = self._failure = None
         self._sent = False
         try:
+            if self._is_page_read(request, request_body_bytes):
+                response = self._fetch_page_read(request, request_body_bytes)
+                if response.is_success:
+                    self._next_request = self._after_success
+                self._after_success = None
+                return response
             self._open_request_target()
             try:
                 self._target.goto(

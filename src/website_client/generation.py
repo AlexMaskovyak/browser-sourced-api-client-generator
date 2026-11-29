@@ -33,6 +33,7 @@ RUNTIME_SOURCES = {
     "_cli.py": "client_cli.py",
     "browser.py": "browser.py",
     "dashboard_links.js": "dashboard_links.js",
+    "browser_fetch.js": "browser_fetch.js",
     "session_http.py": "session_http.py",
     "http_response.py": "http_response.py",
 }
@@ -138,6 +139,7 @@ def configure_openapi_package(project, name, package, *, public_client=False):
     dependencies = poetry["dependencies"]
     # Browser login uses Playwright in both package variants.
     dependencies["playwright"] = ">=1.58,<2"
+    dependencies["graphql-core"] = ">=3.2,<3.4"
     if public_client:
         # The public client locates a private session profile and locks it during reads.
         dependencies["filelock"] = ">=3.20,<4"

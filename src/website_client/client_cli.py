@@ -332,8 +332,18 @@ def enter_browser_transport(stack, options, operation, download_url):
             options.browser_path,
             options.session_header,
             download_url=download_url,
+            operation_kind=browser_operation_kind(operation),
         )
     )
+
+
+def browser_operation_kind(operation):
+    """Prefer known SDK protocol and operation kind over request-body heuristics."""
+    if operation["kind"] == "openapi":
+        return "http"
+    if operation["kind"] in {"graphql", "graphql-operation"}:
+        return "mutation" if operation["write"] else "query"
+    return None
 
 
 def enter_generated_client(stack, options, operation, headers, transport):

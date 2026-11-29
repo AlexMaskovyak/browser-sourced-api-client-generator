@@ -221,7 +221,7 @@ class OperationClient:
             params = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "operationName"]
             params.append(("operationName", name))
             url = urlunsplit(parts._replace(query=urlencode(params)))
-        options = {"headers": self.headers, "follow_redirects": False}
+        options = {"headers": self.headers, "follow_redirects": False, "extensions": {"website_client_operation_kind": operation.kind}}
         if bound.method == "GET":
             options["params"] = {
                 **payload,
