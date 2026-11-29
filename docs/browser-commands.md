@@ -453,3 +453,59 @@ Playwright compatibility and the number of matching tabs. Error messages omit
 profile contents, endpoint details and observed headers. Exiting the context clears
 observed headers, detaches the page connection and stops the local driver. It never
 closes your browser, its contexts or tabs.
+
+## Read using the application's own current view
+
+Choose `read_from_page=True` when a parameterless generated GraphQL query must use
+request context supplied by the application's selected view. Complete the Chrome
+attachment prerequisites above, and leave the desired view and profile selected.
+Only use a view whose ordinary refresh is appropriate. Each generated call
+navigates that same document URL with GET, which can trigger all of the application's
+normal refresh and background requests. The transport does not select a profile
+or make those unrelated requests read-only.
+
+This is an API example. Take the import, query method, endpoint and client
+construction from your generated package's README; take the user-data directory
+from Chrome's **Profile Path** as described above:
+
+```python
+import httpx
+from your_generated_package import Client
+from your_generated_package.session_http import BrowserLoginTransport
+
+with BrowserLoginTransport.attach(
+    "https://api.example.com/graphql",
+    "POST",
+    login_url="https://app.example.com/records",
+    profile_directory="/absolute/path/to/Chrome/user-data",
+    read_from_page=True,
+) as transport:
+    with httpx.Client(transport=transport, follow_redirects=False) as http_client:
+        with Client("https://api.example.com/graphql", http_client=http_client) as client:
+            records = client.list_records()
+```
+
+Check your package's constructor before adapting this example. The opt-in changes
+only the transport, and existing generated request builders and models remain the
+same. There is no new CLI flag. Attachment itself sends no application request;
+the generated method starts observation before GET navigation. The application
+must restore the intended profile when its URL is opened again. No authentication
+or role headers are copied, and no second generated fetch is sent.
+
+The complete endpoint, HTTP method and JSON request must match the generated
+query, including its exact query text and all body fields. If the generated client
+adds `?operationName=ListRecords` to a base GraphQL endpoint, the attachment permits
+that one routing parameter only when it equals the JSON body's `operationName`.
+The observed application request must still match the complete generated URL.
+Other changed parameters, including profile selectors, are rejected. JSON serialization
+whitespace and object-key order may differ. The call returns only after the
+matching network response finishes successfully. Service-worker responses,
+browser-cache responses, redirects, caller variables and mutations fail. Both
+request and decoded response bodies have an 8 MiB limit and the read has a
+30-second deadline. The transport permits one query; attach again explicitly for
+another fresh read.
+
+If no matching request arrives, open the correct view, check that a normal GET
+refresh issues that exact query, and attach again. If the page is closed, changes
+origin or cannot make a fresh successful request, the method fails without a
+fallback or automatic retry. Chrome and the selected tab stay open after detach.

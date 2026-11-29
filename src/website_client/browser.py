@@ -61,6 +61,7 @@ class Connection:
             "Network.responseReceived",
             "Network.loadingFinished",
             "Network.loadingFailed",
+            "Network.requestServedFromCache",
             "Fetch.requestPaused",
             "Network.webSocketCreated",
             "Network.webTransportCreated",

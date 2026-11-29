@@ -6,7 +6,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import httpx
 from graphql import Source, get_operation_ast, parse
@@ -14,6 +14,7 @@ from graphql.language import Lexer, TokenKind
 
 from .browser import AttachedBrowserSession, BrowserError, BrowserSession, origin
 from .http_response import decoded_response
+from .native_page_read import NativePageRead
 
 BYTES_PER_MEBIBYTE = 1024 * 1024
 # Bound the memory used by one endpoint call, independently in each direction.
@@ -134,6 +135,8 @@ class BrowserLoginTransport(httpx.BaseTransport):
         self._session = None
         self._owns_session = True
         self._attached = False
+        self._read_from_page = False
+        self._endpoint = str(httpx.URL(endpoint))
         self._request_connection = None
         self._target = None
         self._page_read_object = None
@@ -144,7 +147,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
         return "<BrowserLoginTransport temporary; credentials not exported>"
 
     @classmethod
-    def attach(cls, endpoint, method, *, login_url, profile_directory):
+    def attach(cls, endpoint, method, *, login_url, profile_directory, read_from_page=False):
         """Observe one existing Chrome tab before sending one generated read.
 
         Chrome must publish DevToolsActivePort in the supplied absolute user-data
@@ -152,11 +155,18 @@ class BrowserLoginTransport(httpx.BaseTransport):
         match login_url's origin. Perform the website's native read after this
         method returns to observe selected application headers. Closing this
         transport detaches only; user-owned tabs and Chrome remain open.
+
+        read_from_page=True instead observes the application's own GET refresh,
+        without retaining headers or issuing a generated fetch. It accepts one
+        parameterless GraphQL query and requires an exact fresh network match.
         """
         transport = cls(endpoint, method, login_url=login_url)
         transport._attached = True
+        if type(read_from_page) is not bool:
+            raise BrowserError("read_from_page must be a boolean.")
+        transport._read_from_page = read_from_page
         try:
-            transport._session = AttachedBrowserSession(login_url, profile_directory, transport._observe)
+            transport._session = AttachedBrowserSession(login_url, profile_directory, None if read_from_page else transport._observe)
             transport._session.__enter__()
             return transport
         except BaseException:
@@ -608,6 +618,12 @@ class BrowserLoginTransport(httpx.BaseTransport):
         self._response = self._failure = None
         self._sent = False
         try:
+            if self._read_from_page:
+                if not self._matches_native_endpoint(request, request_body_bytes):
+                    raise BrowserError("Application-owned reads require the exact configured endpoint.")
+                if not self._is_page_read(request, request_body_bytes):
+                    raise BrowserError("Application-owned reads permit parameterless GraphQL queries only.")
+                return NativePageRead(self._session, request, request_body_bytes, self._login_origin, REQUEST_TIMEOUT_SECONDS, MAX_RESPONSE_BODY_BYTES).read()
             if self._is_page_read(request, request_body_bytes):
                 response = self._fetch_page_read(request, request_body_bytes)
                 if response.is_success:
@@ -639,6 +655,28 @@ class BrowserLoginTransport(httpx.BaseTransport):
             raise BrowserError("Browser endpoint request failed. It may have succeeded; " "check the service before retrying.") from None
         finally:
             self._close_request_target()
+
+    def _matches_native_endpoint(self, request, body):
+        """Permit only the generated operationName routing addition to the configured endpoint."""
+        if str(request.url) == self._endpoint:
+            return True
+        configured = urlsplit(self._endpoint)
+        generated = urlsplit(str(request.url))
+        if configured._replace(query="") != generated._replace(query=""):
+            return False
+        try:
+            operation_name = json.loads(body).get("operationName")
+        except (ValueError, AttributeError):
+            return False
+        if not isinstance(operation_name, str) or not operation_name:
+            return False
+        configured_query = parse_qsl(configured.query, keep_blank_values=True)
+        generated_query = parse_qsl(generated.query, keep_blank_values=True)
+        if any(name == "operationName" for name, _ in configured_query):
+            return False
+        routing = [(name, value) for name, value in generated_query if name == "operationName"]
+        other_parameters = [(name, value) for name, value in generated_query if name != "operationName"]
+        return routing == [("operationName", operation_name)] and other_parameters == configured_query
 
     def _close_request_target(self):
         """Release the per-request CDP connection and tab, clearing body and result references."""

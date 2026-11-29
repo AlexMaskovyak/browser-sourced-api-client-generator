@@ -230,3 +230,31 @@ before the navigation-based write path. Cleanup detaches the page protocol sessi
 and stops the local driver; it never closes the browser, context or page. Connection
 failure and cancellation use that same cleanup path. Recovery requires correcting
 Chrome permission or tab selection and making a new explicit attachment.
+
+## Optional application-owned reads in an attached tab
+
+`attach(..., read_from_page=True)` uses the already-open application view as the
+request sender. The generated method still owns serialization and response models.
+Chrome and the application own all authentication and selected-profile state. This
+mode installs no authentication-header observer and never copies or supplies the
+application's request headers.
+
+Each parameterless GraphQL query installs a temporary network listener before a
+GET navigation to the selected document's current HTTPS URL. It does not reload a
+possibly POST-created document. Requests must belong to that main frame and its
+new document, and match the generated endpoint, method and full JSON body. The
+configured base endpoint may accept the generated `operationName` query parameter
+only when it matches the JSON body; no other URL change is authorized. Response
+capture waits for network completion and rejects redirects, service-worker or
+browser-cache responses, failure status and oversized bytes. Earlier responses and
+HTML or rendered page contents cannot supply a result. Cleanup removes the listener
+without closing Chrome or changing profile selection. Failure never retries or
+switches to a generated fetch.
+
+A refresh can send other application requests and background traffic. This mode
+observes that traffic without replaying, cancelling or changing it. It cannot make
+an application refresh read-only or ensure that a site issues the desired query.
+Use it only on a view whose ordinary refresh is appropriate. Wrong views time out
+with an explicit no-match error; failed matching responses stop promptly. The
+application must preserve the intended profile across GET navigation. Caller
+arguments, mutations, downloads and cached-only views are outside this mode.

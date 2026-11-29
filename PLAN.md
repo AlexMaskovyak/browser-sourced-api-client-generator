@@ -227,3 +227,33 @@ because callers received only a generic connection error. After the fix, all 135
 runtime, authentication and installed attachment cases pass. The dedicated timeout
 is 120 seconds, the existing launch timeout remains 20 seconds, and the regression
 checks that timeout diagnostics reveal no connection details or close user resources.
+
+## Read through an existing application's own request
+
+1. Add an independent installed-wheel acceptance test and retain its failing result
+   before changing production code. The local application chooses its own profile
+   and supplies changing backend records and request receipts.
+2. Add opt-in `BrowserLoginTransport.attach(..., read_from_page=True)`. Observe
+   the selected tab before navigating its current HTTPS document with GET. Match
+   the generated parameterless GraphQL query's endpoint, method and complete JSON
+   body, then return only a bounded successful fresh network response. Keep direct
+   fetch and normal attachment behavior unchanged.
+3. Package the transport helper into every generated runtime. Test focused runtime
+   safeguards and installed-wheel behavior, run contributor checks and the relevant
+   regression suite, and document recovery and refresh limitations.
+
+Completion requires current backend values on two successive generated calls,
+no generated fetch or credential copying, preservation of the selected tab and
+profile, rejection of mismatched/cached/failed responses and clear read-only errors.
+The application owns refresh traffic and profile selection. This mode does not
+claim that refreshing an arbitrary website has no side effects.
+
+
+Implementation evidence: the independent installed test failed first on missing
+`read_from_page`, then passed unchanged. Focused runtime, authentication, generation
+and installed acceptance checks passed (153 tests before the additional size,
+timeout and operation-name routing checks). Final runtime coverage also checks that
+base-endpoint attachment permits only the generated operation-name routing value,
+while the application response must match the complete generated URL. New packages
+include `native_page_read.py`; existing clients can update the shared runtime files
+without regenerating their captured operations or models.
