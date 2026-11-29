@@ -1,6 +1,6 @@
 # Browser-Sourced API Client Generator
 
-This tool records the API requests a website makes and uses them to generate a Python client. Once you install the client, you can call those APIs from a script or the command line.
+Browser-Sourced API Client Generator records API requests and responses from a signed-in browser session or reads them from an HTTP Archive (HAR) file. It generates a standalone Python client that lets you call the REST and GraphQL operations it recognizes from Python or the command line.
 
 For example, when you open a message on the sample site, your browser sends the message ID to the server. The generator records the request and response and creates a method called `get_message`. Your script can then fetch a different message by ID:
 
