@@ -5,8 +5,11 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 
 from website_client.browser import BrowserError
+from website_client.client_cli import RequestState, show_failure
+from website_client.session_handoff import BrowserSessionHandoff
 from website_client.session_http import BrowserLoginTransport
 
 
@@ -112,6 +115,35 @@ def test_attachment_startup_failure_detaches_without_closing(tmp_path, monkeypat
     assert "private" not in str(error.value)
     session.detach.assert_called_once()
     driver.stop.assert_called_once()
+    for resource in (pages[0], context, browser):
+        resource.close.assert_not_called()
+
+
+def test_chrome_handoff_prints_safe_control_failure(tmp_path, monkeypatch, capsys):
+    """The existing Chrome handoff identifies the failed control step and keeps private diagnostics out of stderr."""
+    profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
+    private_url = "https://private.example.test/records?token=fixture-private-token"
+    session.send.side_effect = PlaywrightError(f"CDPSession.send: Target page, context or browser has been closed: {private_url}")
+
+    with pytest.raises(BrowserError) as error:
+        BrowserSessionHandoff.capture(
+            endpoint="https://api.example.test/graphql",
+            login_url="https://app.example.test",
+            profile_directory=profile,
+            body=b'{"operationName":"ReadRecords","query":"query ReadRecords { records { id } }","variables":{}}',
+        )
+    show_failure(error.value, RequestState(started=True))
+    diagnostic = capsys.readouterr().err
+
+    assert "Chrome handoff failed" in diagnostic
+    assert "Network.enable" in diagnostic
+    assert "Chrome closed the control session" in diagnostic
+    assert private_url not in diagnostic
+    assert "fixture-private-token" not in diagnostic
+    session.send.assert_called_once_with("Network.enable", {})
+    session.detach.assert_called_once()
+    driver.stop.assert_called_once()
+    pages[0].goto.assert_not_called()
     for resource in (pages[0], context, browser):
         resource.close.assert_not_called()
 
