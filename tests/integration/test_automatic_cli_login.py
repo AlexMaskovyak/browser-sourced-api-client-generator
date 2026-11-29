@@ -20,7 +20,7 @@ API_PATH = "/record-api?operationName=ReadRecords"
 
 
 def test_installed_read_finishes_after_mfa_without_terminal_or_navigation(tmp_path, monkeypatch):
-    """The installed CLI observes one native read, then fetches newer ordered IDs over HTTP after MFA alone."""
+    """After MFA alone, the installed CLI blocks an incidental write and fetches newer ordered IDs over HTTP."""
     monkeypatch.syspath_prepend(str(REPOSITORY / "docker"))
     monkeypatch.setenv("HOME", str(tmp_path))
     from test_login import install_generated_wheel
@@ -43,6 +43,7 @@ def test_installed_read_finishes_after_mfa_without_terminal_or_navigation(tmp_pa
         site.after_sample = [{"id": "fresh-z"}, {"id": "fresh-a"}]
         expected_ids = [record["id"] for record in site.after_sample]
         site.session_context = secrets.token_hex(16)
+        site.attempt_write = True
         site.api_receipts.clear()
         site.record_visits = 0
         site.counts = dict.fromkeys(site.counts, 0)
@@ -63,13 +64,14 @@ def test_installed_read_finishes_after_mfa_without_terminal_or_navigation(tmp_pa
         assert [record["id"] for record in json.loads(result.stdout)["records"]] == expected_ids
         assert site.counts == {"password": 1, "mfa": 1, "app": 1}
         assert site.record_visits == 1, "The command should open the recorded view once after MFA"
+        assert site.api_writes == 0, "Loading the recorded read view must block its incidental mutation"
+        assert len(site.api_receipts) == 2, "Expected one native read and one direct read"
         native, direct = site.api_receipts
         assert native["browser"] and not direct["browser"]
         assert native["authorized"] and direct["authorized"]
         assert native["body"] == direct["body"]
         assert native["ids"] == ["during-session-capture"]
         assert direct["ids"] == expected_ids
-        assert site.api_writes == 0
 
 
 def capture_record_read(site, output):
@@ -158,7 +160,12 @@ def records_site(tmp_path):
             if self.path == RECORDS_VIEW:
                 self.site.record_visits += 1
                 return self.send_html((FIXTURES / "automatic-login-records.html").read_text())
-            script = (FIXTURES / "automatic-login-records.js").read_text().replace("__CONTEXT__", json.dumps(self.site.session_context))
+            script = (
+                (FIXTURES / "automatic-login-records.js")
+                .read_text()
+                .replace("__CONTEXT__", json.dumps(self.site.session_context))
+                .replace("__ATTEMPT_WRITE__", json.dumps(self.site.attempt_write))
+            )
             self.send_response(200)
             self.send_header("Content-Type", "application/javascript")
             self.end_headers()
@@ -186,6 +193,7 @@ def records_site(tmp_path):
     site.records = [{"id": "before-generation"}]
     site.session_context = secrets.token_hex(16)
     site.after_sample = None
+    site.attempt_write = False
     site.api_receipts = []
     site.record_visits = 0
     return closing(site)

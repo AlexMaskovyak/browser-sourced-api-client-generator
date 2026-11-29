@@ -1,10 +1,27 @@
 (async () => {
-  const result = await fetch("/record-api?operationName=ReadRecords", {
+  const endpoint = "/record-api?operationName=ReadRecords";
+  const headers = {
+    "content-type": "application/json",
+    "x-fixture-context": __CONTEXT__,
+  };
+  if (__ATTEMPT_WRITE__) {
+    try {
+      await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          operationName: "UpdateRecord",
+          variables: {},
+          query: "mutation UpdateRecord { updateRecord { id } }",
+        }),
+      });
+    } catch {
+      // A client that blocks the incidental write can still let the view read.
+    }
+  }
+  const result = await fetch(endpoint, {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-fixture-context": __CONTEXT__,
-    },
+    headers,
     body: JSON.stringify({
       operationName: "ReadRecords",
       variables: {},
