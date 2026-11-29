@@ -10,12 +10,13 @@ from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 import yaml
-from graphql import parse, print_ast
+from graphql import parse, print_ast, separate_operations
 from graphql.language.ast import DocumentNode
 from graphql.language.visitor import Visitor, visit
 
 from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
+from .graphql_approvals import AUTH_OPERATION, ApprovalCapture, approval_candidate
 from .operation_contracts import MAX_DOCUMENT_TOKENS
 
 MAX_CAPTURE_BODY_BYTES = 1024 * 1024
@@ -32,7 +33,6 @@ MIN_ANONYMIZED_SEGMENT_CHARACTERS = 32
 MAX_HTTP_VERSION_CHARACTERS = 16
 MAX_ENTRY_DURATION_MILLISECONDS = 3_600_000
 AUTH = re.compile(r"(?:^|[/_.-])(login|log_in|sign_in|signin|sign-in|oauth|token|password|credential|authorize|authentication|session)(?:$|[/_.-])", re.I)
-AUTH_OPERATION = re.compile(r"auth|token|password|credential|session|log.?in|sign.?in", re.I)
 FIELD = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,127}$")
 HEX_RECORD_ID = re.compile(r"[0-9a-f]{24}", re.IGNORECASE)
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f-]{27,}$", re.I)
@@ -180,7 +180,7 @@ class LiteralCheck(Visitor):
             self.found = True
 
 
-def operation(payload):
+def operation(payload, *, include_authorization_candidate=False):
     """Describe one selected named, nonauthentication GraphQL operation.
 
     Reject ambiguous or invalid documents; preserve variable types but omit exported
@@ -207,10 +207,15 @@ def operation(payload):
         else:
             # Multiple operations require an explicit operationName to choose safely.
             selected = None
-        if selected is None or selected.name is None or AUTH_OPERATION.search(selected.name.value):
+        if selected is None or selected.name is None:
             return None
+        if AUTH_OPERATION.search(selected.name.value):
+            if not include_authorization_candidate or not approval_candidate(document, selected):
+                return None
         checker = LiteralCheck()
         visit(document, checker)
+        if any(item is not selected and AUTH_OPERATION.search(item.name.value) for item in operations):
+            document = separate_operations(document)[selected.name.value]
         return {
             "name": selected.name.value,
             "kind": selected.operation.value,
@@ -268,6 +273,7 @@ class Discovery:
         self.document_declarations = {}
         self.graphql_endpoints = set()
         self.collection_ids = {}
+        self._approvals = ApprovalCapture()
         self.omitted = 0
         self.failures = 0
         self.capture_failures = 0
@@ -296,7 +302,8 @@ class Discovery:
                 parts = dict(parse_qsl(urlsplit(request["url"]).query))
                 if "query" in parts:
                     payload = parts
-            graphql = operation(payload)
+            graphql = operation(payload, include_authorization_candidate=True)
+            authorization_candidate = graphql and AUTH_OPERATION.search(graphql["name"])
             graphql_unknown = not graphql and _contains_graphql_query(payload)
             if graphql or graphql_unknown:
                 self.graphql_endpoints.add(request["url"])
@@ -334,8 +341,8 @@ class Discovery:
                     "pathParameters": path_params,
                     "responses": {},
                     "observations": 0,
-                    "graphql": graphql,
-                    "graphqlUnmodeled": bool(graphql_unknown),
+                    "graphql": None if authorization_candidate else graphql,
+                    "graphqlUnmodeled": bool(graphql_unknown or authorization_candidate),
                     "liveVerified": False,
                 },
             )
@@ -343,7 +350,7 @@ class Discovery:
                 endpoint["requestBodyUnmodeled"] = True
             endpoint["observations"] += 1
             endpoint["queryParameters"] = sorted(set(endpoint["queryParameters"]) | set(query_names))
-            if payload is not None and not graphql:
+            if payload is not None and (not graphql or authorization_candidate):
                 endpoint["requestSchema"] = shape(payload)
             if status:
                 response_schema = shape(body)
@@ -355,7 +362,7 @@ class Discovery:
                     "description": "Observed response; inferred from samples.",
                     "content": {response_mime: {"schema": response_schema}},
                 }
-            if graphql and graphql["document"]:
+            if graphql and graphql["document"] and not authorization_candidate:
                 digest = hashlib.sha256(graphql["document"].encode()).hexdigest()
                 self.documents[digest] = graphql["document"]
                 self.document_sources.setdefault(digest, set()).add(request["url"])
@@ -376,7 +383,11 @@ class Discovery:
                 "bodySize": -1,
             }
             if payload is not None:
-                safe_payload = {"operationName": graphql["name"], "query": graphql["document"], "variables": {}} if graphql else redact(payload)
+                safe_payload = (
+                    {"operationName": graphql["name"], "query": graphql["document"], "variables": {}}
+                    if graphql and not authorization_candidate
+                    else redact(payload)
+                )
                 safe_request["postData"] = {"mimeType": "application/json", "text": json.dumps(safe_payload)}
             elif post.get("text"):
                 safe_request["_bodyOmitted"] = True
@@ -411,6 +422,8 @@ class Discovery:
                     "_sanitized": True,
                 }
             )
+            if graphql and graphql["document"]:
+                self._approvals.observe(graphql, payload, body, status, base + path, request["url"], endpoint, safe_request)
             if 200 <= status < 300:
                 self._record_response_definition(request["url"], response_mime, body, raw)
         except Exception:
@@ -458,7 +471,8 @@ class Discovery:
             self.failures += 1
 
     def har_text(self):
-        """Serialize already sanitized exchanges without invoking shape inference."""
+        """Serialize sanitized exchanges after resolving observed business approval pairs."""
+        self._approvals.publish(self.documents, self.document_sources)
         return (
             json.dumps(
                 {
@@ -483,6 +497,7 @@ class Discovery:
         Keep GraphQL documents individually and combine them only when named definitions
         do not conflict; inferred shapes never claim complete or live-verified coverage.
         """
+        self._approvals.publish(self.documents, self.document_sources)
         endpoints = list(self.endpoints.values())
         groups = {}
         for endpoint in endpoints:

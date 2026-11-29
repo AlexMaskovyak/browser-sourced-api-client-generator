@@ -9,6 +9,17 @@ Custom input types remain JSON values. Their fields and response shapes are not
 validated against a server schema. Responses are JSON dictionaries. Generation
 does not prove that the server accepts these operations.
 
-Python mutation methods require `Client(..., allow_writes=True)`. The CLI requires
-`--confirm-write OPERATION`, where `OPERATION` is the exact listed operation name.
-No automatic retries occur. Check the service before retrying an uncertain write.
+## Confirm a GraphQL write
+
+Import `Client` from `$package`. Use your service's GraphQL endpoint as `url`
+and your signed-in session headers as `headers`. A default client refuses mutations.
+After you confirm a change, use `Client(url=url, headers=headers, allow_writes=True)`
+for that work. Run `help(Client)` to see the generated methods and their arguments.
+
+The files in `operations/` describe the available calls. The filename gives the
+Python method name. The name after `query` or `mutation` inside the file gives the
+CLI command. For each CLI mutation, pass `--confirm-write` with that exact command name.
+
+If the service requires an approval token, run its authorization mutation first.
+Pass the returned token to its submission mutation using the same signed-in session.
+If a submission's outcome is unclear, check the service before retrying.
