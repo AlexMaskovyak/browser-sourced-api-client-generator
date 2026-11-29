@@ -263,3 +263,17 @@ A separate cache-revalidation follow-up rejects HTTP 304 status metadata even wh
 Chrome presents its cached body with status 200. Its targeted regression failed
 first (304 did not raise), then passed after subscribing to response status details.
 Reads with response status details wait for those details before returning data.
+
+## Hand off an authenticated read from Chrome to Python
+
+1. Use the open signed-in tab to observe one successful request for a specified
+   parameterless GraphQL query. Match the selected document, endpoint, method
+   and body before reading request headers. Detach before the generated read.
+2. Keep the observed session headers in memory in a one-use Python HTTP
+   transport. Restrict the outgoing method, destination and body to the captured
+   query. Use default TLS verification. Return failures without a retry or
+   automatic sign-in. Keep session values out of generated files and test logs.
+3. Install a generated wheel and prove the transport still works after the test
+   browser closes. Verify current backend records and reject out-of-scope calls
+   before sending. Then run the installed client in the live signed-in session
+   and compare all 125 ordered IDs against the saved baseline.

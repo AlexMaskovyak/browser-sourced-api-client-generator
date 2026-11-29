@@ -15,6 +15,7 @@ from graphql.language import Lexer, TokenKind
 from .browser import AttachedBrowserSession, BrowserError, BrowserSession, origin
 from .http_response import decoded_response
 from .native_page_read import NativePageRead
+from .session_handoff import BrowserSessionHandoff as BrowserSessionHandoff  # noqa: F401
 
 BYTES_PER_MEBIBYTE = 1024 * 1024
 # Bound the memory used by one endpoint call, independently in each direction.

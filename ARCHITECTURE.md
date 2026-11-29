@@ -258,3 +258,18 @@ Use it only on a view whose ordinary refresh is appropriate. Wrong views time ou
 with an explicit no-match error; failed matching responses stop promptly. The
 application must preserve the intended profile across GET navigation. Caller
 arguments, mutations, downloads and cached-only views are outside this mode.
+
+## Hand off one signed-in GraphQL query to Python HTTP
+
+`BrowserSessionHandoff.capture` attaches to the existing signed-in Chrome tab.
+It observes a fresh, successful native request for one parameterless GraphQL
+query and reads only that request's headers. It checks the exact HTTPS URL and
+request body, then detaches from Chrome. In-memory session state includes the
+cookie and application context from the matched request. The handoff never
+writes that state to a generated package or session file.
+
+The generated Python method sends its request through the returned HTTPX
+transport. The transport uses Python HTTP with TLS verification and consumes
+the handoff on the first matching request. A different URL or body is rejected.
+The transport follows no redirects and permits no retry. A new capture is
+required for another read or after the service expires the session.

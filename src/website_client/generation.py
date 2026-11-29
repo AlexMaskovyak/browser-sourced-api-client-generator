@@ -35,6 +35,7 @@ RUNTIME_SOURCES = {
     "dashboard_links.js": "dashboard_links.js",
     "browser_fetch.js": "browser_fetch.js",
     "session_http.py": "session_http.py",
+    "session_handoff.py": "session_handoff.py",
     "native_page_read.py": "native_page_read.py",
     "http_response.py": "http_response.py",
 }
