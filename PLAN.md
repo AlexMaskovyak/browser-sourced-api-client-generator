@@ -277,3 +277,23 @@ Reads with response status details wait for those details before returning data.
    browser closes. Verify current backend records and reject out-of-scope calls
    before sending. Then run the installed client in the live signed-in session
    and compare all 125 ordered IDs against the saved baseline.
+
+### Use the handoff from an installed client
+
+1. Start from the independent installed-wheel test. Record the first failure
+   against `f9aa385` before editing the runtime.
+2. Let a caller select one generated parameterless GraphQL POST query and an
+   existing signed-in Chrome profile. Use the same generated request builder for
+   capture and execution. The caller supplies the endpoint, application URL and
+   profile directory. Session values stay in memory, and Chrome can close once
+   capture returns. Reuse the existing one-request Python transport and its
+   endpoint, body, TLS, redirect and retry limits. Reject writes and downloads
+   before attaching. Keep the existing temporary-browser and write behavior.
+3. Route the installed CLI command through that Python entry point. Document
+   installation, Chrome attachment permission, the three caller inputs,
+   the operation result and how to recover after a failed or expired session.
+4. Run the independent Docker tests against installed wheels. For Python and
+   CLI, close Chrome after capture, change the synthetic backend, and compare
+   the returned records and their order with one authenticated HTTP request.
+   Run the full Docker suite and contributor checks before handoff. This
+   milestone uses only synthetic data and leaves GitHub merge to the owner.

@@ -273,3 +273,17 @@ transport. The transport uses Python HTTP with TLS verification and consumes
 the handoff on the first matching request. A different URL or body is rejected.
 The transport follows no redirects and permits no retry. A new capture is
 required for another read or after the service expires the session.
+
+The installed Python client prepares the request from its packaged GraphQL
+document and observed HTTP format. The installed CLI uses that same preparation
+and calls the generated method for the result. A capture does not return the
+application's response to either caller. After Chrome detaches, Python reads the
+current records from the backend, which owns the data and decides whether the
+session is still valid.
+
+This entry point accepts only a generated parameterless GraphQL POST query
+without a separate download. It checks the operation before opening an
+attachment. A capture or HTTP failure ends the call. Correct the selected tab,
+Chrome attachment permission or expired sign-in before starting another
+capture. Existing browser-backed requests and mutation confirmation use their
+own transports and permissions.
