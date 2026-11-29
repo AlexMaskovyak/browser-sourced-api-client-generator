@@ -201,7 +201,7 @@ def add_operation_arguments(command):
         help=("Additional header name to observe during login; its value stays " "in memory. Requires --login."),
     )
     command.add_argument("--confirm-write", help="For writes, repeat this exact operation name.")
-    command.add_argument("--output", help="Save JSON to a new private file instead of stdout.")
+    command.add_argument("--output", help="Save JSON or download bytes to a new private file instead of stdout.")
 
 
 def build_parser(operations):
@@ -372,11 +372,14 @@ def execute_operation(options, operation, function, arguments, headers, state):
         client = enter_generated_client(stack, options, operation, headers, transport)
         state.started = True
         if operation["kind"] == "openapi":
+            file_type = importlib.import_module(__package__ + ".types").File
             response = function(client=client, **arguments)
             if int(response.status_code) >= FIRST_NON_SUCCESS_HTTP_STATUS:
                 raise RuntimeError("Endpoint returned a non-success status")
             if response.parsed is None:
                 return {"status": int(response.status_code)}
+            if isinstance(response.parsed, file_type):
+                return response.parsed.payload.read()
             return response.parsed
 
         method = getattr(client, operation["method"])
@@ -385,13 +388,19 @@ def execute_operation(options, operation, function, arguments, headers, state):
 
 def write_result(result, output_path):
     """Serialize the result to stdout or an exclusively created private output file."""
-    text = json.dumps(serialize(result)) + "\n"
-    if not output_path:
-        print(text, end="")
-        return
+    if isinstance(result, bytes):
+        if not output_path:
+            raise ValueError("Downloads require --output with a new filename")
+        content = result
+    else:
+        text = json.dumps(serialize(result)) + "\n"
+        if not output_path:
+            print(text, end="")
+            return
+        content = text.encode()
     descriptor = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE_MODE)
-    with os.fdopen(descriptor, "w") as stream:
-        stream.write(text)
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(content)
 
 
 def show_failure(error, state):

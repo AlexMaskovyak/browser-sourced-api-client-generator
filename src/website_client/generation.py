@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from string import Template
@@ -147,6 +148,28 @@ def configure_openapi_package(project, name, package, *, public_client=False):
     metadata_path.write_text(tomlkit.dumps(metadata))
 
 
+def openapi_generator_input(spec):
+    """Append a PDF byte-decoding fallback without changing supported alternatives.
+
+    Upstream selects the first supported response media type. Appending its
+    supported binary equivalent keeps JSON/text selection and the published
+    contract intact, while allowing a PDF-only response to generate strictly.
+    """
+    prepared = deepcopy(spec)
+    responses = list(prepared.get("components", {}).get("responses", {}).values())
+    for operation in openapi_operations(prepared):
+        responses.extend(operation.get("responses", {}).values())
+    for response in responses:
+        if not isinstance(response, dict):
+            continue
+        content = response.get("content", {})
+        pdf = content.get("application/pdf", {})
+        pdf_schema = pdf.get("schema", {})
+        if isinstance(pdf_schema, dict) and pdf_schema.get("type") == "string" and pdf_schema.get("format") == "binary":
+            content.setdefault("application/octet-stream", deepcopy(pdf))
+    return prepared
+
+
 def generate_openapi_project(stage, name, package, source):
     """Run openapi-python-client and inspect its SDK in private staging.
 
@@ -156,7 +179,7 @@ def generate_openapi_project(stage, name, package, source):
     definition_path = stage / "openapi.json"
     configuration_path = stage / "config.json"
     project = stage / "project"
-    write_json(definition_path, spec)
+    write_json(definition_path, openapi_generator_input(spec))
     write_json(
         configuration_path,
         {

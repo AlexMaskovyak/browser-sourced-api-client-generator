@@ -38,7 +38,7 @@ HEX_RECORD_ID = re.compile(r"[0-9a-f]{24}", re.IGNORECASE)
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f-]{27,}$", re.I)
 
 
-def route(url):
+def route(url, collection_ids=None):
     """Validate a nonauthentication URL and replace likely identifier segments with parameters.
 
     Return its HTTPS base, sanitized path and parameter names without query values.
@@ -47,22 +47,44 @@ def route(url):
     parsed = urlsplit(url)
     if AUTH.search(parsed.path):
         raise ValueError()
+    base = f"https://{parsed.netloc.lower()}"
     segments, parameters = [], []
     for index, raw in enumerate(parsed.path.split("/")):
         segment = unquote(raw)
+        known_ids = collection_ids.get((base, "/".join(segments))) if collection_ids else None
         if re.fullmatch(r"\{id_\d+\}", segment):
             segments.append(segment)
             parameters.append(segment[1:-1])
         elif (
-            segment.isdigit() or UUID.match(segment) or HEX_RECORD_ID.fullmatch(segment) or len(segment) >= MIN_ANONYMIZED_SEGMENT_CHARACTERS or "@" in segment
+            segment.isdigit()
+            or UUID.match(segment)
+            or HEX_RECORD_ID.fullmatch(segment)
+            or len(segment) >= MIN_ANONYMIZED_SEGMENT_CHARACTERS
+            or "@" in segment
+            or known_ids
+            and hashlib.sha256(segment.encode()).digest() in known_ids
         ):
             name = f"id_{index}"
             segments.append("{" + name + "}")
             parameters.append(name)
         else:
             segments.append(quote(segment, safe="-._~"))
-    base = f"https://{parsed.netloc.lower()}"
     return base, "/".join(segments) or "/", parameters
+
+
+def collection_record_ids(body):
+    """Hash IDs from bounded record arrays without retaining their private values."""
+    arrays = []
+    if isinstance(body, list):
+        arrays = [body]
+    elif isinstance(body, dict):
+        arrays = [value for _key, value in _sample_fields(body) if isinstance(value, list)]
+    return {
+        hashlib.sha256(str(record["id"]).encode()).digest()
+        for records in arrays
+        for record in records[:MAX_SAMPLE_ARRAY_ITEMS]
+        if isinstance(record, dict) and type(record.get("id")) in {str, int} and str(record["id"])
+    }
 
 
 def safe_query(url):
@@ -241,6 +263,7 @@ class Discovery:
         self.document_sources = {}
         self.document_declarations = {}
         self.graphql_endpoints = set()
+        self.collection_ids = {}
         self.omitted = 0
         self.failures = 0
         self.capture_failures = 0
@@ -279,6 +302,14 @@ class Discovery:
                 raise ValueError()
             response_mime = mime(content.get("mimeType"))
             body, raw = _response_body(content, response_mime)
+            binary_response = response_mime in {"application/pdf", "application/octet-stream"}
+            if method == "GET" and 200 <= status < 300 and not graphql and not graphql_unknown:
+                if binary_response:
+                    base, path, path_params = route(request["url"], self.collection_ids)
+                elif "json" in response_mime:
+                    observed_ids = collection_record_ids(body)
+                    if observed_ids:
+                        self.collection_ids.setdefault((base, path), set()).update(observed_ids)
             key = (base, path, method, graphql["name"] if graphql else "")
             endpoint = self.endpoints.setdefault(
                 key,
@@ -302,9 +333,14 @@ class Discovery:
             if payload is not None and not graphql:
                 endpoint["requestSchema"] = shape(payload)
             if status:
+                response_schema = shape(body)
+                if binary_response:
+                    response_schema = {"type": "string", "format": "binary"}
+                elif body is None and response_mime.startswith("text/"):
+                    response_schema = {"type": "string"}
                 endpoint["responses"][str(status)] = {
                     "description": "Observed response; inferred from samples.",
-                    "content": {response_mime: {"schema": shape(body)}},
+                    "content": {response_mime: {"schema": response_schema}},
                 }
             if graphql and graphql["document"]:
                 digest = hashlib.sha256(graphql["document"].encode()).hexdigest()

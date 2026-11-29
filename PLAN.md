@@ -130,3 +130,9 @@ The installed login command is a sign-in interface for every dashboard, includin
 2. Use each installed interface to read both expense pages, look up a different expense by ID and list paystubs. Compare the results and actual requests with the backend's records after capture.
 3. Call a generated write without opting in. Require a confirmation error, zero outgoing write requests and an unchanged ledger. For the authorized case, grant permission with `allow_writes=True` in Python or `--confirm-write <operation>` on the CLI. Check that exactly one record with the supplied values appears.
 4. Select a paystub by ID and compare the downloaded bytes with its original PDF. A returned download address alone leaves this workflow incomplete. The milestone passes when both the installed Python and CLI interfaces complete these checks for both sites.
+
+### Download a selected PDF from the full REST capture
+
+1. Record the existing full employee workflow and keep its PDF response in the inferred OpenAPI definition. Generate and install the package with the upstream warning checks enabled.
+2. Use the installed Python endpoint and the CLI to request a different paystub from the one opened during capture. Preserve the server's PDF bytes when the CLI saves the file.
+3. Run both existing REST download cases. Each must make one authenticated GET for the selected ID and match the backend's changed PDF byte for byte.
