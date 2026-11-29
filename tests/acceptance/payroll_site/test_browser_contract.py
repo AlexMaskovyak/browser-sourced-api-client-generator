@@ -14,6 +14,7 @@ from .support import (
     complete_sign_in,
     fill_expense,
     is_api_response,
+    request_expense_authorization,
     response_value,
     submit_expense,
     submit_without_confirmation,
@@ -173,7 +174,7 @@ def test_paystub_rows_download_their_original_distinct_pdfs(payroll_site, signed
 
 
 def test_cancel_and_signed_in_unconfirmed_submission_do_not_create_expenses(payroll_site, signed_in_page, browser_context):
-    """Reviewing and canceling makes no write request, and a signed-in unconfirmed write is denied."""
+    """Canceling sends no write, declining confirmation issues no grant, and unconfirmed submission is denied."""
     site, page, protocol = payroll_site, signed_in_page, payroll_site.protocol
     original = site.snapshot()
     requests = watch_requests(page)
@@ -186,6 +187,16 @@ def test_cancel_and_signed_in_unconfirmed_submission_do_not_create_expenses(payr
     after_cancel = site.snapshot()
     assert after_cancel["expenses"] == original["expenses"]
     assert after_cancel["mutations"] == []
+
+    declined_authorization = request_expense_authorization(browser_context, site, protocol, confirmed=False)
+    assert_denied(declined_authorization, protocol)
+    declined_payload = declined_authorization.json()
+    assert declined_payload.get("confirmation_token") is None
+    declined_grant = (declined_payload.get("data") or {}).get("authorizeExpense") or {}
+    assert declined_grant.get("confirmation_token") is None
+    after_decline = site.snapshot()
+    assert after_decline["expenses"] == original["expenses"]
+    assert after_decline["mutations"] == []
 
     rejected = submit_without_confirmation(browser_context, site, protocol)
     assert_denied(rejected, protocol)

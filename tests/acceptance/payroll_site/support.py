@@ -148,22 +148,28 @@ def submit_expense(context, site, protocol, expense, confirmation_token=None):
 
 def authorize_expense(context, site, protocol):
     """Obtain a fresh grant for one exact caller expense in the current browser session."""
+    response = request_expense_authorization(context, site, protocol, confirmed=True)
+    assert response.status == 200
+    payload = response.json()
+    if protocol == "rest":
+        return payload["confirmation_token"]
+    assert "errors" not in payload
+    return payload["data"]["authorizeExpense"]["confirmation_token"]
+
+
+def request_expense_authorization(context, site, protocol, *, confirmed):
+    """Send the caller's explicit confirmation decision to the actual authorization operation."""
     origin = site.url.rsplit("/", 1)[0]
     if protocol == "rest":
-        response = context.request.post(origin + "/api/expense-authorizations", data={"expense": CALLER_EXPENSE, "confirmed": True})
-        assert response.status == 200
-        return response.json()["confirmation_token"]
-    response = context.request.post(
+        return context.request.post(origin + "/api/expense-authorizations", data={"expense": CALLER_EXPENSE, "confirmed": confirmed})
+    return context.request.post(
         origin + "/graphql",
         data={
             "operationName": "AuthorizeExpense",
             "query": "mutation AuthorizeExpense($expense: ExpenseInput!, $confirmed: Boolean!) { authorizeExpense(expense: $expense, confirmed: $confirmed) { confirmation_token } }",
-            "variables": {"expense": CALLER_EXPENSE, "confirmed": True},
+            "variables": {"expense": CALLER_EXPENSE, "confirmed": confirmed},
         },
     )
-    assert response.status == 200
-    assert "errors" not in response.json()
-    return response.json()["data"]["authorizeExpense"]["confirmation_token"]
 
 
 def assert_denied(response, protocol):
