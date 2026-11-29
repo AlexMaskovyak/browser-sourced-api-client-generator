@@ -205,3 +205,55 @@ def test_authentication_paths_cannot_be_explicit_introspection_targets():
     """An explicit authentication endpoint is rejected as an introspection target."""
     with pytest.raises(BrowserError):
         validate_settings(12, 5, ["https://example.test/token"])
+
+
+@pytest.mark.parametrize(
+    "kind,method,payload",
+    [
+        ("graphql", "POST", {"operationName": "Other", "query": "query Other { __typename }"}),
+        ("graphql", "POST", {"query": "mutation Change { write }"}),
+        ("definition", "POST", {}),
+        ("definition", "GET", {"query": "private"}),
+    ],
+)
+def test_schema_probe_adapter_rejects_other_methods_and_documents(kind, method, payload):
+    """The private discovery adapter cannot send an application operation or a schema-document body."""
+    from website_client.self_discovery import _SchemaProbeTransport
+
+    transport = _SchemaProbeTransport.for_probe(session(), kind, "https://example.test/schema", {})
+    request = httpx.Request(method, "https://example.test/schema", json=payload)
+
+    with pytest.raises(BrowserError):
+        transport.handle_request(request)
+
+    transport._session._connection.call.assert_not_called()
+
+
+def test_schema_probe_adapter_rejects_changed_endpoints_and_preserves_one_request_scope():
+    """A fixed probe validates its exact endpoint and retains the parent's one-request permission."""
+    from graphql import get_introspection_query
+
+    from website_client.self_discovery import _SchemaProbeTransport
+
+    transport = _SchemaProbeTransport.for_probe(session(), "graphql", "https://example.test/graphql", {})
+    payload = {"operationName": "IntrospectionQuery", "query": get_introspection_query()}
+    changed = httpx.Request("POST", "https://example.test/other", json=payload)
+    with pytest.raises(BrowserError):
+        transport.handle_request(changed)
+    request = httpx.Request("POST", "https://example.test/graphql", json=payload)
+
+    assert transport._validate_request(request) == request.content
+    assert transport._is_page_read(request, request.content) is False
+    transport._next_request = None
+    with pytest.raises(BrowserError, match="one request"):
+        transport.handle_request(request)
+
+
+def test_schema_probe_adapter_requires_its_repository_factory():
+    """A transport not initialized as a selected schema probe rejects requests before browser activity."""
+    from website_client.self_discovery import _SchemaProbeTransport
+
+    transport = _SchemaProbeTransport.for_session(session(), "https://example.test/openapi.json", "GET")
+
+    with pytest.raises(BrowserError, match="selected schema probe"):
+        transport.handle_request(httpx.Request("GET", "https://example.test/openapi.json"))

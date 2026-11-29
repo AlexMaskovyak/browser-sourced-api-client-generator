@@ -219,3 +219,14 @@ def test_duplicate_selected_operation_names_are_rejected_before_browser_activity
 
     assert commands == []
     session._context.new_page.assert_not_called()
+
+
+def test_normal_page_read_still_rejects_the_blank_exploration_document():
+    """Normal generated reads require the approved application document even though separate schema probes use a blank stage."""
+    transport, session, commands, request = prepare_page_transport(frame_url="about:blank")
+
+    with pytest.raises(BrowserError):
+        transport.handle_request(request)
+
+    assert [method for method, _arguments in commands] == ["Page.getFrameTree"]
+    session._context.new_page.assert_not_called()

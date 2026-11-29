@@ -176,3 +176,5 @@ Capture can include both sign-in approvals and approvals for a business write. I
 2. Check three cases with both the Python method and the CLI. Reads should succeed on the application's origin and on an API that explicitly allows the application to read with credentials. When the API denies the preflight request, it should receive no protected POST.
 3. Check the transport boundaries in Chromium. A read must stop on a blocked connection, redirect, response over the size limit, timeout, cancellation or replacement of the signed-in document.
 4. Have independent callers read changing records from one retained local browser session. Compare each returned list with the backend's current records and verify browser network observations against the server's receipts.
+
+5. Preserve the separate schema-probe stage after exploration closes active pages. Use a repository-only adapter for its exact internally constructed introspection POST or selected definition GET. Select that adapter before sending; retain the blank-page guard, request/response limits and zero business writes. Rerun the exploration harness and generated-client CORS-denial cases.

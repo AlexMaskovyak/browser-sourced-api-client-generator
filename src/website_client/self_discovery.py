@@ -13,7 +13,7 @@ from .capture import MAX_NETWORK_BUFFER_BYTES, NetworkCapture
 from .definitions import graphql_schema, openapi_document
 from .discovery import AUTH, AUTH_OPERATION, DEFAULT_MAX_ENTRIES, MAX_CAPTURE_BODY_BYTES, route
 from .operation_contracts import MAX_DOCUMENT_TOKENS
-from .session_http import DEFAULT_HEADERS, MAX_SESSION_HEADER_VALUE_BYTES, BrowserLoginTransport
+from .session_http import DEFAULT_HEADERS, MAX_SESSION_HEADER_VALUE_BYTES, BrowserLoginTransport, canonical
 
 DEFAULT_MAX_PROBES = 12
 DEFAULT_OBSERVE_SECONDS = 5
@@ -215,7 +215,7 @@ class SelfDiscovery:
         payload = {"operationName": "IntrospectionQuery", "query": get_introspection_query()} if kind == "graphql" else None
         try:
             headers = self.observer.headers.get(origin(endpoint), {})
-            transport = BrowserLoginTransport.for_session(self.session, endpoint, method, headers)
+            transport = _SchemaProbeTransport.for_probe(self.session, kind, endpoint, headers)
             with httpx.Client(transport=transport, follow_redirects=False) as client:
                 request = client.build_request(method, endpoint, json=payload) if payload else client.build_request(method, endpoint)
                 response = client.send(request)
@@ -314,3 +314,45 @@ class SelfDiscovery:
             self.session._connection.on_event = previous
             self.observer.discovering = False
             self.observer.clear()
+
+
+class _SchemaProbeTransport(BrowserLoginTransport):
+    """Run fixed repository-owned schema probes after exploration removes the active document.
+
+    This adapter is never copied into generated clients. Its explicit probe factory
+    preserves discovery's separate-target mechanism without changing normal reads.
+    """
+
+    @classmethod
+    def for_probe(cls, session, kind, endpoint, headers):
+        """Borrow one session for a selected definition GET or the fixed introspection POST."""
+        if type(kind) is not str or kind not in {"graphql", "definition"}:
+            raise BrowserError("Unsupported schema probe kind.")
+        method = "POST" if kind == "graphql" else "GET"
+        transport = cls.for_session(session, endpoint, method, headers)
+        transport._probe_kind = kind
+        transport._probe_endpoint = canonical(httpx.URL(endpoint))
+        return transport
+
+    def _validate_request(self, request):
+        """Reject endpoint changes or any body outside the internally constructed schema probe."""
+        kind = getattr(self, "_probe_kind", None)
+        if kind not in {"graphql", "definition"} or canonical(request.url) != getattr(self, "_probe_endpoint", None):
+            raise BrowserError("Request is outside the selected schema probe.")
+        body = super()._validate_request(request)
+        if kind == "definition":
+            if request.method != "GET" or body:
+                raise BrowserError("Schema documents require an empty GET request.")
+            return body
+        try:
+            payload = json.loads(body)
+        except Exception:
+            raise BrowserError("Schema introspection requires its fixed request document.") from None
+        expected = {"operationName": "IntrospectionQuery", "query": get_introspection_query()}
+        if request.method != "POST" or payload != expected:
+            raise BrowserError("Schema introspection requires its fixed request document.")
+        return body
+
+    def _is_page_read(self, request, request_body_bytes):
+        """Select the existing separate target only for an already validated fixed probe."""
+        return False

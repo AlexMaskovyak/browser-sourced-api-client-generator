@@ -110,6 +110,8 @@ def test_real_upstream_generators_emit_standalone_packages(generated):
     runtime_assets = ("dashboard_links.js", "browser_fetch.js")
     for project, package_name in ((rest_project, "sample_rest"), (graphql_project, "sample_graphql")):
         assert (project / "pyproject.toml").exists()
+        assert not (project / package_name / "self_discovery.py").exists()
+        assert all("_SchemaProbeTransport" not in path.read_text() for path in project.rglob("*.py"))
         bundled_assets = {project / package_name / asset for asset in runtime_assets}
         assert set(project.rglob("*.js")) == bundled_assets
         for asset in runtime_assets:
