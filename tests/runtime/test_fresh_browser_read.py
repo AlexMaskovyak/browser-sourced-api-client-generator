@@ -101,3 +101,28 @@ def test_view_allows_shell_queries_and_one_exact_native_sample():
         )
 
     assert [request_id for method, request_id in calls if method == "Fetch.continueRequest"] == ["view", "known-document", "setup", "asset", "target"]
+
+
+def test_view_allows_two_selected_queries_once_and_blocks_mixed_documents():
+    """A single view may issue two exact reads, but no replay, rewrite or mixed query and mutation."""
+    api = "https://api.example/graphql"
+    view = "https://app.example/records"
+    first = '{"query":"query First { records { id } }"}'
+    second = '{"operationName":"Second","query":"query Second { records { id } }"}'
+    mixed = '{"operationName":"Layout","query":"query Layout { title } mutation Update { update { id } }"}'
+    queries = [httpx.Request("POST", api, content=first), httpx.Request("POST", api, content=second)]
+    guard = FreshViewRequests(view, queries, [])
+    calls = []
+    connection = SimpleNamespace(call=lambda method, params: calls.append((method, params["requestId"])))
+
+    for identifier, url, body in (
+        ("first", api, first),
+        ("first-replay", api, first),
+        ("first-rewrite", api, first.replace("id", "title")),
+        ("mixed", api + "?operationName=Update", mixed),
+        ("second", api, second),
+        ("second-replay", api, second),
+    ):
+        guard.paused(connection, {"requestId": identifier, "resourceType": "XHR", "request": {"method": "POST", "url": url, "postData": body}})
+
+    assert [identifier for action, identifier in calls if action == "Fetch.continueRequest"] == ["first", "second"]

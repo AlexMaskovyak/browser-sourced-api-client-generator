@@ -28,7 +28,9 @@ class NetworkCapture:
         """Initialize bounded pending-request storage and optionally defer body reads to drain."""
         self.session = session
         self.connection = session._connection
-        self.discovery = Discovery(max_entries, login_landing=application_page_url(login_landing))
+        landing = application_page_url(login_landing)
+        login_start = application_page_url(session._url) if landing else None
+        self.discovery = Discovery(max_entries, login_landing=landing, login_start=login_start)
         self.main_frame_id = None
         self.pending = {}
         self.finished = deque()

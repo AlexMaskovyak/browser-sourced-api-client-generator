@@ -216,40 +216,7 @@ class OperationClient:
 
     def _execute(self, name: str, arguments: dict[str, Any]):
         """Validate one operation, send it once and reject partial GraphQL results."""
-        bound = self._operations[name]
-        operation = bound.operation
-        if self._handoff is not None and (operation.kind != "query" or operation.variables or bound.method != "POST" or bound.download is not None):
-            raise ValueError("Browser handoff is read-only and requires a GraphQL POST query without variables or a download.")
-        variables = validate_variables(operation, arguments)
-        if bound.download is not None:
-            bound.download.expected_url(self.url, variables)
-        # Validate before any transport or browser activity. Missing values have
-        # already been omitted by generated methods; explicit None stays null.
-        if operation.write and not self.allow_writes:
-            raise ValueError("This write requires allow_writes=True on the Python client.")
-        payload = {
-            "operationName": name,
-            "query": operation.document,
-            "variables": variables,
-        }
-        url = self.url
-        if bound.operation_name_in_url:
-            parts = urlsplit(url)
-            params = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "operationName"]
-            params.append(("operationName", name))
-            url = urlunsplit(parts._replace(query=urlencode(params)))
-        options = {"headers": self.headers, "extensions": {"website_client_operation_kind": operation.kind}}
-        if bound.method == "GET":
-            options["params"] = {
-                **payload,
-                "variables": json.dumps(variables, allow_nan=False),
-            }
-        else:
-            body = {field: payload[field] for field in bound.post_fields}
-            if variables and "variables" not in body:
-                body["variables"] = variables
-            options["json"] = body
-        request = self.http_client.build_request(bound.method, url, **options)
+        request, bound, variables = self._prepare_request(name, arguments)
         with ExitStack() as stack:
             client = self.http_client
             if self._handoff is not None:
@@ -280,6 +247,37 @@ class OperationClient:
         if bound.download is None:
             return data
         return self._download(bound.download.response_url(self.url, data, variables))
+
+    def _prepare_request(self, name: str, arguments: dict[str, Any]):
+        """Validate inputs and serialize the exact request without sending it."""
+        bound = self._operations[name]
+        operation = bound.operation
+        if self._handoff is not None and (operation.kind != "query" or operation.variables or bound.method != "POST" or bound.download is not None):
+            raise ValueError("Browser handoff is read-only and requires a GraphQL POST query without variables or a download.")
+        variables = validate_variables(operation, arguments)
+        if bound.download is not None:
+            bound.download.expected_url(self.url, variables)
+        # Validate before any transport or browser activity. Missing values have
+        # already been omitted by generated methods; explicit None stays null.
+        if operation.write and not self.allow_writes:
+            raise ValueError("This write requires allow_writes=True on the Python client.")
+        payload = {"operationName": name, "query": operation.document, "variables": variables}
+        url = self.url
+        if bound.operation_name_in_url:
+            parts = urlsplit(url)
+            params = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "operationName"]
+            params.append(("operationName", name))
+            url = urlunsplit(parts._replace(query=urlencode(params)))
+        options = {"headers": self.headers, "extensions": {"website_client_operation_kind": operation.kind}}
+        if bound.method == "GET":
+            options["params"] = {**payload, "variables": json.dumps(variables, allow_nan=False)}
+        else:
+            body = {field: payload[field] for field in bound.post_fields}
+            if variables and "variables" not in body:
+                body["variables"] = variables
+            options["json"] = body
+        request = self.http_client.build_request(bound.method, url, **options)
+        return request, bound, variables
 
     def _download(self, destination):
         """Fetch one validated selected-record PDF without redirects or retries."""

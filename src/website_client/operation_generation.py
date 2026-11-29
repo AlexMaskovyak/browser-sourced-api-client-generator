@@ -5,6 +5,7 @@ import importlib.metadata
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from .browser import BrowserError
 from .discovery_manifest.model import encoded
@@ -136,12 +137,17 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
         (project / "pyproject.toml").write_text(render_template("operations_pyproject.toml.tmpl", name=name, package=package))
         generated = GeneratedProject(project, package, metadata, "browser-sourced-api-client-generator")
         write_runtime_files(generated)
+        shell = shell_configuration(metadata, styles, target.endpoint)
+        if shell:
+            (module / "_shell.py").write_text(Path(__file__).with_name("client_shell.py").read_text())
+            write_json(module / "_shell.json", shell)
         sources = project / "operations"
         sources.mkdir()
         for operation in operations:
             (sources / (operation.method + ".graphql")).write_text(operation.document)
         (project / "README.md").write_text(
             render_template("operations_readme.md.tmpl", package=package)
+            + shell_documentation(shell, name)
             + fresh_login_documentation(operations, metadata, name, target.endpoint)
             + handoff_documentation(operations, metadata, package, name)
             + download_documentation(operations, metadata, package, name)
@@ -165,6 +171,27 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
         write_json(project / "generation.json", report)
         publish_tree(project, output)
         return report
+
+
+def shell_configuration(metadata, styles, endpoint):
+    """Package one service's shell reads when they share a confirmed landing page."""
+    endpoint_path = unquote(urlsplit(endpoint).path)
+    if "shell" in metadata or "{" in endpoint_path or "}" in endpoint_path:
+        return None
+    names = sorted(name for name, operation in metadata.items() if operation.get("browserReadPages") and styles[name].shell_url_supported)
+    landings = {styles[name].browser_pages[0] for name in names}
+    if len(landings) != 1:
+        return None
+    starts = {styles[name].browser_start for name in names if styles[name].browser_start}
+    login_start = starts.pop() if len(starts) == 1 else landings.pop()
+    return {"endpoint": endpoint, "loginStart": login_start, "operations": names}
+
+
+def shell_documentation(shell, command):
+    """Show the shell with a real operation and the default one-command entry point."""
+    if shell is None:
+        return ""
+    return render_template("graphql_shell_readme.md.tmpl", command=command, operation=shell["operations"][0])
 
 
 def fresh_login_documentation(operations, metadata, command, endpoint):
