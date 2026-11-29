@@ -305,3 +305,24 @@ API response. Any failed stage stops the call without retrying the API. Closing
 the window or cancelling causes the client to release Chrome and its temporary
 profile. Reads without sufficient page evidence continue to use the manual
 browser flow, as do writes and downloads.
+
+### Keep a read session open in the installed CLI
+
+The generated package supplies the endpoint, exact request format, and the
+recorded application pages that mark successful sign-in and initiate a read.
+The shell prepares requests using the same generated code as the one-shot CLI.
+Chrome owns the sign-in and MFA interaction. The website decides whether
+authentication succeeds and supplies the headers on the observed read.
+The shell closes its temporary browser and profile before reading commands.
+
+Direct Python HTTPS owns subsequent requests. Its in-memory permissions are
+limited to exact allowlisted read requests and session headers observed for
+those requests. The service owns the current records and decides whether the
+session is still valid. Local help, listing and description send no API
+requests. One explicit `run` sends one request with TLS verification and
+no redirect following or retry. Writes and downloads have no shell entry point.
+
+Exit, end of input and cancellation dispose of the session. HTTP 401 or 403
+also closes it and asks the caller to start a new shell to sign in.
+Other request errors report the failure with no replay. A failed sign-in or
+capture closes Chrome before returning an error.
