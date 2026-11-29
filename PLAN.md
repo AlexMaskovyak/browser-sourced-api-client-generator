@@ -162,3 +162,12 @@ Capture can include both sign-in approvals and approvals for a business write. I
 1. Record the browser requesting a download address through GraphQL and fetching the PDF. Preserve enough evidence to identify that query and response field without saving the employee's file, credentials or download address.
 2. Generate and install the client. For a caller-selected paystub, resolve the current download address and fetch the PDF using the signed-in session. Python returns the bytes and the CLI saves them with `--output`. Ordinary GraphQL queries keep their JSON results.
 3. Run the existing installed-client tests against a paystub the browser never opened. Change its backend PDF after capture, compare each saved file byte for byte with the new original, and check the backend recorded one query and one file request per interface. Run the full Docker suite.
+
+## Preserve captured GraphQL request syntax
+
+1. Record the independent acceptance failure before changing production code. The fixture owns expected request bytes; capture supplies only the website exchange.
+2. Keep safe query whitespace and definition order from capture through operation compilation and installed execution. Remove comments, omit documents with captured scalar literals, and retain only the selected operation and its reachable fragments when filtering is required. Compare parsed definitions for conflicts so formatting changes remain compatible.
+3. Extend the existing request-style records with the observed order of the three standard POST fields, `operationName`, `query` and `variables`. Carry names only. Use the existing default when evidence is absent or incomplete; never export captured variable values, extra body fields, headers or identity data.
+4. Run the independent installed Python and CLI acceptance cases, capture/compiler/runtime regressions, formatting checks and the full relevant suite. Completion requires exact safe query text and standard-field order on the fixture request, caller-supplied variables, preserved sanitization and an independent review.
+
+Capture owns sanitization and saved source text. The operation compiler owns selection, fragment resolution and semantic conflict checks. Request-style interpretation owns allowlisted transport metadata. The generated runtime owns substitution and the outgoing request. Invalid documents or request metadata fail before transport; missing style evidence falls back to the established POST envelope. No live service is mutated by this work.
