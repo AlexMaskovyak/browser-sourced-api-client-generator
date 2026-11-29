@@ -1,0 +1,228 @@
+"""Installed browser-backed reads use the signed-in page's normal fetch rules."""
+
+import http.server
+import json
+import os
+import secrets
+import shutil
+import ssl
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+
+from website_client.discovery_manifest import artifact, new_bundle, service, write_bundle
+from website_client.pipeline import generate_bundle
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+QUERY = "query ReadStatus { status }\n"
+FETCH_CONTEXT_HEADERS = ("sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user")
+pytestmark = pytest.mark.skipif(not Path("/work/docker/test-chromium.sh").is_file(), reason="Requires the repository's installed-wheel Chromium test container")
+
+
+@dataclass
+class Receipt:
+    """Keep a local POST body and session headers without exposing header values in failures."""
+
+    method: str
+    path: str
+    body: bytes
+    headers: dict = field(repr=False)
+
+
+@dataclass
+class LocalPageRead:
+    """Own synthetic session state, current server data and its actual request receipts."""
+
+    root: Path
+    mode: str
+    url: str = ""
+    endpoint: str = ""
+    status: str = "Observed before generated read"
+    posts: list = field(default_factory=list)
+    preflights: int = 0
+    cookie: str = field(default_factory=lambda: "test_session=" + secrets.token_hex(16), repr=False)
+    csrf: str = field(default_factory=lambda: secrets.token_hex(16), repr=False)
+
+
+@pytest.fixture(scope="module")
+def installed_page_read_client(tmp_path_factory):
+    """Build and independently install a generated read with no embedded session values."""
+    root = tmp_path_factory.mktemp("installed-page-read")
+    document = artifact("read.graphql", "graphql-operations", QUERY, "external")
+    manifest = root / "manifest.json"
+    write_bundle(new_bundle([document], [service("graphql", "https://example.test/graphql", operations=[document["id"]])]), manifest)
+    project = root / "generated"
+    generate_bundle(manifest, project, "page-read-client")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend("/work/docker")
+        patch.delenv("PYTHONPATH", raising=False)
+        from test_login import install_generated_wheel
+
+        environment = root / "installed"
+        install_generated_wheel(project, environment)
+    consumer = root / "outside-source"
+    consumer.mkdir()
+    shutil.copyfile(FIXTURES / "consume_browser_page_read.py", consumer / "read.py")
+    return environment / "bin/python", consumer / "read.py"
+
+
+@pytest.fixture(params=["same-origin", "cors-allowed", "cors-denied"])
+def local_page_read(request, tmp_path, monkeypatch):
+    """Serve a signed-in local page and an API with explicit allow or deny CORS responses."""
+    monkeypatch.syspath_prepend("/work/docker")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from fixture_site import prepare_tls
+
+    certificate, key = prepare_tls(tmp_path)
+    site = LocalPageRead(tmp_path, request.param)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(certificate, key)
+    servers, workers = [], []
+    for _ in range(1 if site.mode == "same-origin" else 2):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), page_read_handler(site))
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        servers.append(server)
+    site.url = f"https://127.0.0.1:{servers[0].server_port}/app"
+    site.endpoint = f"https://127.0.0.1:{servers[-1].server_port}/graphql"
+    for server in servers:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        workers.append(worker)
+    try:
+        yield site
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+        for worker in workers:
+            worker.join()
+
+
+def test_installed_browser_read_matches_page_fetch_and_enforces_cors(installed_page_read_client, local_page_read):
+    """An installed read keeps the original tab and session, matches normal fetch context, and honors the API's CORS permission."""
+    from terminal_command import Command, eventually
+
+    python, consumer = installed_page_read_client
+    site = local_page_read
+    command = Command(
+        site,
+        executable=str(python),
+        args=[str(consumer), site.endpoint, site.url],
+        env={"PYTHONPATH": "", "SSL_CERT_FILE": str(site.root / "ca.crt")},
+    )
+    try:
+        eventually(command.ready)
+        command.connect()
+        page = command.connection.page
+        page.get_by_role("button", name="Read status", exact=True).click()
+        expected_page_result = "Blocked by browser" if site.mode == "cors-denied" else "Read complete"
+        page.get_by_text(expected_page_result, exact=True).wait_for()
+        expected_page_requests = 0 if site.mode == "cors-denied" else 1
+        assert len(site.posts) == expected_page_requests
+        site.status = "Changed after the page read"
+
+        os.write(command.terminal, b"\n")
+
+        def client_finished():
+            """Wait for the installed consumer's result while its browser remains open for inspection."""
+            command.pump()
+            return "CLIENT_RESULT " in command.output
+
+        eventually(client_finished)
+        result_line = next(line for line in command.output.splitlines() if line.startswith("CLIENT_RESULT "))
+        result = json.loads(result_line.removeprefix("CLIENT_RESULT "))
+        assert page.url == site.url
+        assert page.context.pages == [page]
+        assert page.get_by_role("button", name="Read status", exact=True).is_visible()
+        if site.mode == "cors-denied":
+            assert result["ok"] is False, "The installed read must honor the browser's CORS rejection"
+            assert site.preflights >= 1
+            assert site.posts == [], "A denied browser read must not fall back to another request path"
+        else:
+            assert result == {"ok": True, "data": {"status": site.status}}
+            assert len(site.posts) == 2, "The generated read must send exactly one request without retry"
+            page_request, client_request = site.posts
+            expected_body = json.dumps({"operationName": "ReadStatus", "query": QUERY, "variables": {}}, separators=(",", ":")).encode()
+            assert page_request.method == client_request.method == "POST"
+            assert page_request.path == client_request.path == "/graphql"
+            assert page_request.body == client_request.body == expected_body
+            same_cookie = page_request.headers.get("cookie") == client_request.headers.get("cookie") == site.cookie
+            same_csrf = page_request.headers.get("x-csrf-token") == client_request.headers.get("x-csrf-token") == site.csrf
+            assert same_cookie, "The browser must supply the same synthetic session cookie"
+            assert same_csrf, "The generated read must retain the selected session's CSRF value"
+            expected_context = {name: page_request.headers.get(name) for name in FETCH_CONTEXT_HEADERS}
+            observed_context = {name: client_request.headers.get(name) for name in FETCH_CONTEXT_HEADERS}
+            assert observed_context == expected_context
+        os.write(command.terminal, b"\n")
+        assert command.wait() == 0, command.output
+        command.cleanup_verified()
+    finally:
+        if command.status is None and "CLIENT_RESULT " in command.output:
+            os.write(command.terminal, b"\n")
+            command.wait()
+        command.stop()
+
+
+def page_read_handler(site):
+    """Build a local handler with real cookies, CSRF checking and browser-enforced CORS."""
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        """Serve a normal application fetch and record its authenticated API requests."""
+
+        def log_message(self, *_arguments):
+            """Keep synthetic session values out of test output."""
+
+        def do_GET(self):
+            """Issue a fixture session on the app page and serve its own fetch code."""
+            if self.path == "/app":
+                content = (FIXTURES / "browser-page-read.html").read_bytes()
+                content_type = "text/html"
+            elif self.path == "/app.js":
+                script = (FIXTURES / "browser-page-read.js").read_text()
+                content = script.replace("__API_URL__", json.dumps(site.endpoint)).replace("__CSRF_TOKEN__", json.dumps(site.csrf)).encode()
+                content_type = "text/javascript"
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            if self.path == "/app":
+                self.send_header("Set-Cookie", site.cookie + "; Secure; HttpOnly; SameSite=Lax; Path=/")
+            self.end_headers()
+            self.wfile.write(content)
+
+        def do_OPTIONS(self):
+            """Grant preflight permission only when this fixture explicitly enables CORS."""
+            site.preflights += 1
+            self.send_response(204)
+            self.cors_headers()
+            self.end_headers()
+
+        def do_POST(self):
+            """Require the real browser's session and return the fixture's current status."""
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            headers = {name.lower(): value for name, value in self.headers.items()}
+            site.posts.append(Receipt(self.command, self.path, body, headers))
+            authenticated = headers.get("cookie") == site.cookie and headers.get("x-csrf-token") == site.csrf
+            self.send_response(200 if authenticated else 401)
+            self.send_header("Content-Type", "application/json")
+            self.cors_headers()
+            self.end_headers()
+            response = {"data": {"status": site.status}} if authenticated else {"errors": [{"message": "Test session required"}]}
+            self.wfile.write(json.dumps(response).encode())
+
+        def cors_headers(self):
+            """Permit the selected application origin and credentials only in the allowed case."""
+            if site.mode != "cors-allowed":
+                return
+            application = urlsplit(site.url)
+            self.send_header("Access-Control-Allow-Origin", f"{application.scheme}://{application.netloc}")
+            self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Access-Control-Allow-Methods", "POST")
+            self.send_header("Access-Control-Allow-Headers", "content-type,x-csrf-token")
+
+    return Handler
