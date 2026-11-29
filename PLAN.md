@@ -297,3 +297,14 @@ Reads with response status details wait for those details before returning data.
    the returned records and their order with one authenticated HTTP request.
    Run the full Docker suite and contributor checks before handoff. This
    milestone uses only synthetic data and leaves GitHub merge to the owner.
+
+## Report Chrome command failures during an installed handoff
+
+1. Simulate a failed browser control command through the generated handoff path
+   and record the failing diagnostic. Verify that browser URLs and tokens are
+   absent from the emitted error.
+2. Preserve the failed command name and a fixed, safe reason through the
+   Chrome adapter. The installed handoff reports this detail before any
+   direct Python request when Chrome cannot supply the session.
+3. Run the installed synthetic Chrome handoff tests, contributor standards
+   and the full Docker suite before publishing. Verify the exact PR head.

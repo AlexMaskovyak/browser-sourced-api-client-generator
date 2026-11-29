@@ -287,3 +287,7 @@ attachment. A capture or HTTP failure ends the call. Correct the selected tab,
 Chrome attachment permission or expired sign-in before starting another
 capture. Existing browser-backed requests and mutation confirmation use their
 own transports and permissions.
+
+The Chrome connection maps failed control commands to fixed, safe reasons.
+The installed handoff can report the command and reason before Python sends
+the API request. It does not retain or print the underlying browser diagnostic.
