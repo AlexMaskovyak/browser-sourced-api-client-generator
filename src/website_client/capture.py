@@ -1,6 +1,7 @@
 """Observe native browser traffic after login without replaying requests."""
 
 import time
+from collections import deque
 from datetime import datetime, timezone
 
 from .browser import BrowserError, origin
@@ -29,7 +30,8 @@ class NetworkCapture:
         self.connection = session._connection
         self.discovery = Discovery(max_entries)
         self.pending = {}
-        self.finished = []
+        self.finished = deque()
+        self.reading_finished = False
         self.body_failures = 0
         self.pending_bytes = 0
         self.defer_bodies = defer_bodies
@@ -108,22 +110,31 @@ class NetworkCapture:
         self._consume_finished()
 
     def _consume_finished(self):
-        """Record completed exchanges, counting failed loads and body reads separately."""
-        completed, self.finished = self.finished, []
-        for identifier, ended, failed in completed:
-            entry = self.pending.pop(identifier, None)
-            if entry is None:
-                continue
+        """Keep completion order when Playwright dispatches another event during a body read."""
+        if self.reading_finished:
+            return
+        self.reading_finished = True
+        try:
+            while self.finished:
+                self._record_finished(*self.finished.popleft())
+        finally:
+            self.reading_finished = False
 
-            self.pending_bytes -= entry.pop("_bytes", 0)
-            entry["time"] = max(0, (ended - entry.pop("_started", ended)) * 1000)
-            content = entry.setdefault("response", {}).setdefault("content", {})
-            content_type = content.get("mimeType", "") or ""
-            if not failed and any(part in content_type for part in ("json", "yaml", "graphql")):
-                self._read_body(identifier, content)
-            if failed:
-                self.discovery.capture_failures += 1
-            self.discovery.add(entry)
+    def _record_finished(self, identifier, ended, failed):
+        """Record one completed exchange and release its pending request budget."""
+        entry = self.pending.pop(identifier, None)
+        if entry is None:
+            return
+
+        self.pending_bytes -= entry.pop("_bytes", 0)
+        entry["time"] = max(0, (ended - entry.pop("_started", ended)) * 1000)
+        content = entry.setdefault("response", {}).setdefault("content", {})
+        content_type = content.get("mimeType", "") or ""
+        if not failed and any(part in content_type for part in ("json", "yaml", "graphql")):
+            self._read_body(identifier, content)
+        if failed:
+            self.discovery.capture_failures += 1
+        self.discovery.add(entry)
 
     def _read_body(self, identifier, content):
         """Attach a bounded body or count the retrieval gap while retaining response metadata."""
