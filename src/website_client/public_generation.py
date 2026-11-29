@@ -243,7 +243,7 @@ def write_public_readme(project, name, website, operations):
             package=project.package_name,
             name=name,
             website=website,
-            usage_examples=ordinary_examples + "\n".join(pagination_examples),
+            usage_examples="\n\n".join(section.rstrip() for section in [ordinary_examples, *pagination_examples] if section),
         )
     )
     if set(project.operations) - {operation.name for operation in operations}:

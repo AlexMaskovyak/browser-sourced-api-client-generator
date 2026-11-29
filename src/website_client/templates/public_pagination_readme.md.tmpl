@@ -36,10 +36,9 @@ first_page = json.loads(first.stdout)
 cursor = first_page[$continuation]
 if not isinstance(cursor, str) or not cursor:
     raise SystemExit("Page one has no continuation; keep its response and stop.")
-second = subprocess.run(command + [$cli_flag, cursor], check=True, stdout=subprocess.PIPE, text=True)
+second = subprocess.run(command + [$cli_flag + "=" + cursor], check=True, stdout=subprocess.PIPE, text=True)
 second_page = json.loads(second.stdout)
 pages = [first_page, second_page]
 print(json.dumps(pages))
 PY
 ```
-
