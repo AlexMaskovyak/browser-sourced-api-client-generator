@@ -289,8 +289,11 @@ class BrowserLoginTransport(httpx.BaseTransport):
         if not operations and not known_graphql:
             return False
         selected = get_operation_ast(document, payload.get("operationName"))
-        selected_names = [part for part in operations if selected is not None and part.name == selected.name]
-        if selected is None or len(selected_names) != 1 or selected.operation.value not in {"query", "mutation"}:
+        if selected is None or selected.operation.value not in {"query", "mutation"}:
+            raise BrowserError("The GraphQL request must select one supported query or mutation.")
+        selected_name = selected.name.value if selected.name is not None else None
+        operation_names = [part.name.value if part.name is not None else None for part in operations]
+        if operation_names.count(selected_name) != 1:
             raise BrowserError("The GraphQL request must select one supported query or mutation.")
         if declared is not None and declared != selected.operation.value:
             raise BrowserError("The GraphQL request does not match its declared operation kind.")

@@ -207,3 +207,15 @@ def test_invalid_operation_kind_types_fail_with_bounded_errors(value, entry_poin
 
     assert "private" not in str(error.value)
     assert commands == []
+
+
+def test_duplicate_selected_operation_names_are_rejected_before_browser_activity():
+    """Two same-name GraphQL definitions remain ambiguous despite their different source locations."""
+    transport, session, commands, _request = prepare_page_transport()
+    request = httpx.Request("POST", ENDPOINT, json={"query": "query Read { first } query Read { second }", "operationName": "Read"})
+
+    with pytest.raises(BrowserError):
+        transport.handle_request(request)
+
+    assert commands == []
+    session._context.new_page.assert_not_called()
