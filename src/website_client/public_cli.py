@@ -77,10 +77,9 @@ def main(args=None):
         print(json.dumps(serialize(result)))
         return 0
     except Exception as error:
-        from .public_runtime import OperationError
         from .runtime_profile import ProfileError
 
-        message = str(error) if isinstance(error, (ProfileError, OperationError)) else "request_failed"
+        message = str(error) if isinstance(error, ProfileError) or type(error).__name__ == "OperationError" else "request_failed"
         print(json.dumps({"error": message}), file=sys.stderr)
         return 1
 

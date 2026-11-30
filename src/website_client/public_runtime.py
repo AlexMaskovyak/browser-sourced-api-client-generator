@@ -27,16 +27,30 @@ class OperationError(RuntimeError):
 class ProfileTransport(httpx.BaseTransport):
     """Let Playwright manage the cookie jar without starting a browser."""
 
-    def __init__(self, context, endpoint):
+    def __init__(self, context, endpoint, *, allowed_methods=("GET",)):
         """Use an existing Playwright request context for one validated HTTPS origin."""
         self.context = context
         self.origin = service_origin(endpoint)
+        self.allowed_methods = frozenset(allowed_methods)
 
     def handle_request(self, request):
-        """Forward one same-origin GET without redirects and return a size-bounded HTTPX response."""
-        if request.method != "GET" or service_origin(str(request.url)) != self.origin:
+        """Forward one same-origin request without redirects and return a size-bounded HTTPX response."""
+        if request.method not in self.allowed_methods or service_origin(str(request.url)) != self.origin:
             raise OperationError("request_outside_supported_scope")
-        response = self.context.get(str(request.url), max_redirects=0, timeout=REQUEST_TIMEOUT_MILLISECONDS)
+        headers = {
+            name: value
+            for name, value in request.headers.items()
+            if name.lower() not in {"host", "cookie", "content-length", "connection", "accept-encoding", "transfer-encoding"}
+        }
+        body = request.read()
+        response = self.context.fetch(
+            str(request.url),
+            method=request.method,
+            headers=headers or None,
+            data=body or None,
+            max_redirects=0,
+            timeout=REQUEST_TIMEOUT_MILLISECONDS,
+        )
         try:
             length = response.headers.get("content-length")
             if length and int(length) > MAX_RESPONSE_BYTES:

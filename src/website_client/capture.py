@@ -24,11 +24,11 @@ HTTP_VERSION_BY_BROWSER_PROTOCOL = {
 class NetworkCapture:
     """Pair browser events and retain bounded, sanitized discovery evidence."""
 
-    def __init__(self, session, max_entries=DEFAULT_MAX_ENTRIES, defer_bodies=False):
+    def __init__(self, session, max_entries=DEFAULT_MAX_ENTRIES, defer_bodies=False, *, website=None):
         """Initialize bounded pending-request storage and optionally defer body reads to drain."""
         self.session = session
         self.connection = session._connection
-        self.discovery = Discovery(max_entries)
+        self.discovery = Discovery(max_entries, website=website)
         self.pending = {}
         self.finished = deque()
         self.reading_finished = False

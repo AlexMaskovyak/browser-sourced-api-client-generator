@@ -242,8 +242,9 @@ def main(args=None):
                             options.graphql_endpoint,
                             explorer=explorer,
                         ).run()
+                        result.website = options.url
                     else:
-                        result = NetworkCapture(session, options.max_entries).run()
+                        result = NetworkCapture(session, options.max_entries, website=options.url).run()
             if not result.entries:
                 raise BrowserError("No eligible requests were found. Reload and browse after capture starts, or check the HAR source.")
             files = result.files("har" if options.har else "browser")

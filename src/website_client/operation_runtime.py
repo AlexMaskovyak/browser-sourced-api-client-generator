@@ -172,10 +172,33 @@ class OperationClient:
     retries in its transport when uncertain writes must not be repeated.
     """
 
-    def __init__(self, url: str, headers=None, http_client=None, *, allow_writes=False, browser_handoff=False, login_url=None, profile_directory=None):
+    def __init__(
+        self,
+        url: str | None = None,
+        headers=None,
+        http_client=None,
+        *,
+        allow_writes=False,
+        browser_handoff=False,
+        login_url=None,
+        profile_directory=None,
+        profile=None,
+    ):
         """Validate endpoint and write permission, then load contracts and select the HTTP client."""
         if type(allow_writes) is not bool:
             raise ValueError("Input must use a boolean write permission.")
+        package = type(self).__module__.rpartition(".")[0]
+        self._website = None
+        self._profile = profile
+        self._use_profile = False
+        if url is None:
+            public_file = files(package).joinpath("_public.json")
+            if not public_file.is_file():
+                raise ValueError("Supply the service URL when this package has no recorded website profile.")
+            public_metadata = json.loads(public_file.read_text())
+            url = public_metadata["endpoint"]
+            self._website = public_metadata["website"]
+            self._use_profile = headers is None and http_client is None and not browser_handoff
         parsed = urlsplit(url)
         local = parsed.scheme == "http" and parsed.hostname in {
             "localhost",
@@ -197,7 +220,7 @@ class OperationClient:
         self.headers = dict(headers or {})
         self.allow_writes = allow_writes
         self._handoff = (login_url, profile_directory) if browser_handoff else None
-        self._operations = contracts(type(self).__module__.rpartition(".")[0])
+        self._operations = contracts(package)
         self.http_client = http_client or httpx.Client(headers=self.headers, follow_redirects=False, timeout=REQUEST_TIMEOUT_SECONDS)
         self._owns_client = http_client is None
 
@@ -252,7 +275,23 @@ class OperationClient:
         request = self.http_client.build_request(bound.method, url, **options)
         with ExitStack() as stack:
             client = self.http_client
-            if self._handoff is not None:
+            store = None
+            request_context = None
+            if self._use_profile:
+                from playwright.sync_api import sync_playwright
+
+                from .public_runtime import ProfileTransport
+                from .runtime_profile import ProfileStore
+
+                store = ProfileStore(self._website, self._profile)
+                stack.enter_context(store.locked())
+                state = store.load()
+                playwright = stack.enter_context(sync_playwright())
+                request_context = playwright.request.new_context(storage_state=state, ignore_https_errors=False)
+                stack.callback(request_context.dispose)
+                transport = ProfileTransport(request_context, self.url, allowed_methods=("GET", "POST"))
+                client = stack.enter_context(httpx.Client(transport=transport, follow_redirects=False))
+            elif self._handoff is not None:
                 if client.is_closed:
                     raise RuntimeError("Cannot send a request, as the client has been closed.")
                 from .session_handoff import BrowserSessionHandoff
@@ -263,6 +302,8 @@ class OperationClient:
                 )
                 client = stack.enter_context(httpx.Client(transport=transport, follow_redirects=False))
             response = stack.enter_context(closing(client.send(request, stream=True, follow_redirects=False)))
+            if self._use_profile and (response.status_code in {401, 403} or 300 <= response.status_code < 400):
+                raise OperationError("authentication_required", http_status=response.status_code)
             if not 200 <= response.status_code < 300:
                 raise OperationError(
                     "Endpoint returned a non-success status; no automatic retry occurred.",
@@ -274,6 +315,8 @@ class OperationClient:
                 response_payload = json.loads(response_bytes)
             except Exception:
                 raise RuntimeError("Endpoint returned invalid JSON.") from None
+            if store is not None and request_context is not None:
+                store.save(request_context.storage_state())
         if not isinstance(response_payload, dict) or response_payload.get("errors") or not isinstance(response_payload.get("data"), dict):
             raise RuntimeError("GraphQL response failed; partial results were not marked successful.")
         data = response_payload["data"]

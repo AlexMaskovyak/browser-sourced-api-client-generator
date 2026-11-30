@@ -2,11 +2,12 @@
 
 import hashlib
 import importlib.metadata
+import json
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
-from .browser import BrowserError
+from .browser import BrowserError, origin
 from .discovery_manifest.model import encoded
 from .discovery_manifest.records import Kind, Manifest, Service
 from .generation import GeneratedProject, package_name_for, publish_tree, render_template, write_json, write_project_readme, write_runtime_files
@@ -131,9 +132,12 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
         (module / "client.py").write_text(render_template("operations_client.py.tmpl", methods="\n".join(methods)))
         for filename in ("operation_contracts.py", "operation_runtime.py"):
             (module / filename).write_text(Path(__file__).with_name(filename).read_text())
+        website = captured_website(manifest)
         (project / "pyproject.toml").write_text(render_template("operations_pyproject.toml.tmpl", name=name, package=package))
         generated = GeneratedProject(project, package, metadata, "browser-sourced-api-client-generator")
         write_runtime_files(generated)
+        if website:
+            write_public_operation_files(project, module, name, package, website, target.endpoint, operations)
         sources = project / "operations"
         sources.mkdir()
         for operation in operations:
@@ -193,3 +197,62 @@ def download_documentation(operations, metadata, package, command):
             )
         )
     return "".join(sections)
+
+
+def captured_website(manifest: Manifest) -> str | None:
+    """Return the validated sign-in website URL when browser discovery reports agree."""
+    websites = []
+    for document in manifest.artifacts:
+        if document.kind is not Kind.REPORT or document.name != "discovery.json":
+            continue
+        try:
+            report = json.loads(document.content)
+        except Exception:
+            continue
+        if not isinstance(report, dict) or report.get("source") != "browser":
+            continue
+        website = report.get("website")
+        if not isinstance(website, str):
+            return None
+        try:
+            origin(website)
+        except BrowserError:
+            return None
+        websites.append(website)
+    if not websites or any(value != websites[0] for value in websites):
+        return None
+    return websites[0]
+
+
+def public_scalar_type(graphql_type: str) -> str | None:
+    """Map standard GraphQL scalar variable types to public CLI argument types."""
+    base = graphql_type.rstrip("!")
+    return {"String": "string", "ID": "string", "Int": "integer", "Float": "number", "Boolean": "boolean"}.get(base)
+
+
+def write_public_operation_files(project: Path, module: Path, name: str, package: str, website: str, endpoint: str, operations):
+    """Bundle login, private profile storage, and normalized public CLI support."""
+    import tomlkit
+
+    for filename in ("runtime_profile.py", "public_runtime.py", "public_cli.py"):
+        (module / filename).write_text(Path(__file__).with_name(filename).read_text())
+    (module / "_login.py").write_text(render_template("login_client.py.tmpl", website=repr(website)))
+    pyproject = project / "pyproject.toml"
+    parsed = tomlkit.parse(pyproject.read_text())
+    parsed["project"]["scripts"][name] = f"{package}.public_cli:entrypoint"
+    pyproject.write_text(tomlkit.dumps(parsed))
+    public_ops = {}
+    for operation in operations:
+        if operation.write or operation.method in {"login", "close"}:
+            continue
+        parameters = []
+        supported = True
+        for variable in operation.variables:
+            scalar = public_scalar_type(variable.type)
+            if scalar is None:
+                supported = False
+                break
+            parameters.append({"wire": variable.name, "python": variable.parameter, "type": scalar, "required": variable.required})
+        if supported:
+            public_ops[operation.method] = {"operation": operation.name, "parameters": parameters}
+    write_json(module / "_public.json", {"website": website, "endpoint": endpoint, "operations": public_ops})

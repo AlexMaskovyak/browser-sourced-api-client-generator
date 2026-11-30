@@ -266,11 +266,12 @@ def _response_body(content, content_type):
 
 
 class Discovery:
-    def __init__(self, max_entries=DEFAULT_MAX_ENTRIES):
+    def __init__(self, max_entries=DEFAULT_MAX_ENTRIES, *, website=None):
         """Validate the entry limit and initialize sanitized observations and definition provenance."""
         if not isinstance(max_entries, int) or not 1 <= max_entries <= MAX_CAPTURE_ENTRIES:
             raise BrowserError("--max-entries must be between 1 and 10000.")
         self.max_entries = max_entries
+        self.website = website
         self.entries = []
         self.endpoints = {}
         self.documents = {}
@@ -559,6 +560,7 @@ class Discovery:
             json.dumps(
                 {
                     "source": source,
+                    **({"website": self.website} if self.website else {}),
                     "observations": self.seen,
                     "harEntries": len(self.entries),
                     "omitted": self.omitted,
