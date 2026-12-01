@@ -291,3 +291,19 @@ own transports and permissions.
 The Chrome connection maps failed control commands to fixed, safe reasons.
 The installed handoff can report the command and reason before Python sends
 the API request. It does not retain or print the underlying browser diagnostic.
+
+## Saved request headers for captured GraphQL reads
+
+The captured operation identifies the website and API endpoint. The website
+owns the session, including the headers it sends during sign-in. During
+explicit login, the browser observes supported API headers only on ordinary
+requests from the recorded website to that endpoint. Chrome makes those
+requests as part of normal use and closes after the user confirms sign-in.
+
+The profile store writes the observed values and scoped cookies atomically,
+outside the generated package. The read transport can use saved headers only
+for the recorded HTTPS endpoint. Cookie domain matching remains independent of
+header scope. A caller-provided endpoint or transport does not use the saved
+headers. The API owns the current records and decides whether the session is
+valid. Each read attempts the request once without following redirects. A
+rejected or expired session requires another explicit login.

@@ -308,3 +308,28 @@ Reads with response status details wait for those details before returning data.
    direct Python request when Chrome cannot supply the session.
 3. Run the installed synthetic Chrome handoff tests, contributor standards
    and the full Docker suite before publishing. Verify the exact PR head.
+
+## Carry API request headers from sign-in into saved GraphQL reads
+
+1. Reproduce HTTP 403 in a synthetic HTTPS service with separate website and
+   API origins. The signed-in landing page sends ordinary traffic to the
+   recorded endpoint. The read view makes a different query during discovery.
+   Run separate installed CLI and Python processes and record the baseline
+   failure against the server's request log before changing the runtime.
+2. During explicit login, observe supported headers on requests from the
+   recorded website to the recorded API endpoint. Save the observed values
+   with the origin-scoped cookies in the private profile. The browser closes
+   after confirmation without opening the read view or waiting for its query.
+3. Send the saved headers only to the recorded endpoint, preserving existing
+   cookie scope, TLS verification, and redirect and retry restrictions. Accept
+   older cookie-only profiles. When the API rejects authentication, tell the
+   caller to run the installed login command.
+4. Install a fresh wheel. Confirm each interface returns the current synthetic
+   records after Chrome exits and sends exactly one authenticated HTTPS
+   request. Check the server log for the method, endpoint, body and required
+   headers. Run the standards checker, full Docker suite and live verification.
+
+Baseline evidence at `e9ac1a4`: both installed interfaces sent one HTTPS
+POST with an accepted session cookie. The fixture returned HTTP 403 and
+recorded both required headers as absent. The browser capture returned HTTP
+200 and installed login requested only the ordinary landing operation.
