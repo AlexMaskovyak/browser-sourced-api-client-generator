@@ -333,3 +333,12 @@ Baseline evidence at `e9ac1a4`: both installed interfaces sent one HTTPS
 POST with an accepted session cookie. The fixture returned HTTP 403 and
 recorded both required headers as absent. The browser capture returned HTTP
 200 and installed login requested only the ordinary landing operation.
+
+## Lead generated GraphQL instructions with saved-session reads
+
+Render the saved-session example from the same command and argument definitions
+used by the installed CLI. List the separate operation-name commands that
+require an API URL and tell the reader where to find that endpoint. Keep the
+runtime interfaces unchanged. Verify the rendered README for captured and
+imported operations, compare it with installed help, and regenerate a wheel
+from the private capture to check the guide against the real command names.

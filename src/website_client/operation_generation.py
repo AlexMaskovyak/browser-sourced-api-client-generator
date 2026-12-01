@@ -136,18 +136,27 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
         (project / "pyproject.toml").write_text(render_template("operations_pyproject.toml.tmpl", name=name, package=package))
         generated = GeneratedProject(project, package, metadata, "browser-sourced-api-client-generator")
         write_runtime_files(generated)
+        public_ops = {}
         if website:
-            write_public_operation_files(project, module, name, package, website, target.endpoint, operations)
+            public_ops = write_public_operation_files(project, module, name, package, website, target.endpoint, operations)
         sources = project / "operations"
         sources.mkdir()
         for operation in operations:
             (sources / (operation.method + ".graphql")).write_text(operation.document)
+        write_instructions = render_template("graphql_write_readme.md.tmpl", package=package) if any(operation.write for operation in operations) else ""
         (project / "README.md").write_text(
-            render_template("operations_readme.md.tmpl", package=package)
+            render_template("operations_readme.md.tmpl")
+            + write_instructions
             + handoff_documentation(operations, metadata, package, name)
             + download_documentation(operations, metadata, package, name)
         )
-        write_project_readme(generated, name)
+        write_project_readme(
+            generated,
+            name,
+            saved_session=saved_session_documentation(public_ops, package, name),
+            recorded_endpoint=True,
+            browser_login=bool(website),
+        )
         # Source hashes describe what was generated. They cannot establish server
         # compatibility, and operation documents cannot validate unknown server types.
         report = {
@@ -166,6 +175,34 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
         write_json(project / "generation.json", report)
         publish_tree(project, output)
         return report
+
+
+def saved_session_documentation(public_ops, package, name):
+    """Show an installed read with its actual CLI flags and Python arguments."""
+    if not public_ops:
+        return ""
+    method = min(public_ops, key=lambda key: sum(parameter["required"] for parameter in public_ops[key]["parameters"]))
+    required = [parameter["python"] for parameter in public_ops[method]["parameters"] if parameter["required"]]
+    command = method.replace("_", "-")
+    argument_instructions = ""
+    if required:
+        argument_instructions = (
+            f"Replace each angle-bracket placeholder with the value you want to read. Run `{name} {command} --help` for the input types. "
+            "For Python, assign the corresponding values to the variables used in the call.\n\n"
+        )
+    return (
+        render_template(
+            "saved_graphql_readme.md.tmpl",
+            name=name,
+            command=command,
+            package=package,
+            method=method,
+            cli_arguments="".join(f" --{parameter.replace('_', '-')} '<{parameter}>'" for parameter in required),
+            python_arguments=", ".join(f"{parameter}={parameter}" for parameter in required),
+            argument_instructions=argument_instructions,
+        )
+        + "\n"
+    )
 
 
 def handoff_documentation(operations, metadata, package, command):
@@ -231,7 +268,7 @@ def public_scalar_type(graphql_type: str) -> str | None:
 
 
 def write_public_operation_files(project: Path, module: Path, name: str, package: str, website: str, endpoint: str, operations):
-    """Bundle login, private profile storage, and normalized public CLI support."""
+    """Write the saved-session runtime and return the read metadata used by the CLI."""
     import tomlkit
 
     for filename in ("runtime_profile.py", "public_runtime.py", "public_cli.py"):
@@ -256,3 +293,4 @@ def write_public_operation_files(project: Path, module: Path, name: str, package
         if supported:
             public_ops[operation.method] = {"operation": operation.name, "parameters": parameters}
     write_json(module / "_public.json", {"website": website, "endpoint": endpoint, "operations": public_ops})
+    return public_ops

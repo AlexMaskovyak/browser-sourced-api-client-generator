@@ -376,12 +376,35 @@ def write_runtime_files(project):
     write_json(target / "_operations.json", project.operations)
 
 
-def write_project_readme(project, name):
-    """Prepend shared install and command instructions to the backend README."""
+def write_project_readme(project, name, *, saved_session="", recorded_endpoint=False, browser_login=False):
+    """Prepend install and command instructions for the interfaces this package exposes."""
     readme = project.directory / "README.md"
     upstream_readme = readme.read_text() if readme.exists() else ""
-    introduction = render_template("client_readme.md.tmpl", name=name, package=project.package_name)
-    readme.write_text(introduction + upstream_readme)
+    openapi = project.generator_name == "openapi-python-client"
+    commands = "".join(f"- `{operation}`\n" for operation in sorted(project.operations) if operation != "login" or not browser_login)
+    if openapi:
+        endpoint_instructions = (
+            "For an OpenAPI command, copy the service base URL from `servers[].url` in "
+            "`openapi.json`. If it is relative or missing, get the full base URL from the service's API documentation."
+        )
+    elif recorded_endpoint:
+        endpoint_instructions = (
+            "Use the full GraphQL endpoint, including its path. Copy `lineage.service.endpoint` from the generated "
+            "`generation.json`. That is the selected service's `services[].endpoint` in the input manifest. "
+            "If you received only the wheel, ask the person who generated it for that endpoint."
+        )
+    else:
+        endpoint_instructions = "Get the full GraphQL endpoint, including its path, from the service's API documentation or the service owner."
+    if saved_session:
+        endpoint_instructions = (
+            "Use these commands only when you want to supply the API address explicitly. "
+            "The saved-session read above already uses the recorded endpoint.\n\n" + endpoint_instructions
+        )
+    introduction = render_template(
+        "client_readme.md.tmpl", name=name, saved_session=saved_session, commands=commands, endpoint_instructions=endpoint_instructions
+    )
+    openapi_examples = (render_template("openapi_usage_readme.md.tmpl") + "\n") if openapi else ""
+    readme.write_text(introduction + openapi_examples + upstream_readme)
 
 
 def write_generation_report(project, source, operations_source=None, lineage=None):
@@ -452,7 +475,7 @@ def generate(
             operations.write_text(operations_source, encoding="utf-8")
         project = generate_graphql_project(stage, name, package, source, operations)
         write_runtime_files(project)
-        write_project_readme(project, name)
+        write_project_readme(project, name, recorded_endpoint=lineage is not None)
         report = write_generation_report(project, source, operations_source, lineage)
         publish_tree(project.directory, output)
         return report

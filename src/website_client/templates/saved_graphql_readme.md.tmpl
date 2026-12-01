@@ -1,0 +1,29 @@
+## Use a saved session for a captured read
+
+After [installing the client](#install-the-client), sign in using Chrome or
+Chromium. The client already has the website address and API endpoint from
+discovery. If you installed with Poetry, prefix the shell commands with
+`poetry run` and start Python with `poetry run python`.
+
+```sh
+$name login
+```
+
+Complete sign-in and MFA, return to the signed-in landing page, then press
+Enter in the terminal. The client saves your session outside the package and
+closes Chrome.
+
+Run the read below with the installed client. It sends the request directly to
+the recorded API using your saved session. Chrome can stay closed.
+
+$argument_instructions```sh
+$name $command$cli_arguments
+```
+
+```python
+from $package import Client
+
+print(Client().$method($python_arguments))
+```
+
+If the client reports `authentication_required`, run `$name login` again.
