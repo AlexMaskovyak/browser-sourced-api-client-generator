@@ -14,7 +14,7 @@ def test_captured_graphql_readme_starts_with_saved_session(tmp_path):
     """Lead with installed saved-session reads and explain explicit endpoint commands separately."""
     website = "https://portal.example.test/dashboard"
     endpoint = "https://records.example.test/graphql"
-    discovery = Discovery(website=website)
+    discovery = Discovery()
     discovery.add(
         {
             "request": {
@@ -26,7 +26,7 @@ def test_captured_graphql_readme_starts_with_saved_session(tmp_path):
         }
     )
     manifest = tmp_path / "manifest.json"
-    write_bundle(capture_bundle(discovery, discovery.files("browser")), manifest)
+    write_bundle(capture_bundle(discovery, discovery.files("browser", sign_in_url=website)), manifest)
     output = tmp_path / "generated"
 
     generate_bundle(manifest, output, "records-client")

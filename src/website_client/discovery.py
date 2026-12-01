@@ -266,12 +266,11 @@ def _response_body(content, content_type):
 
 
 class Discovery:
-    def __init__(self, max_entries=DEFAULT_MAX_ENTRIES, *, website=None):
+    def __init__(self, max_entries=DEFAULT_MAX_ENTRIES):
         """Validate the entry limit and initialize sanitized observations and definition provenance."""
         if not isinstance(max_entries, int) or not 1 <= max_entries <= MAX_CAPTURE_ENTRIES:
             raise BrowserError("--max-entries must be between 1 and 10000.")
         self.max_entries = max_entries
-        self.website = website
         self.entries = []
         self.endpoints = {}
         self.documents = {}
@@ -498,8 +497,11 @@ class Discovery:
             + "\n"
         )
 
-    def files(self, source):
+    def files(self, source: str, *, sign_in_url: str | None = None) -> dict[str, str]:
         """Assemble sanitized HAR, inferred REST schemas, real definitions and coverage reporting.
+
+        When given, sign_in_url is the browser's starting URL for later interactive
+        sign-in. API endpoints still come from the observed requests.
 
         Keep GraphQL documents individually and combine them only when named definitions
         do not conflict; inferred shapes never claim complete or live-verified coverage.
@@ -560,7 +562,7 @@ class Discovery:
             json.dumps(
                 {
                     "source": source,
-                    **({"website": self.website} if self.website else {}),
+                    **({"website": sign_in_url} if sign_in_url else {}),
                     "observations": self.seen,
                     "harEntries": len(self.entries),
                     "omitted": self.omitted,

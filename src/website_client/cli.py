@@ -242,12 +242,11 @@ def main(args=None):
                             options.graphql_endpoint,
                             explorer=explorer,
                         ).run()
-                        result.website = options.url
                     else:
-                        result = NetworkCapture(session, options.max_entries, website=options.url).run()
+                        result = NetworkCapture(session, options.max_entries).run()
             if not result.entries:
                 raise BrowserError("No eligible requests were found. Reload and browse after capture starts, or check the HAR source.")
-            files = result.files("har" if options.har else "browser")
+            files = result.files("har" if options.har else "browser", sign_in_url=options.url)
             if automatic_report is not None:
                 files["self-discovery.json"] = json.dumps(automatic_report, indent=2) + "\n"
             if automatic_report is not None and "exploration" in automatic_report:

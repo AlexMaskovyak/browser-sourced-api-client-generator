@@ -342,3 +342,16 @@ require an API URL and tell the reader where to find that endpoint. Keep the
 runtime interfaces unchanged. Verify the rendered README for captured and
 imported operations, compare it with installed help, and regenerate a wheel
 from the private capture to check the guide against the real command names.
+
+## Keep the saved-session workflow separate from explicit overrides
+
+1. Export the browser's starting sign-in URL as capture metadata. Keep
+   recording independent of that value and preserve prior manifest readers.
+2. Have installed login save a private session for its recorded endpoint.
+   Keep the header allowlist, origin checks and on-disk profile format.
+3. Use the existing Chrome handoff code to decide whether an explicit
+   attachment can run an operation. Keep its restrictions out of the
+   normal login instructions and preserve error-before-network behavior.
+4. Check capture and export, saved-session login, and the explicit override
+   with the relevant unit and installed-wheel tests. Check the regenerated
+   README against installed command help.
