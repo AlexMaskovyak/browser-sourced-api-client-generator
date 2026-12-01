@@ -355,3 +355,10 @@ from the private capture to check the guide against the real command names.
 4. Check capture and export, saved-session login, and the explicit override
    with the relevant unit and installed-wheel tests. Check the regenerated
    README against installed command help.
+
+## Show the supported OpenAPI workflows in the usage guide
+
+Distinguish the one-step login workflow from OpenAPI generation from a
+manifest. Check that the generated OpenAPI README uses the recorded sign-in
+address and that an installed CLI and Python client read through a saved
+session after Chrome exits. Keep the available runtime modes unchanged.

@@ -19,6 +19,10 @@ def test_two_query_parameters_keep_their_wire_names(tmp_path, monkeypatch):
         definition_path.read_text(),
         website="https://example.com",
     )
+    readme = (output / "README.md").read_text()
+    assert "\nquery-record-client login\n" in readme
+    assert "query-record-client login --url" not in readme
+    assert "query-record-client get-record" in readme
     metadata = tomllib.loads((output / "pyproject.toml").read_text())["tool"]["poetry"]
     assert metadata["scripts"] == {"query-record-client": "query_record_client.public_cli:entrypoint"}
     assert metadata["dependencies"]["filelock"] == ">=3.20,<4"
