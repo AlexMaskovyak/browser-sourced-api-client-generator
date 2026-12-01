@@ -34,7 +34,7 @@ does not supply a supported contract. See [coverage and request policy](../ARCHI
 
 Run from the repository root, where `pyproject.toml` is located. Use the existing
 Poetry installation and a supported Python version as described in the
-[installation instructions](../README.md#start-here-website-to-client).
+[installation instructions](../README.md#installation-and-prerequisites).
 
 ```sh
 poetry sync --with dev
@@ -51,7 +51,7 @@ Replace example website addresses with the actual website before using discovery
 
 ## Discover, inspect and generate
 
-1. Choose how to browse. Follow [the three capture options](../README.md#start-here-website-to-client) to record your own clicks, scan one page, or explore linked pages. This example explores linked pages:
+1. Choose how to browse. Follow [the browser capture options](../README.md#discovery-workflows) to record your own clicks, scan one page, or explore linked pages. This example explores linked pages:
 
    ```sh
    poetry run website-client discover --url https://app.example.com --explore --output ./captures/walk
@@ -81,7 +81,7 @@ Replace example website addresses with the actual website before using discovery
 
    If several APIs are ready, add `--service` followed by the chosen ID from step
    2. Generation creates a Python project and `generation.json` with input hashes
-   and producer history. Follow [Capture your own site](../README.md#capture-your-own-site)
+   and producer history. Follow [Using generated clients](../README.md#using-generated-clients)
    to install and run it. Calling its API commands requires fresh runtime authentication.
 
 You can also pass the saved manifest directly to `generate`; it normalizes first.
@@ -136,7 +136,7 @@ Help lists the actual endpoint commands and whether each reads or writes. Use
 one listed name with `--help` to see its required JSON fields and URL options.
 That operation name and its input fields depend on the API you discovered, so a
 universal executable service command cannot be supplied here. Follow
-[Make a signed-in read](../README.md#capture-your-own-site) when ready to
+[Sign in for one operation](../README.md#sign-in-for-one-operation) when ready to
 send a real request. Each browser-authenticated operation opens a fresh login;
 the discovery session is not retained. Return to the generator root before
 running the pipeline commands below.
@@ -146,7 +146,7 @@ running the pipeline commands below.
 This example performs the same work without saving the intermediate normalized
 manifest. It assumes one ready API; otherwise add `--service` to generation.
 
-```sh
+```bash
 set -o pipefail
 poetry run website-client discover --url https://app.example.com --explore --output ./captures/piped-walk --emit-manifest |
   poetry run website-client normalize --input - |
@@ -169,7 +169,7 @@ is not an operation document or an executable request.
 
 This runnable offline example uses the repository's sample OpenAPI definition:
 
-```sh
+```bash
 set -o pipefail
 poetry run website-client import --openapi ./tests/fixtures/openapi.json --endpoint https://api.example.com |
   poetry run website-client normalize --input - |
@@ -178,7 +178,7 @@ poetry run website-client import --openapi ./tests/fixtures/openapi.json --endpo
 
 A schema-free GraphQL example uses the repository's operation documents:
 
-```sh
+```bash
 set -o pipefail
 poetry run website-client import --operations ./tests/fixtures/operations.graphql --endpoint https://api.example.com/graphql |
   poetry run website-client normalize --input - |
@@ -200,7 +200,7 @@ Another tool can emit the manifest format directly. The independent
 [create_discovery_manifest.py](../examples/create_discovery_manifest.py) example
 uses only Python's standard library. Run it without third-party packages:
 
-```sh
+```bash
 set -o pipefail
 python -S examples/create_discovery_manifest.py --protocol graphql --schema tests/fixtures/schema.graphql --operations tests/fixtures/operations.graphql --endpoint https://api.example.com/graphql |
   poetry run website-client normalize --input - |
