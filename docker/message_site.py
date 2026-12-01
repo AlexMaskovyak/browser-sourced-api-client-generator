@@ -93,6 +93,8 @@ class MessageRequestHandler(SiteRequestHandler):
 
 
 class MessageSite(Site):
+    message_path = "/message"
+
     """Provide fresh message records and revocable sessions for each test."""
 
     def __init__(self, root, *, query_parameter="message_id", gzip_json=False, parent_domain_cookie=False):
@@ -105,7 +107,6 @@ class MessageSite(Site):
         self.query_parameter = query_parameter
         self.gzip_json = gzip_json
         self.parent_domain_cookie = parent_domain_cookie
-        self.message_path = "/message"
         self.message_requests = []
         super().__init__(root, handler=MessageRequestHandler)
         if parent_domain_cookie:
