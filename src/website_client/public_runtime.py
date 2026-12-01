@@ -71,6 +71,24 @@ class ProfileTransport(httpx.BaseTransport):
         raise OperationError("request_failed") from None
 
 
+class OpenAPIProfileTransport(ProfileTransport):
+    """Keep saved-session REST requests inside the selected API base path."""
+
+    def __init__(self, context, endpoint):
+        """Keep the base path with a trailing slash to check complete path segments."""
+        super().__init__(context, endpoint)
+        path = httpx.URL(endpoint).raw_path
+        self.base_path = path if path.endswith(b"/") else path + b"/"
+
+    def handle_request(self, request):
+        """Reject paths that leave the recorded API before Playwright sends cookies."""
+        path = request.url.raw_path.partition(b"?")[0]
+        decoded_segments = request.url.path.replace("\\", "/").split("/")
+        if not path.startswith(self.base_path) or {".", ".."}.intersection(decoded_segments):
+            raise OperationError("request_outside_supported_scope")
+        return super().handle_request(request)
+
+
 class PublicClient:
     """Use this package's recorded service and a private machine login profile."""
 
@@ -81,11 +99,12 @@ class PublicClient:
     def _execute(self, name, arguments):
         """Call a recorded SDK read under the profile lock and save refreshed state on success."""
         metadata = json.loads(files(__package__).joinpath("_public.json").read_text())
-        endpoint = metadata["website"]
+        website = metadata["website"]
+        endpoint = metadata.get("apiBaseUrl", website)
         operation = metadata["operations"][name]
         module = importlib.import_module(operation["module"])
         upstream = importlib.import_module(__package__ + ".client").Client
-        store = ProfileStore(endpoint, self._profile)
+        store = ProfileStore(website, self._profile, api_endpoint=endpoint)
         with store.locked(), ExitStack() as stack:
             state = store.load()
             playwright = stack.enter_context(sync_playwright())
@@ -94,7 +113,7 @@ class PublicClient:
             http = stack.enter_context(
                 httpx.Client(
                     base_url=endpoint,
-                    transport=ProfileTransport(context, endpoint),
+                    transport=OpenAPIProfileTransport(context, endpoint),
                     follow_redirects=False,
                 )
             )

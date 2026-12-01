@@ -7,6 +7,7 @@ from pathlib import Path
 from string import Template
 
 from .login_pagination import CONTINUATION, CURSOR_ARGUMENT
+from .openapi_generation import inferred_read_name
 
 SCALAR_TYPES = {"string": "str", "integer": "int", "number": "float", "boolean": "bool"}
 EXAMPLES = {"string": "'value'", "integer": "1", "number": "1.0", "boolean": "True"}
@@ -37,10 +38,9 @@ def template(filename, **values):
     return Template((TEMPLATES / filename).read_text()).substitute(values)
 
 
-def describe_operation(project, path, operation, parameters):
+def describe_operation(project, path, identifier, parameters):
     """Map a supported scalar-query operation to verified SDK names, or return None."""
-    identifier = operation.get("operationId", "")
-    if identifier not in project.operations or not identifier.isidentifier() or identifier.startswith("_") or identifier in {"login", "close"}:
+    if not identifier.isidentifier() or identifier.startswith("_") or identifier in {"login", "close"}:
         return None
     if any(parameter.get("in") != "query" or parameter.get("schema", {}).get("type") not in SCALAR_TYPES for parameter in parameters):
         return None
@@ -86,10 +86,18 @@ def query_mapping(function):
     return mapping
 
 
-def public_operations(project, spec):
+def public_operations(project, spec, *, browser_manifest=False):
     """Select GET operations with JSON object responses supported by the typed public interface."""
     selected = []
+    used_names = set()
+    inferred = browser_manifest and spec.get("x-discovery-inferred")
+    endpoints = {
+        operation["httpPath"]: name for name, operation in project.operations.items() if operation["httpMethod"] == "GET" and operation["httpPath"] is not None
+    }
     for path, item in sorted(spec.get("paths", {}).items()):
+        identifier = endpoints.get(path)
+        if identifier is None:
+            continue
         operation = item.get("get", {})
         response = operation.get("responses", {}).get("200", {})
         schema = response.get("content", {}).get("application/json", {}).get("schema", {})
@@ -98,11 +106,14 @@ def public_operations(project, spec):
         described = describe_operation(
             project,
             path,
-            operation,
+            identifier,
             item.get("parameters", []) + operation.get("parameters", []),
         )
-        if described:
-            selected.append(replace(described, pagination=pagination_fields(described, spec, schema)))
+        if described is None:
+            continue
+        name = inferred_read_name(path, used_names) if inferred else described.name
+        used_names.add(name)
+        selected.append(replace(described, name=name, pagination=pagination_fields(described, spec, schema)))
     return selected
 
 
@@ -162,7 +173,7 @@ def render_method(operation):
         arguments=arguments,
         quoted_name=repr(operation.name),
         docstring=repr(
-            f"Read GET {operation.path} using the recorded website and private login profile.\n\n"
+            f"Read GET {operation.path} using the recorded API and private login profile.\n\n"
             f"Returns the parsed upstream response model ({operation.annotation})."
         ),
     )
@@ -175,7 +186,7 @@ def render_parameter(parameter):
     return f"{parameter.python}: {annotation}{default}"
 
 
-def write_public_sources(project, website, operations):
+def write_public_sources(project, website, api_base_url, operations):
     """Install the public runtime, operation inventory and generated Python exports in the project."""
     target = project.directory / project.package_name
     for module in ("runtime_profile.py", "public_runtime.py", "public_cli.py"):
@@ -187,7 +198,7 @@ def write_public_sources(project, website, operations):
         }
         for operation in operations
     }
-    (target / "_public.json").write_text(json.dumps({"website": website, "operations": inventory}, indent=2) + "\n")
+    (target / "_public.json").write_text(json.dumps({"website": website, "apiBaseUrl": api_base_url, "operations": inventory}, indent=2) + "\n")
     operation_imports = (f"from {operation.module} import {', '.join(operation.imports)}" for operation in operations if operation.imports)
     imports = "\n".join(operation_imports)
     (target / "_public.py").write_text(

@@ -148,6 +148,16 @@ def test_profile_refresh_preserves_exact_scope_and_explicit_login_discards_old_h
         assert store.load_endpoint(ENDPOINT) == (STATE, {})
 
 
+def test_profile_keeps_cookies_for_the_recorded_api_host_only(tmp_path):
+    """A separate selected API can issue host-only cookies without admitting an unrelated host."""
+    login = "https://app.example.test/dashboard"
+    api = "https://records.example.test/api"
+    allowed = [{"domain": "app.example.test"}, {"domain": "records.example.test"}]
+    with ProfileStore(login, tmp_path / "profile", api_endpoint=api).locked() as store:
+        store.save({"cookies": [*allowed, {"domain": "elsewhere.example.test"}], "origins": []})
+        assert store.load()["cookies"] == allowed
+
+
 def test_missing_profile_directs_the_caller_to_explicit_login(tmp_path):
     """A missing saved profile names the installed login command before any read."""
     with ProfileStore(WEBSITE, tmp_path / "profile").locked() as store:

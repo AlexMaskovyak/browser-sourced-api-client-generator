@@ -1,11 +1,15 @@
-"""Add local write permission before the upstream OpenAPI request builders run."""
+"""Guard generated OpenAPI writes and name public reads inferred from traffic."""
 
 import ast
+import hashlib
+import re
 from pathlib import Path
 
 from .browser import BrowserError
+from .operation_contracts import method_name
 
 TEMPLATES = Path(__file__).with_name("templates")
+OPERATION_SUFFIX_HEX_CHARACTERS = 8
 
 
 def configure_openapi_writes(project, package, operations):
@@ -61,3 +65,12 @@ def guard_endpoint_request_builders(path):
         separator = ("," if remaining.startswith("\n") else ", ") if call.args or call.keywords else ""
         lines[line_index] = line[: call.func.col_offset] + "_openapi_request.build_request(_get_kwargs, client" + separator + remaining
     path.write_text("from ... import _openapi_request\n" + "".join(lines))
+
+
+def inferred_read_name(path, used_names):
+    """Name a literal GET route consistently and distinguish colliding spellings."""
+    base_name = method_name("get_" + re.sub(r"[^a-zA-Z0-9_]+", "_", path).strip("_"))
+    if base_name in used_names:
+        suffix = hashlib.sha256(("GET " + path).encode()).hexdigest()[:OPERATION_SUFFIX_HEX_CHARACTERS]
+        return f"{base_name}_{suffix}"
+    return base_name

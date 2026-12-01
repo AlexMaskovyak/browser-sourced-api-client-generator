@@ -63,11 +63,6 @@ class BoundOperation:
             raise ValueError("Mutation requests cannot use GET.")
 
 
-def supports_browser_handoff(operation: Operation, method: str, *, downloads_file: bool) -> bool:
-    """Return whether the explicit attachment can match one complete browser request."""
-    return operation.kind == "query" and method == "POST" and not operation.variables and not downloads_file
-
-
 def validate_post_fields(fields):
     """Require a unique standard-field tuple containing the query before any request."""
     if (
@@ -169,10 +164,6 @@ class OperationClient:
             The caller owns and closes this client. If omitted, this class creates
             and owns an HTTPX client with redirects disabled and a 30-second timeout.
         allow_writes: Explicit permission to execute mutation methods. Defaults false.
-        browser_handoff: Use an existing signed-in Chrome tab to prepare each read.
-            Supports parameterless GraphQL POST queries. Python sends the API request.
-        login_url: HTTPS application URL for the signed-in tab used by browser_handoff.
-        profile_directory: Absolute Chrome user-data directory for browser_handoff.
 
     Use as a context manager or call close(). This class owns no accounting state
     and never retries automatically. An injected HTTP client must also disable
@@ -186,9 +177,6 @@ class OperationClient:
         http_client=None,
         *,
         allow_writes=False,
-        browser_handoff=False,
-        login_url=None,
-        profile_directory=None,
         profile=None,
     ):
         """Validate endpoint and write permission, then load contracts and select the HTTP client."""
@@ -207,7 +195,7 @@ class OperationClient:
             url = public_metadata["endpoint"]
             self._recorded_endpoint = url
             self._website = public_metadata["website"]
-            self._use_profile = headers is None and http_client is None and not browser_handoff
+            self._use_profile = headers is None and http_client is None
         parsed = urlsplit(url)
         local = parsed.scheme == "http" and parsed.hostname in {
             "localhost",
@@ -216,19 +204,9 @@ class OperationClient:
         }
         if not parsed.hostname or parsed.username or parsed.password or parsed.fragment or (parsed.scheme != "https" and not local):
             raise ValueError("Use HTTPS without URL credentials or a fragment.")
-        if type(browser_handoff) is not bool:
-            raise ValueError("Browser handoff requires a boolean option.")
-        if browser_handoff:
-            if not login_url or not profile_directory:
-                raise ValueError("Browser handoff requires the HTTPS application URL and Chrome user-data directory.")
-            if headers or http_client is not None:
-                raise ValueError("Browser handoff supplies its own session. Remove custom headers and the custom HTTP client.")
-        elif login_url is not None or profile_directory is not None:
-            raise ValueError("Browser handoff requires browser_handoff=True when supplying Chrome options.")
         self.url = url
         self.headers = dict(headers or {})
         self.allow_writes = allow_writes
-        self._handoff = (login_url, profile_directory) if browser_handoff else None
         self._operations = contracts(package)
         self.http_client = http_client or httpx.Client(headers=self.headers, follow_redirects=False, timeout=REQUEST_TIMEOUT_SECONDS)
         self._owns_client = http_client is None
@@ -250,8 +228,6 @@ class OperationClient:
         """Validate one operation, send it once and reject partial GraphQL results."""
         bound = self._operations[name]
         operation = bound.operation
-        if self._handoff is not None and not supports_browser_handoff(operation, bound.method, downloads_file=bound.download is not None):
-            raise ValueError("Browser handoff is read-only and requires a GraphQL POST query without variables or a download.")
         variables = validate_variables(operation, arguments)
         if bound.download is not None:
             bound.download.expected_url(self.url, variables)
@@ -292,7 +268,9 @@ class OperationClient:
                 from .public_runtime import ProfileTransport
                 from .runtime_profile import AUTHENTICATION_REQUIRED, LOGIN_REQUIRED_MESSAGE, ProfileStore, endpoint_route
 
-                store = ProfileStore(self._website, self._profile)
+                if self.url != self._recorded_endpoint:
+                    raise OperationError("request_outside_supported_scope")
+                store = ProfileStore(self._website, self._profile, api_endpoint=self._recorded_endpoint)
                 stack.enter_context(store.locked())
                 if operation.kind == "query" and endpoint_route(str(request.url)) == endpoint_route(self._recorded_endpoint):
                     state, saved_headers = store.load_endpoint(self._recorded_endpoint)
@@ -303,16 +281,6 @@ class OperationClient:
                 request_context = playwright.request.new_context(storage_state=state, ignore_https_errors=False)
                 stack.callback(request_context.dispose)
                 transport = ProfileTransport(request_context, self.url, allowed_methods=("GET", "POST"))
-                client = stack.enter_context(httpx.Client(transport=transport, follow_redirects=False))
-            elif self._handoff is not None:
-                if client.is_closed:
-                    raise RuntimeError("Cannot send a request, as the client has been closed.")
-                from .session_handoff import BrowserSessionHandoff
-
-                login_url, profile_directory = self._handoff
-                transport = stack.enter_context(
-                    BrowserSessionHandoff.capture(endpoint=str(request.url), login_url=login_url, profile_directory=profile_directory, body=request.content)
-                )
                 client = stack.enter_context(httpx.Client(transport=transport, follow_redirects=False))
             response = stack.enter_context(closing(client.send(request, stream=True, follow_redirects=False)))
             if self._use_profile and (response.status_code in {401, 403} or 300 <= response.status_code < 400):

@@ -189,9 +189,12 @@ def _saved_header_values(headers):
 class ProfileStore:
     """Lock the load, request and atomic credential renewal as one operation."""
 
-    def __init__(self, endpoint, directory=None):
+    def __init__(self, endpoint, directory=None, *, api_endpoint=None):
         """Select origin-scoped storage outside the generated package without creating it."""
         self.origin = service_origin(endpoint)
+        self.cookie_hosts = {urlsplit(self.origin).hostname}
+        if api_endpoint is not None:
+            self.cookie_hosts.add(urlsplit(service_origin(api_endpoint)).hostname)
         self.root = profile_directory(endpoint, directory)
         module_directory = Path(__file__).resolve().parent
         package_root = module_directory.parent if (module_directory.parent / "pyproject.toml").is_file() else module_directory
@@ -250,9 +253,10 @@ class ProfileStore:
             previous = self._read()
         if endpoint_headers is _KEEP_ENDPOINT_HEADERS:
             endpoint_headers = EndpointProfileHeaders.from_profile(previous.get(PROFILE_ENDPOINT_HEADERS_KEY))
-        host = urlsplit(self.origin).hostname
         state = {
-            "cookies": [cookie for cookie in state.get("cookies", []) if cookie_applies_to_host(cookie.get("domain", ""), host)],
+            "cookies": [
+                cookie for cookie in state.get("cookies", []) if any(cookie_applies_to_host(cookie.get("domain", ""), host) for host in self.cookie_hosts)
+            ],
             "origins": [item for item in state.get("origins", []) if service_origin(item["origin"]) == self.origin],
         }
         profile = {"version": 1, "origin": self.origin, "storage_state": state}
@@ -270,7 +274,7 @@ class ProfileStore:
                 os.unlink(temporary)
 
 
-def save_browser_profile(context, directory, endpoint, *, endpoint_headers=None):
+def save_browser_profile(context, directory, endpoint, *, api_endpoint=None, endpoint_headers=None):
     """Replace the saved session and its application headers after explicit login."""
-    with ProfileStore(endpoint, directory).locked() as store:
+    with ProfileStore(endpoint, directory, api_endpoint=api_endpoint).locked() as store:
         store.save(context.storage_state(), endpoint_headers=endpoint_headers)

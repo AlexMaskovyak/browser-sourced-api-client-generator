@@ -259,7 +259,7 @@ with an explicit no-match error; failed matching responses stop promptly. The
 application must preserve the intended profile across GET navigation. Caller
 arguments, mutations, downloads and cached-only views are outside this mode.
 
-## Hand off one signed-in GraphQL query to Python HTTP
+## Low-level browser attachment transport
 
 `BrowserSessionHandoff.capture` attaches to the existing signed-in Chrome tab.
 It observes a fresh, successful native request for one parameterless GraphQL
@@ -274,19 +274,9 @@ the handoff on the first matching request. A different URL or body is rejected.
 The transport follows no redirects and permits no retry. A new capture is
 required for another read or after the service expires the session.
 
-The installed Python client prepares the request from its packaged GraphQL
-document and observed HTTP format. The installed CLI uses that same preparation
-and calls the generated method for the result. A capture does not return the
-application's response to either caller. After Chrome detaches, Python reads the
-current records from the backend, which owns the data and decides whether the
-session is still valid.
-
-This entry point accepts only a generated parameterless GraphQL POST query
-without a separate download. It checks the operation before opening an
-attachment. A capture or HTTP failure ends the call. Correct the selected tab,
-Chrome attachment permission or expired sign-in before starting another
-capture. Existing browser-backed requests and mutation confirmation use their
-own transports and permissions.
+This lower-level transport is available for callers that explicitly construct
+and inject a transport. The generated CLI and default Python client use the
+saved-session workflow below.
 
 The Chrome connection maps failed control commands to fixed, safe reasons.
 The installed handoff can report the command and reason before Python sends
@@ -300,6 +290,13 @@ the session, including the headers it sends during sign-in. During explicit
 login, Chrome observes supported headers on ordinary requests from the
 recorded website to the recorded API endpoint. It closes after the user
 confirms sign-in.
+
+Generation uses the sign-in URL for Chrome and the selected service address for
+reads. The installed client looks up the profile by sign-in origin. Request
+builders and response models remain owned by the selected SDK generator. The
+runtime sends requests over HTTPS to the selected address, without redirect
+or retry. Imports without browser sign-in provenance take an explicit address
+and runtime credentials.
 
 The profile store writes the observed values and scoped cookies atomically,
 outside the generated package. The read transport can use saved headers only

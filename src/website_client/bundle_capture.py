@@ -1,10 +1,11 @@
 """Build the portable handoff from discovery's evidence and exported files."""
 
 import json
+import re
 from dataclasses import replace
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
-from .browser import BrowserError
+from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
 from .discovery_manifest import observed_endpoint, sha256
 from .discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Protocol, Service, Source
@@ -123,3 +124,60 @@ def capture_manifest(discovery, files) -> Manifest:
 def capture_bundle(discovery, files):
     """JSON compatibility adapter for older capture consumers."""
     return capture_manifest(discovery, files).to_dict()
+
+
+def captured_website(manifest: Manifest, service: Service, *, openapi_paths=()) -> str | None:
+    """Return the sign-in address only from reports that observed the selected service."""
+    websites = []
+    for document in manifest.artifacts:
+        if document.kind is not Kind.REPORT or document.name != "discovery.json":
+            continue
+        try:
+            report = json.loads(document.content)
+        except Exception:
+            continue
+        if not isinstance(report, dict) or report.get("source") != "browser":
+            continue
+        endpoints = report.get("endpoints")
+        if not isinstance(endpoints, list) or not any(observed_service(endpoint, service, openapi_paths) for endpoint in endpoints):
+            continue
+        website = report.get("website")
+        if not isinstance(website, str):
+            return None
+        try:
+            origin(website)
+        except BrowserError:
+            return None
+        websites.append(urlsplit(website)._replace(query="").geturl())
+    if not websites or any(value != websites[0] for value in websites):
+        return None
+    return websites[0]
+
+
+def observed_service(endpoint, service: Service, openapi_paths) -> bool:
+    """Match a captured request against the selected API address and protocol."""
+    if not isinstance(endpoint, dict):
+        return False
+    base, path = endpoint.get("origin"), endpoint.get("path")
+    if not isinstance(base, str) or not isinstance(path, str) or not path.startswith("/"):
+        return False
+    try:
+        if origin(base) != origin(service.endpoint):
+            return False
+    except BrowserError:
+        return False
+    expected = urlsplit(service.endpoint).path or "/"
+    if service.protocol is Protocol.GRAPHQL:
+        return bool(endpoint.get("graphql")) and path == expected
+    if endpoint.get("graphql") or endpoint.get("graphqlUnmodeled"):
+        return False
+    method = str(endpoint.get("method", "")).lower()
+    captured_path = re.sub(r"\{[^/{}]+\}", "{}", path)
+    return (
+        any(
+            method in methods and re.sub(r"\{[^/{}]+\}", "{}", expected.rstrip("/") + declared_path) == captured_path
+            for declared_path, methods in openapi_paths.items()
+        )
+        if openapi_paths
+        else False
+    )

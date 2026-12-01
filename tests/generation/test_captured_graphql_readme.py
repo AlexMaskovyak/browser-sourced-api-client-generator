@@ -55,3 +55,32 @@ def test_imported_graphql_readme_requires_an_explicit_endpoint(tmp_path):
     assert "`--url`" in readme
     assert "saved session" not in readme.lower()
     assert "imported-client login" not in readme
+
+
+def test_single_word_capture_command_defaults_to_saved_session(tmp_path):
+    """A matching explicit operation name leaves one saved CLI command and needs no URL."""
+    import os
+    import subprocess
+    import sys
+
+    endpoint = "https://records.example.test/graphql"
+    discovery = Discovery()
+    discovery.add(
+        {
+            "request": {"url": endpoint, "method": "POST", "postData": {"text": '{"query":"query records { records }","operationName":"records"}'}},
+            "response": {"status": 200, "content": {"mimeType": "application/json", "text": '{"data":{"records":[]}}'}},
+        }
+    )
+    manifest = tmp_path / "manifest.json"
+    report = discovery.files("browser", sign_in_url="https://portal.example.test/dashboard?ticket=transient")
+    assert json.loads(report["discovery.json"])["website"] == "https://portal.example.test/dashboard"
+    write_bundle(capture_bundle(discovery, report), manifest)
+    output = tmp_path / "generated"
+    generate_bundle(manifest, output, "single-word")
+    command = [sys.executable, "-c", "from single_word.public_cli import entrypoint; entrypoint()"]
+    environment = {**os.environ, "WEBSITE_CLIENT_PROFILE": str(tmp_path / "absent")}
+    help_result = subprocess.run(command + ["--help"], cwd=output, capture_output=True, text=True, env=environment, timeout=15)
+    assert help_result.returncode == 0, help_result.stderr
+    result = subprocess.run(command + ["records"], cwd=output, capture_output=True, text=True, env=environment, timeout=15)
+    assert result.returncode == 1
+    assert json.loads(result.stderr)["error"] == "authentication_required"

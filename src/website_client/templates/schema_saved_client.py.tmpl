@@ -1,0 +1,45 @@
+"""Reuse the saved session while keeping the generated GraphQL response models."""
+
+import json
+from importlib.resources import files
+
+import httpx
+from pydantic_core import to_jsonable_python
+
+from .client import Client as SchemaClient
+from .operation_runtime import OperationClient
+
+
+class SavedReads(OperationClient):
+    """Execute recorded queries with their captured HTTP conventions."""
+
+
+class Client(SchemaClient):
+    """Call generated methods using a saved session or an explicit API address."""
+
+    def __init__(self, url=None, headers=None, http_client=None, *, profile=None):
+        """Use the recorded endpoint when the caller supplies no connection settings."""
+        self._saved_reads = None
+        self._schema_queries = {}
+        if url is None:
+            if headers is not None or http_client is not None:
+                raise ValueError("Supply the service URL when overriding connection settings.")
+            self._saved_reads = SavedReads(profile=profile)
+            self._schema_queries = json.loads(files(__package__).joinpath("_public.json").read_text())["schemaQueries"]
+            url = self._saved_reads.url
+            http_client = self._saved_reads.http_client
+        super().__init__(url=url, headers=headers, http_client=http_client)
+
+    def execute(self, query, operation_name=None, variables=None, **kwargs):
+        """Send only the published read contract when operating under the saved profile."""
+        if self._saved_reads is None:
+            return super().execute(query, operation_name, variables, **kwargs)
+        if self._schema_queries.get(operation_name) != query or not isinstance(query, str):
+            raise ValueError("The saved session supports only the generated read methods.")
+        if kwargs:
+            raise ValueError("Supply the service URL when overriding request options.")
+        processed = to_jsonable_python(self._convert_dict_to_json_serializable(variables or {}))
+        operation = self._saved_reads._operations[operation_name].operation
+        arguments = {variable.parameter: processed[variable.name] for variable in operation.variables if variable.name in processed}
+        data = self._saved_reads._execute(operation_name, arguments)
+        return httpx.Response(200, json={"data": data})

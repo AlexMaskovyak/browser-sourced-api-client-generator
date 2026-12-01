@@ -39,7 +39,10 @@ def build_parser(operations, legacy):
         command = commands.add_parser(name.replace("_", "-"), help="Reads remote data.")
         for parameter in operation["parameters"]:
             add_query_argument(command, parameter)
+    saved_commands = {name.replace("_", "-") for name in operations}
     for name in legacy:
+        if name == "login" or name in saved_commands:
+            continue
         commands.add_parser(
             name,
             add_help=False,
@@ -61,12 +64,17 @@ def main(args=None):
 
         return login_main(arguments)
     legacy = json.loads(files(__package__).joinpath("_operations.json").read_text())
-    if arguments and arguments[0] in legacy:
+    metadata = json.loads(files(__package__).joinpath("_public.json").read_text())
+    operations = metadata["operations"]
+    if (
+        arguments
+        and arguments[0] in legacy
+        and (arguments[0].replace("-", "_") not in operations or any(arg == "--url" or arg.startswith("--url=") for arg in arguments[1:]))
+    ):
         from ._cli import main as legacy_main
 
         return legacy_main(arguments)
-    metadata = json.loads(files(__package__).joinpath("_public.json").read_text())
-    parser = build_parser(metadata["operations"], legacy)
+    parser = build_parser(operations, legacy)
     query_arguments = vars(parser.parse_args(arguments))
     # The first token is the validated command. Any keyword, including operation,
     # can therefore be used as an endpoint argument without affecting dispatch.

@@ -1,5 +1,6 @@
 """Offline command orchestration for interoperable discovery producers."""
 
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -259,12 +260,28 @@ def generate_bundle(source, output, name, identifier=None, allow_inferred=False)
         return generate_operation_client(original, target, output, name, lineage)
     if schema is None:
         raise BrowserError("Selected API has no usable HTTP definition.")
+    from .bundle_capture import captured_website
+
+    if target.protocol is Protocol.OPENAPI:
+        from .generation import generate_openapi_client
+
+        website = captured_website(original, target, openapi_paths=json.loads(schema.content).get("paths", {}))
+        return generate_openapi_client(
+            output,
+            name,
+            schema.content,
+            website=website,
+            api_base_url=target.endpoint if website else None,
+            lineage=lineage,
+        )
+    from .operation_requests import request_styles
+
+    website = captured_website(original, target)
+
     with tempfile.TemporaryDirectory(prefix="website-client-contract-") as directory:
         root = Path(directory)
         schema_path = root / "schema"
         schema_path.write_text(schema.content, encoding="utf-8")
-        if target.protocol is Protocol.OPENAPI:
-            return generate(output, name, openapi=schema_path, lineage=lineage)
         if operations is None:
             raise BrowserError("Selected GraphQL API has no validated operation document.")
         operations_path = root / "operations.graphql"
@@ -275,4 +292,7 @@ def generate_bundle(source, output, name, identifier=None, allow_inferred=False)
             schema=schema_path,
             operations=operations_path,
             lineage=lineage,
+            website=website,
+            api_endpoint=target.endpoint if website else None,
+            observed_request_styles=request_styles(original, target.endpoint) if website else None,
         )

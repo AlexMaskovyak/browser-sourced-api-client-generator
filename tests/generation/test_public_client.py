@@ -6,6 +6,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+import pytest
+
 from website_client.generation import generate_openapi_client
 
 
@@ -53,3 +55,45 @@ def test_two_query_parameters_keep_their_wire_names(tmp_path, monkeypatch):
     for module_name in list(sys.modules):
         if module_name.startswith("query_record_client"):
             sys.modules.pop(module_name)
+
+
+def test_browser_inferred_read_uses_a_route_name_without_replacing_the_sdk(tmp_path):
+    """Keep hashed inferred SDK names while exposing the same route-based read as one-step login."""
+    definition_path = Path(__file__).resolve().parents[1] / "fixtures/query-parameter-order.openapi.json"
+    definition = json.loads(definition_path.read_text())
+    definition["x-discovery-inferred"] = True
+    definition["paths"]["/record"]["get"]["operationId"] = "get_08fe45ae3d90"
+    output = tmp_path / "client"
+    website = "https://app.example.test/sign-in"
+    base = "https://api.example.test/v1"
+
+    generate_openapi_client(output, "captured-record-client", json.dumps(definition), website=website, api_base_url=base)
+
+    metadata = json.loads((output / "captured_record_client/_public.json").read_text())
+    assert metadata["website"] == website
+    assert metadata["apiBaseUrl"] == base
+    assert set(metadata["operations"]) == {"get_record"}
+    assert metadata["operations"]["get_record"]["module"] == "captured_record_client.api.default.get_08fe45ae3d90"
+
+
+@pytest.mark.parametrize("operation_id", ["getRecord", None])
+def test_published_read_keeps_the_generated_sdk_method_name(tmp_path, operation_id):
+    """Match a published read to its SDK endpoint even when the operation ID changes or is omitted."""
+    definition_path = Path(__file__).resolve().parents[1] / "fixtures/query-parameter-order.openapi.json"
+    definition = json.loads(definition_path.read_text())
+    operation = definition["paths"]["/record"]["get"]
+    if operation_id is None:
+        operation.pop("operationId")
+    else:
+        operation["operationId"] = operation_id
+    output = tmp_path / "client"
+    website = "https://app.example.test/sign-in"
+    base = "https://api.example.test/v1"
+
+    generate_openapi_client(output, "published-record-client", json.dumps(definition), website=website, api_base_url=base)
+
+    module = output / "published_record_client"
+    upstream = json.loads((module / "_operations.json").read_text())
+    metadata = json.loads((module / "_public.json").read_text())
+    assert set(upstream) == set(metadata["operations"])
+    assert metadata["operations"]["get_record"]["module"] == "published_record_client.api.default.get_record"

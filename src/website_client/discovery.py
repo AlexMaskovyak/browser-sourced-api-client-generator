@@ -562,7 +562,7 @@ class Discovery:
             json.dumps(
                 {
                     "source": source,
-                    **({"website": sign_in_url} if sign_in_url else {}),
+                    **({"website": urlsplit(sign_in_url)._replace(query="").geturl()} if sign_in_url else {}),
                     "observations": self.seen,
                     "harEntries": len(self.entries),
                     "omitted": self.omitted,

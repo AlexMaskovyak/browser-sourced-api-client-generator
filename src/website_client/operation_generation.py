@@ -2,18 +2,17 @@
 
 import hashlib
 import importlib.metadata
-import json
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
-from .browser import BrowserError, origin
+from .browser import BrowserError
+from .bundle_capture import captured_website
 from .discovery_manifest.model import encoded
 from .discovery_manifest.records import Kind, Manifest, Service
 from .generation import GeneratedProject, package_name_for, publish_tree, render_template, write_json, write_project_readme, write_runtime_files
 from .operation_contracts import compile_operations
 from .operation_requests import RequestMethod, RequestStyle, request_styles
-from .operation_runtime import supports_browser_handoff
 
 
 def operation_docstring(operation, download=False):
@@ -83,19 +82,7 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
         style = styles.get(operation.name, RequestStyle())
         if operation.write and style.method is RequestMethod.GET:
             raise BrowserError("A captured mutation cannot be generated as GET.")
-        metadata[operation.name] = {
-            "kind": "graphql-operation",
-            "method": operation.method,
-            "httpMethod": style.method.value,
-            "operationNameInUrl": style.operation_name_in_url,
-            "requestStyleObserved": style.observed,
-            "postFields": list(style.post_fields),
-            "write": operation.write,
-            "browserHandoff": supports_browser_handoff(operation, style.method.value, downloads_file=style.download is not None),
-            "document": operation.document,
-            "variables": [asdict(item) for item in operation.variables],
-            "description": "Captured GraphQL " + operation.kind + "; complete schema not required.",
-        }
+        metadata[operation.name] = captured_request_metadata(operation, style)
         if style.download is not None:
             if (
                 operation.write
@@ -134,7 +121,7 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
         (module / "client.py").write_text(render_template("operations_client.py.tmpl", methods="\n".join(methods)))
         for filename in ("operation_contracts.py", "operation_runtime.py"):
             (module / filename).write_text(Path(__file__).with_name(filename).read_text())
-        website = captured_website(manifest)
+        website = captured_website(manifest, target)
         (project / "pyproject.toml").write_text(render_template("operations_pyproject.toml.tmpl", name=name, package=package))
         generated = GeneratedProject(project, package, metadata, "browser-sourced-api-client-generator")
         write_runtime_files(generated)
@@ -147,10 +134,7 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
             (sources / (operation.method + ".graphql")).write_text(operation.document)
         write_instructions = render_template("graphql_write_readme.md.tmpl", package=package) if any(operation.write for operation in operations) else ""
         (project / "README.md").write_text(
-            render_template("operations_readme.md.tmpl")
-            + write_instructions
-            + handoff_documentation(operations, metadata, package, name)
-            + download_documentation(operations, metadata, package, name)
+            render_template("operations_readme.md.tmpl") + write_instructions + download_documentation(operations, metadata, package, name)
         )
         write_project_readme(
             generated,
@@ -207,14 +191,20 @@ def saved_session_documentation(public_ops, package, name):
     )
 
 
-def handoff_documentation(operations, metadata, package, command):
-    """Show both installed entry points using the first operation eligible for handoff."""
-    for operation in operations:
-        item = metadata[operation.name]
-        if not item["browserHandoff"]:
-            continue
-        return render_template("graphql_handoff_readme.md.tmpl", package=package, command=command, operation=operation.name, method=operation.method)
-    return ""
+def captured_request_metadata(operation, style):
+    """Package the observed request document and wire conventions for an installed read."""
+    return {
+        "kind": "graphql-operation",
+        "method": operation.method,
+        "httpMethod": style.method.value,
+        "operationNameInUrl": style.operation_name_in_url,
+        "requestStyleObserved": style.observed,
+        "postFields": list(style.post_fields),
+        "write": operation.write,
+        "document": operation.document,
+        "variables": [asdict(item) for item in operation.variables],
+        "description": "Captured GraphQL " + operation.kind + "; complete schema not required.",
+    }
 
 
 def download_documentation(operations, metadata, package, command):
@@ -238,31 +228,6 @@ def download_documentation(operations, metadata, package, command):
     return "".join(sections)
 
 
-def captured_website(manifest: Manifest) -> str | None:
-    """Return the validated sign-in website URL when browser discovery reports agree."""
-    websites = []
-    for document in manifest.artifacts:
-        if document.kind is not Kind.REPORT or document.name != "discovery.json":
-            continue
-        try:
-            report = json.loads(document.content)
-        except Exception:
-            continue
-        if not isinstance(report, dict) or report.get("source") != "browser":
-            continue
-        website = report.get("website")
-        if not isinstance(website, str):
-            return None
-        try:
-            origin(website)
-        except BrowserError:
-            return None
-        websites.append(website)
-    if not websites or any(value != websites[0] for value in websites):
-        return None
-    return websites[0]
-
-
 def public_scalar_type(graphql_type: str) -> str | None:
     """Map standard GraphQL scalar variable types to public CLI argument types."""
     base = graphql_type.rstrip("!")
@@ -271,15 +236,6 @@ def public_scalar_type(graphql_type: str) -> str | None:
 
 def write_public_operation_files(project: Path, module: Path, name: str, package: str, website: str, endpoint: str, operations):
     """Write the saved-session runtime and return the read metadata used by the CLI."""
-    import tomlkit
-
-    for filename in ("runtime_profile.py", "public_runtime.py", "public_cli.py"):
-        (module / filename).write_text(Path(__file__).with_name(filename).read_text())
-    (module / "_login.py").write_text(render_template("login_client.py.tmpl", website=repr(website)))
-    pyproject = project / "pyproject.toml"
-    parsed = tomlkit.parse(pyproject.read_text())
-    parsed["project"]["scripts"][name] = f"{package}.public_cli:entrypoint"
-    pyproject.write_text(tomlkit.dumps(parsed))
     public_ops = {}
     for operation in operations:
         if operation.write or operation.method in {"login", "close"}:
@@ -294,5 +250,27 @@ def write_public_operation_files(project: Path, module: Path, name: str, package
             parameters.append({"wire": variable.name, "python": variable.parameter, "type": scalar, "required": variable.required})
         if supported:
             public_ops[operation.method] = {"operation": operation.name, "parameters": parameters}
-    write_json(module / "_public.json", {"website": website, "endpoint": endpoint, "operations": public_ops})
+    write_saved_session_files(project, module, name, package, website, endpoint, public_ops)
     return public_ops
+
+
+def write_saved_session_files(project, module, name, package, website, endpoint, operations, *, schema_queries=None):
+    """Package the shared saved-session CLI, login and profile metadata."""
+    import tomlkit
+
+    for filename in ("runtime_profile.py", "public_runtime.py", "public_cli.py"):
+        (module / filename).write_text(Path(__file__).with_name(filename).read_text())
+    (module / "_login.py").write_text(render_template("login_client.py.tmpl", website=repr(website)))
+    pyproject = project / "pyproject.toml"
+    parsed = tomlkit.parse(pyproject.read_text())
+    parsed["project"]["scripts"][name] = f"{package}.public_cli:entrypoint"
+    dependencies = parsed["project"]["dependencies"]
+    for dependency in ("filelock>=3.16,<4", "platformdirs>=4,<5"):
+        name_prefix = dependency.split(">", 1)[0] + ">"
+        if not any(value.startswith(name_prefix) for value in dependencies):
+            dependencies.append(dependency)
+    pyproject.write_text(tomlkit.dumps(parsed))
+    metadata = {"website": website, "endpoint": endpoint, "operations": operations}
+    if schema_queries is not None:
+        metadata["schemaQueries"] = schema_queries
+    write_json(module / "_public.json", metadata)

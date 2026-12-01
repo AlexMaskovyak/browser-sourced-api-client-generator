@@ -21,7 +21,9 @@ def login(url=WEBSITE, *, browser="chrome", browser_path=None):
         from .runtime_profile import EndpointHeaderObserver, save_browser_profile, service_origin
         if service_origin(url) != service_origin(WEBSITE):
             raise BrowserError("Login URL must use the generated website origin.")
-        endpoint = json.loads(metadata.read_text()).get("endpoint")
+        settings = json.loads(metadata.read_text())
+        endpoint = settings.get("endpoint")
+        api_endpoint = settings.get("apiBaseUrl", endpoint)
         if endpoint is not None:
             observer = EndpointHeaderObserver(WEBSITE, endpoint)
     observe_request = observer.observe if observer else None
@@ -30,7 +32,7 @@ def login(url=WEBSITE, *, browser="chrome", browser_path=None):
         if observe_request is not None:
             session._page.remove_listener("request", observe_request)
         if is_application:
-            save_browser_profile(session._context, None, WEBSITE, endpoint_headers=observer.saved() if observer else None)
+            save_browser_profile(session._context, None, WEBSITE, api_endpoint=api_endpoint, endpoint_headers=observer.saved() if observer else None)
         yield session
 
 

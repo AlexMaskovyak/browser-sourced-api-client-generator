@@ -87,23 +87,30 @@ def run_generator(module, arguments, cwd):
         raise BrowserError("Upstream generation failed. Check the validated definition and " "supported upstream features; no client was published.")
 
 
-def generated_http_method(tree):
-    """Read the verb emitted by the upstream request builder, not its filename."""
-    method = None
-    for node in ast.walk(tree):
+def generated_request_route(tree):
+    """Return the SDK request builder's verb and path, if the path is literal."""
+    builder = next((node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_get_kwargs"), None)
+    if builder is None:
+        return None, None
+    for node in ast.walk(builder):
         if not isinstance(node, ast.Dict):
             continue
-        for key, value in zip(node.keys, node.values):
-            if isinstance(key, ast.Constant) and key.value == "method" and isinstance(value, ast.Constant):
-                method = value.value
-    return method
+        fields = {key.value: value for key, value in zip(node.keys, node.values) if isinstance(key, ast.Constant)}
+        if "method" not in fields or "url" not in fields:
+            continue
+        method, path = fields["method"], fields["url"]
+        return (
+            method.value if isinstance(method, ast.Constant) and isinstance(method.value, str) else None,
+            path.value if isinstance(path, ast.Constant) and isinstance(path.value, str) else None,
+        )
+    return None, None
 
 
 def operation_metadata(project, package):
     """Inspect generated OpenAPI endpoint modules to build the CLI operation inventory.
 
-    Read the actual request verb from syntax instead of guessing read/write behavior
-    from a filename. Endpoint modules remain the sole request builders."""
+    Read the verb for write guards and the literal path for matching typed reads.
+    Endpoint modules remain the sole request builders."""
     operations = {}
     for path in sorted((project / package / "api").rglob("*.py")):
         tree = ast.parse(path.read_text())
@@ -111,7 +118,7 @@ def operation_metadata(project, package):
         if not has_endpoint:
             continue
 
-        method = generated_http_method(tree)
+        method, request_path = generated_request_route(tree)
         if method is None or path.stem in operations:
             raise BrowserError("Generated operation names or methods are ambiguous. " "Review the OpenAPI operation identifiers.")
         method = method.upper()
@@ -120,6 +127,7 @@ def operation_metadata(project, package):
             "kind": "openapi",
             "module": module,
             "httpMethod": method,
+            "httpPath": request_path,
             "write": method not in READ_ONLY_HTTP_METHODS,
             "description": method + " endpoint",
         }
@@ -218,7 +226,7 @@ def generate_openapi_project(stage, name, package, source):
     return GeneratedProject(project, package, operations, "openapi-python-client")
 
 
-def generate_openapi_client(output, name, source, *, website=None, lineage=None, linked_page=None):
+def generate_openapi_client(output, name, source, *, website=None, api_base_url=None, lineage=None, linked_page=None):
     """Generate and publish one SDK for an OpenAPI document of any endpoint count."""
     output = new_output(output)
     package = package_name_for(name)
@@ -241,23 +249,23 @@ def generate_openapi_client(output, name, source, *, website=None, lineage=None,
                     operation=next(iter(project.operations)),
                 )
             )
-        public_client = add_public_client(project, name, source, website)
+        public_client = add_public_client(project, name, source, website, api_base_url)
         configure_openapi_package(project.directory, name, package, public_client=public_client)
         report = write_generation_report(project, source, lineage=lineage)
         publish_tree(project.directory, output)
         return report
 
 
-def add_public_client(project, name, source, website):
+def add_public_client(project, name, source, website, api_base_url):
     """Package supported website reads; return whether the public CLI is available."""
     if not website:
         return False
     from .public_generation import public_operations, write_public_readme, write_public_sources
 
-    operations = public_operations(project, openapi_document(source))
+    operations = public_operations(project, openapi_document(source), browser_manifest=api_base_url is not None)
     if not operations:
         return False
-    write_public_sources(project, website, operations)
+    write_public_sources(project, website, api_base_url or website, operations)
     write_public_readme(project, name, website, operations)
     return True
 
@@ -400,8 +408,18 @@ def write_project_readme(project, name, *, saved_session="", recorded_endpoint=F
             "Use these commands only when you want to supply the API address explicitly. "
             "The saved-session read above already uses the recorded endpoint.\n\n" + endpoint_instructions
         )
+    saved_note = (
+        " When the top-level help labels a command “Reads remote data,” it " "also works with a saved session and operation arguments alone."
+        if saved_session
+        else ""
+    )
     introduction = render_template(
-        "client_readme.md.tmpl", name=name, saved_session=saved_session, commands=commands, endpoint_instructions=endpoint_instructions
+        "client_readme.md.tmpl",
+        name=name,
+        saved_session=saved_session,
+        saved_note=saved_note,
+        commands=commands,
+        endpoint_instructions=endpoint_instructions,
     )
     openapi_examples = (render_template("openapi_usage_readme.md.tmpl") + "\n") if openapi else ""
     readme.write_text(introduction + openapi_examples + upstream_readme)
@@ -455,6 +473,10 @@ def generate(
     schema=None,
     operations=None,
     lineage=None,
+    *,
+    website=None,
+    api_endpoint=None,
+    observed_request_styles=None,
 ):
     """Generate a schema-backed client, then publish it into a new directory.
 
@@ -475,7 +497,14 @@ def generate(
             operations.write_text(operations_source, encoding="utf-8")
         project = generate_graphql_project(stage, name, package, source, operations)
         write_runtime_files(project)
-        write_project_readme(project, name, recorded_endpoint=lineage is not None)
+        saved_session = ""
+        if website and api_endpoint:
+            from .operation_generation import saved_session_documentation
+            from .schema_session_generation import add_schema_saved_session
+
+            reads = add_schema_saved_session(project, name, website, api_endpoint, operations_source, observed_request_styles or {})
+            saved_session = saved_session_documentation(reads, package, name)
+        write_project_readme(project, name, saved_session=saved_session, recorded_endpoint=lineage is not None, browser_login=bool(saved_session))
         report = write_generation_report(project, source, operations_source, lineage)
         publish_tree(project.directory, output)
         return report

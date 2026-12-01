@@ -42,7 +42,6 @@ SAFE_INPUT_ERROR_PREFIXES = (
     "Invalid runtime",
     "Input has unknown",
     "A required input is missing",
-    "Browser handoff",
     "Browser login",
     "Browser options",
 )
@@ -164,7 +163,7 @@ def describe_operation_inputs(operation, function):
     )
 
 
-def add_operation_arguments(command, *, supports_handoff: bool):
+def add_operation_arguments(command):
     """Add runtime input, authentication, output and write-confirmation flags."""
     command.add_argument(
         "--url",
@@ -184,28 +183,7 @@ def add_operation_arguments(command, *, supports_handoff: bool):
     )
     command.add_argument(
         "--login-url",
-        help=(
-            "Application URL for --browser-handoff, or sign-in URL for --login when it differs from --url."
-            if supports_handoff
-            else "Sign-in URL for --login when it differs from --url."
-        ),
-    )
-    command.add_argument(
-        "--browser-handoff",
-        action="store_true",
-        help=(
-            "Use an existing signed-in Chrome tab, then read over HTTPS from Python. Requires --login-url and --profile."
-            if supports_handoff
-            else argparse.SUPPRESS
-        ),
-    )
-    command.add_argument(
-        "--profile",
-        help=(
-            "Absolute Chrome user-data directory for --browser-handoff. Use the parent of Profile Path from chrome://version."
-            if supports_handoff
-            else argparse.SUPPRESS
-        ),
+        help="Sign-in URL for --login when it differs from --url.",
     )
     command.add_argument(
         "--browser",
@@ -252,7 +230,7 @@ def build_parser(operations):
                 "the generated Python API."
             ),
         )
-        add_operation_arguments(command, supports_handoff=operation.get("browserHandoff", False))
+        add_operation_arguments(command)
     return parser, functions
 
 
@@ -260,19 +238,10 @@ def validate_execution_options(options, operation):
     """Reject invalid inputs and unconfirmed writes before opening a browser."""
     if operation["write"] and options.confirm_write != options.operation:
         raise ValueError("This write requires --confirm-write " + options.operation)
-    if options.browser_handoff:
-        if not operation.get("browserHandoff", False):
-            raise ValueError("Browser handoff is read-only and unavailable for this operation.")
-        if not options.login_url or not options.profile:
-            raise ValueError("Browser handoff requires --login-url and --profile.")
-        if options.login or options.headers_stdin or options.browser or options.browser_path or options.session_header:
-            raise ValueError("Browser handoff uses an existing Chrome session. Remove --login, --headers-stdin and temporary-browser options.")
-    elif options.profile is not None:
-        raise ValueError("Browser handoff requires --browser-handoff when supplying --profile.")
     if options.login and options.headers_stdin:
         raise ValueError("Browser login cannot be combined with --headers-stdin")
     has_browser_options = options.login_url or options.browser or options.browser_path or options.session_header
-    if not (options.login or options.browser_handoff) and has_browser_options:
+    if not options.login and has_browser_options:
         raise ValueError("Browser options require --login")
     if options.login and not sys.stdin.isatty():
         raise ValueError("Browser login requires an interactive terminal")
@@ -400,8 +369,6 @@ def enter_generated_client(stack, options, operation, headers, transport):
             client_options["http_client"] = stack.enter_context(httpx.Client(transport=transport, follow_redirects=False))
         if operation["kind"] == "graphql-operation":
             client_options["allow_writes"] = operation["write"]
-        if options.browser_handoff:
-            client_options.update(browser_handoff=True, login_url=options.login_url, profile_directory=options.profile)
         client = module.Client(**client_options)
     return stack.enter_context(client)
 
