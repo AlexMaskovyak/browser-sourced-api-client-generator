@@ -137,15 +137,26 @@ read -r website_url
 poetry run website-client discover --url "$website_url" --output ./captures/walk
 ```
 
-For an automatic mode, add `--auto` or `--explore` to that command. Follow the matching row above. Choose a new output directory on each run.
+Capture starts after your first **Enter**, so reload the page after confirming sign-in and click through the workflows you want. Manual capture observes traffic from that owned tab passively and never replays business requests.
 
-When the browser closes, look in `captures/walk/`:
+- **Scan the current page (`--auto`):** Reloads the page, observes traffic for `5` seconds (`--observe-seconds`, 1–30), inspects up to 200 same-origin schema links, probes up to `12` common OpenAPI paths (`--max-probes`, 1–30, 30s timeout, no redirects: `/openapi.json`, `/openapi.yaml`, `/api/openapi.json`, `/v3/api-docs`, `/.well-known/openapi.json`, `/swagger.json`), and attempts GraphQL introspection on observed GraphQL endpoints (or `--graphql-endpoint URL` if the page did not call one). Only valid OpenAPI 3.0/3.1 definitions and complete GraphQL schemas pass validation; GraphQL generation still requires operation documents.
+- **Explore linked pages (`--explore`):** Runs a deterministic, read-only breadth-first walk across same-origin links, navigation menus, tabs, pagination, and form dialogs without an LLM or API key (implies `--auto`). Defaults: `--max-pages 20`, `--max-actions 60`, `--max-depth 3`, `--explore-seconds 120` (cannot be combined with `--observe-seconds`).
+  - **What it collects:** Permitted read traffic (`GET`, `HEAD`, parsed GraphQL queries), plus unexecuted **declarations** for forms (actions, methods, upload types, named fields, constraints) and literal GraphQL queries/mutations extracted from loaded same-origin frontend modules.
+  - **Guardrails & caps:** Blocks GraphQL mutations, unknown `POST`s, and write methods before sending; never submits forms or collects input values/hidden tokens; blocks off-site navigation, disables service workers after login, and does not connect routed WebSockets. Fixed inspection caps: 200 links/controls per state, 100 forms (100 fields each), and 30 frontend modules (1 MiB each, 8 MiB total). Truncation is reported in `exploration.json`. Bounded traversal is not proof of whole-site coverage (`GET` endpoints can still have server-side effects; custom widgets, persisted queries, and read-via-`POST` REST endpoints may be skipped).
+- **Offline HAR import (`--har`):** Run `poetry run website-client discover --har ./session.har --output ./captures/imported` to analyze an exported browser HAR offline (no browser opens, input file is untouched, `--auto` is not available).
+- **Capture limits:** Default 1,000 entries (`--max-entries` up to 10,000), 32 MiB HAR input, 1 MiB per captured body, and 8 MiB for downloaded schema probes. Authentication-related routes and GraphQL operations with inline literal values are omitted. Existing output directories are never overwritten, outputs use private file permissions, and `Ctrl+C` cancels and closes the browser.
+
+When discovery finishes, look in `captures/walk/`:
 
 | File | What to look for |
 | --- | --- |
-| `openapi-inferred-*.json` | REST paths, parameters and response shapes inferred from the requests you captured, when available. |
-| `operations.graphql` | Captured GraphQL queries and mutations that could be exported, when available. |
-| `manifest.json` | The saved discovery results used in step 3. |
+| `manifest.json` | Saved discovery bundle with API associations and hashes used in step 3. |
+| `discovery.json` | Observed routes, methods, named GraphQL operations, conflicts, and coverage gaps. |
+| `capture.har` | Sanitized HAR with headers, cookies, payload values, and query values removed or redacted. |
+| `openapi-inferred-*.json` / `openapi-downloaded-*.json` | Inferred OpenAPI 3.1 (requires review) or validated OpenAPI 3.0/3.1 definitions found in responses. |
+| `operations.graphql` / `operations-*.graphql` | Exported GraphQL operation documents (combined when non-conflicting, plus individual files). |
+| `graphql-schema-downloaded-*.graphql` | Validated GraphQL SDL converted from introspection or SDL responses. |
+| `self-discovery.json` / `exploration.json` | Schema probe outcomes (`--auto`/`--explore`) and visited pages, actions, blocked requests, and limits (`--explore`). |
 
 **3. Check what can be generated.** This reads the saved capture offline and reports the status of each API:
 
@@ -171,22 +182,35 @@ poetry install
 poetry run site-client --help
 ```
 
-**5. Make a signed-in read.** The generated project has its own README and Python package. For the CLI, pick a read from `site-client --help`. Run `poetry run site-client <operation> --help` using its name. If it takes arguments, put the fields shown in help into `input.json`.
+To generate directly from standalone definition files instead of a manifest, pass `--openapi ./openapi.json` (bundle external `$ref`s first; `openapi-python-client` warnings fail the build) or `--graphql-schema ./schema.graphql --operations ./operations.graphql` (accepts SDL or complete introspection JSON via `ariadne-codegen`). Each generated project is a standalone Python package with no runtime dependency on this generator; existing output directories are refused.
 
-From the generated directory, use this command pattern with your operation name and the API address shown during normalization. Omit `--input input.json` for a read with no inputs.
+**5. Make a signed-in read.** The generated project has its own README and Python package. Pick a read from `site-client --help` and check its JSON input fields with `poetry run site-client <operation> --help`.
 
-```text
+```sh
 poetry run site-client <operation> --url <api-url> --input input.json --login --login-url <website-sign-in-url>
 ```
 
-Sign in to the browser window and press **Enter** in the terminal. The client sends the read, prints the result, and closes the browser. This browser-login option starts a fresh session for each invocation.
+Omit `--input input.json` for a read with no inputs, and omit `--login-url` if sign-in and the API share the same URL. Inputs and write confirmations are validated before opening Chrome. Sign in, open the application page you normally use, and press **Enter** in the terminal; the client sends one request to the configured API origin and method, prints the result, and closes the temporary browser and profile (no saved auth state between runs, no automatic retries or redirects, 8 MiB request/response cap).
 
-## Other starting points
+- **Writes:** Pass `--confirm-write <operation>` with the exact operation name (REST `POST` operations are conservatively treated as writes).
+- **Session headers & pre-supplied auth:** Cookies stay in the temporary browser, and `Authorization` plus common CSRF headers for the API origin are observed automatically in memory. For other required headers (for example, `--session-header apollographql-client-name --session-header apollographql-client-version`), pass repeatable `--session-header HEADER_NAME` flags (names only, not values) and load the relevant page before pressing Enter. Alternatively, pass a JSON object of temporary headers via `--headers-stdin` instead of `--login` (never put credentials in CLI arguments or source files).
+- **Browser & output options:** Use `--browser chromium`, `--browser-path /absolute/path/to/browser`, or `--output NEW_FILE` to write JSON to a private file.
 
-- [Generate a login client from the dashboard](docs/browser-commands.md#sign-in-and-generate-a-client)
-- [Import a saved browser network recording](docs/browser-commands.md#use-an-existing-har-instead) or [supply your own API definition](docs/discovery-pipeline.md#connect-a-different-producer)
-- [Use a generated client](docs/browser-commands.md#run-a-generated-client) or [sign it in](docs/browser-commands.md#log-into-a-generated-client)
-- [Browser commands and limits](docs/browser-commands.md) · [Capture file format](docs/discovery-manifest-format.md)
+## One-step dashboard login (`website-client login`)
+
+For same-origin dashboard JSON reads, `website-client login` combines sign-in, capture, OpenAPI inference (requires Node 20+ and npm), and client generation in one command. It writes a working login-capable package before opening Chrome (defaulting to a new directory under `~/website-clients/` if `--output` is omitted), so retry works even if sign-in is interrupted or zero operations are discovered.
+
+```sh
+poetry run website-client login --url https://app.example.com --output my-login-client
+cd my-login-client && python3 -m venv .venv && . .venv/bin/activate
+python3 -m pip install -r requirements.txt
+login-client login
+```
+
+- **What it discovers:** Observes same-origin dashboard JSON reads after you press Enter, clicks at most one unambiguous enabled **Next** control when a single observed collection returns a list and continuation cursor (generating a cursor argument), and inspects dashboard links without visiting them for at most one eligible same-origin literal path (`read_linked_page`, skipping query strings, fragments, numeric/unique IDs, and account actions). Automatic pagination is skipped if the dashboard uses a service worker (use manual `discover` instead).
+- **Using & refreshing auth:** Sign-in state is saved in a private profile outside the generated package. Call `Client().<method>()` or `login-client <command>` directly, and rerun `login-client login` (or standalone `python3 client.py login`; pass `--url` for a specific login path) when the session expires. Pass `--profile DIR` at generation time and set `WEBSITE_CLIENT_PROFILE=DIR` to isolate accounts or test runs.
+
+More references: [Manifest pipeline](docs/discovery-pipeline.md) · [Capture file format](docs/discovery-manifest-format.md)
 
 ## Dependency management
 
