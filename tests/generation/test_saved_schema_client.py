@@ -191,6 +191,9 @@ def start_record_service(tmp_path):
             if self.path != API_PATH or cookie != SESSION_COOKIE:
                 self.send_error(403)
                 return
+            if body["query"] != QUERY:
+                self.send_error(400)
+                return
             response = graphql_sync(
                 schema,
                 body["query"],

@@ -295,4 +295,5 @@ def generate_bundle(source, output, name, identifier=None, allow_inferred=False)
             website=website,
             api_endpoint=target.endpoint if website else None,
             observed_request_styles=request_styles(original, target.endpoint) if website else None,
+            recorded_operations=tuple(artifacts[ref].content for ref in target.operation_artifacts) if website else (),
         )

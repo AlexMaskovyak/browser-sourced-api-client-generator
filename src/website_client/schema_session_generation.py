@@ -12,7 +12,7 @@ from .operation_generation import captured_request_metadata, public_scalar_type,
 from .operation_requests import RequestStyle
 
 
-def add_schema_saved_session(project, name, website, endpoint, document, request_styles):
+def add_schema_saved_session(project, name, website, endpoint, document, recorded_operations, request_styles):
     """Add the saved-session entry points without changing the explicit Ariadne SDK."""
     package = project.package_name
     module = project.directory / package
@@ -24,7 +24,11 @@ def add_schema_saved_session(project, name, website, endpoint, document, request
         operations = compile_operations((document,))
     except ValueError as error:
         raise BrowserError(str(error)) from None
+    recorded = recorded_contracts(recorded_operations)
     for operation in operations:
+        original = recorded.get(operation.name)
+        if original is not None and print_ast(parse(original.document)) == print_ast(parse(operation.document)):
+            operation = original
         metadata = project.operations[operation.name]
         style = request_styles.get(operation.name, RequestStyle())
         project.operations[operation.name] = captured_request_metadata(operation, style) | metadata
@@ -53,6 +57,18 @@ def add_schema_saved_session(project, name, website, endpoint, document, request
     init.write_text(source.replace("from .client import Client", "from ._saved_client import Client"))
     write_saved_session_files(project.directory, module, name, package, website, endpoint, public_ops, schema_queries=queries)
     return public_ops
+
+
+def recorded_contracts(documents):
+    """Keep original request text when its fragments can be compiled independently."""
+    if not documents:
+        return {}
+    try:
+        return {operation.name: operation for operation in compile_operations(documents)}
+    except ValueError:
+        # Schema normalization can resolve fragments spread across multiple
+        # imported documents. In that case use the validated combined document.
+        return {}
 
 
 def sdk_read_contract(method):

@@ -477,6 +477,7 @@ def generate(
     website=None,
     api_endpoint=None,
     observed_request_styles=None,
+    recorded_operations=(),
 ):
     """Generate a schema-backed client, then publish it into a new directory.
 
@@ -502,7 +503,7 @@ def generate(
             from .operation_generation import saved_session_documentation
             from .schema_session_generation import add_schema_saved_session
 
-            reads = add_schema_saved_session(project, name, website, api_endpoint, operations_source, observed_request_styles or {})
+            reads = add_schema_saved_session(project, name, website, api_endpoint, operations_source, recorded_operations, observed_request_styles or {})
             saved_session = saved_session_documentation(reads, package, name)
         write_project_readme(project, name, saved_session=saved_session, recorded_endpoint=lineage is not None, browser_login=bool(saved_session))
         report = write_generation_report(project, source, operations_source, lineage)
