@@ -30,7 +30,7 @@ class MessageRequestHandler(SiteRequestHandler):
     def do_GET(self):
         """Dispatch message reads, dashboard assets and sign-in pages for the fixture."""
         target = urlsplit(self.path)
-        if target.path == "/message":
+        if target.path == self.site.message_path:
             message_id = parse_qs(target.query).get(self.site.query_parameter, [None])[0]
             self.serve_message(message_id)
         elif target.path == "/app":
@@ -53,7 +53,7 @@ class MessageRequestHandler(SiteRequestHandler):
         if self.authenticated:
             self.site.counts["app"] += 1
             dashboard = Template((SITE_PAGES / "dashboard.html").read_text())
-            self.send_html(dashboard.substitute(query_parameter=self.site.query_parameter))
+            self.send_html(dashboard.substitute(query_parameter=self.site.query_parameter, message_path=self.site.message_path))
         else:
             self.redirect("/login")
 
@@ -76,6 +76,7 @@ class MessageRequestHandler(SiteRequestHandler):
                 "method": "GET",
                 "path": self.path,
                 "authenticated": self.authenticated,
+                "browser_fetch": self.headers.get("Sec-Fetch-Mode") is not None,
                 "status": status,
                 "body": body.copy(),
                 "content_encoding": content_encoding,
@@ -104,6 +105,7 @@ class MessageSite(Site):
         self.query_parameter = query_parameter
         self.gzip_json = gzip_json
         self.parent_domain_cookie = parent_domain_cookie
+        self.message_path = "/message"
         self.message_requests = []
         super().__init__(root, handler=MessageRequestHandler)
         if parent_domain_cookie:

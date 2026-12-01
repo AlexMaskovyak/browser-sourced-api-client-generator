@@ -21,7 +21,7 @@ def observe_natural_message(command, site):
     page = command.connection.page
     origin = site.url.rsplit("/", 1)[0]
     expected_message = dict(site.messages["m1"])
-    message_path = f"/message?{site.query_parameter}=m1"
+    message_path = f"{site.message_path}?{site.query_parameter}=m1"
     with page.expect_response(site.url) as dashboard_response, page.expect_response(origin + message_path) as message_response:
         complete_login(command, site)
 
@@ -180,7 +180,7 @@ def assert_single_message_request(
     assert len(new_requests) == 1, "Installed call must make exactly one backend request."
     actual_request = new_requests[0]
     assert actual_request["method"] == "GET"
-    assert actual_request["path"] == f"/message?{query_parameter}={message_id}"
+    assert actual_request["path"] == f"{site.message_path}?{query_parameter}={message_id}"
     assert actual_request["status"] == status, (
         f'{actual_request["method"]} {actual_request["path"]}: '
         f'expected HTTP {status}, received HTTP {actual_request["status"]}; '

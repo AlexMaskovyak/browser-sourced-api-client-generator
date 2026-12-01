@@ -362,3 +362,25 @@ Distinguish the one-step login workflow from OpenAPI generation from a
 manifest. Check that the generated OpenAPI README uses the recorded sign-in
 address and that an installed CLI and Python client read through a saved
 session after Chrome exits. Keep the available runtime modes unchanged.
+
+## Use the same saved-session workflow for recorded REST and GraphQL reads
+
+1. Reproduce the missing installed login and default read after generating an
+   OpenAPI package from a browser discovery manifest. Verify the subsequent
+   request against a synthetic HTTPS server.
+2. Carry the recorded website and selected API address to generation for each
+   backend. Keep upstream request builders and response types. Store sign-in
+   state outside the package and keep credentials scoped to the recorded
+   destination. A sign-in URL opens Chrome, while the API address is used by
+   the direct read.
+3. Verify the same installed login, argument-only CLI read and default Python
+   read for recorded REST and GraphQL. Retain explicit address inputs for
+   imports that have no recorded sign-in. Check older profiles and confirm
+   invalid or expired sign-in tells the caller how to renew it.
+4. Align the generated guides with the supported workflow. Run independent
+   installed-wheel checks and the relevant synthetic and live verification
+   before publishing.
+
+The generated CLI and Python API retire the live-tab refresh option. Explicit
+API address and credential inputs still work for callers that use their own
+configuration. The direct read never opens or refreshes a browser.
