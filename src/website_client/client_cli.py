@@ -164,7 +164,7 @@ def describe_operation_inputs(operation, function):
     )
 
 
-def add_operation_arguments(command):
+def add_operation_arguments(command, *, supports_handoff: bool):
     """Add runtime input, authentication, output and write-confirmation flags."""
     command.add_argument(
         "--url",
@@ -184,16 +184,28 @@ def add_operation_arguments(command):
     )
     command.add_argument(
         "--login-url",
-        help="Application URL for --browser-handoff, or sign-in URL for --login when it differs from --url.",
+        help=(
+            "Application URL for --browser-handoff, or sign-in URL for --login when it differs from --url."
+            if supports_handoff
+            else "Sign-in URL for --login when it differs from --url."
+        ),
     )
     command.add_argument(
         "--browser-handoff",
         action="store_true",
-        help="Use an existing signed-in Chrome tab, then read over HTTPS from Python. Requires --login-url and --profile.",
+        help=(
+            "Use an existing signed-in Chrome tab, then read over HTTPS from Python. Requires --login-url and --profile."
+            if supports_handoff
+            else argparse.SUPPRESS
+        ),
     )
     command.add_argument(
         "--profile",
-        help="Absolute Chrome user-data directory for --browser-handoff. Use the parent of Profile Path from chrome://version.",
+        help=(
+            "Absolute Chrome user-data directory for --browser-handoff. Use the parent of Profile Path from chrome://version."
+            if supports_handoff
+            else argparse.SUPPRESS
+        ),
     )
     command.add_argument(
         "--browser",
@@ -240,7 +252,7 @@ def build_parser(operations):
                 "the generated Python API."
             ),
         )
-        add_operation_arguments(command)
+        add_operation_arguments(command, supports_handoff=operation.get("browserHandoff", False))
     return parser, functions
 
 
@@ -249,14 +261,8 @@ def validate_execution_options(options, operation):
     if operation["write"] and options.confirm_write != options.operation:
         raise ValueError("This write requires --confirm-write " + options.operation)
     if options.browser_handoff:
-        if (
-            operation["kind"] != "graphql-operation"
-            or operation["write"]
-            or operation.get("httpMethod") != "POST"
-            or operation.get("variables")
-            or operation.get("download")
-        ):
-            raise ValueError("Browser handoff is read-only and requires a GraphQL POST query without variables or a download.")
+        if not operation.get("browserHandoff", False):
+            raise ValueError("Browser handoff is read-only and unavailable for this operation.")
         if not options.login_url or not options.profile:
             raise ValueError("Browser handoff requires --login-url and --profile.")
         if options.login or options.headers_stdin or options.browser or options.browser_path or options.session_header:

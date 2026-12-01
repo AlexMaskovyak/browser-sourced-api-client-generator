@@ -18,19 +18,19 @@ def login(url=WEBSITE, *, browser="chrome", browser_path=None):
     is_application = metadata.is_file()
     observer = None
     if is_application:
-        from .runtime_profile import GraphQLHeaderObserver, save_browser_profile, service_origin
+        from .runtime_profile import EndpointHeaderObserver, save_browser_profile, service_origin
         if service_origin(url) != service_origin(WEBSITE):
             raise BrowserError("Login URL must use the generated website origin.")
         endpoint = json.loads(metadata.read_text()).get("endpoint")
         if endpoint is not None:
-            observer = GraphQLHeaderObserver(WEBSITE, endpoint)
+            observer = EndpointHeaderObserver(WEBSITE, endpoint)
     observe_request = observer.observe if observer else None
     with BrowserSession(url, browser, browser_path, on_request=observe_request) as session:
         session.confirm_login()
         if observe_request is not None:
             session._page.remove_listener("request", observe_request)
         if is_application:
-            save_browser_profile(session._context, None, WEBSITE, graphql_headers=observer.saved() if observer else None)
+            save_browser_profile(session._context, None, WEBSITE, endpoint_headers=observer.saved() if observer else None)
         yield session
 
 

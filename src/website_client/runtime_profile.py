@@ -22,9 +22,11 @@ PROFILE_LOCK_TIMEOUT_SECONDS = 30
 ASCII_SPACE_CODEPOINT = 32
 AUTHENTICATION_REQUIRED = "authentication_required"
 LOGIN_REQUIRED_MESSAGE = "Run the installed client's login command."
-GRAPHQL_HEADER_NAMES = frozenset({"apollographql-client-name", "x-role-id"})
-MAX_GRAPHQL_HEADER_VALUE_BYTES = 4 * 1024
-_KEEP_GRAPHQL_HEADERS = object()
+SAVED_HEADER_NAMES = frozenset({"apollographql-client-name", "x-role-id"})
+MAX_SAVED_HEADER_VALUE_BYTES = 4 * 1024
+_KEEP_ENDPOINT_HEADERS = object()
+# Older installed clients use this field in the same private profile.
+PROFILE_ENDPOINT_HEADERS_KEY = "graphql_session"
 
 
 class ProfileError(ValueError):
@@ -58,8 +60,8 @@ def service_origin(url):
         raise ProfileError("invalid_service_origin") from None
 
 
-def graphql_endpoint(url):
-    """Return the HTTPS origin and exact path independently of GraphQL query parameters."""
+def endpoint_route(url: str) -> str:
+    """Return the HTTPS origin and exact path shared by requests to this endpoint."""
     origin = service_origin(url)
     if "\\" in url:
         raise ProfileError("invalid_service_origin")
@@ -103,14 +105,14 @@ def cookie_applies_to_host(cookie_domain: str, host: str) -> bool:
     return False
 
 
-class GraphQLHeaderObserver:
+class EndpointHeaderObserver:
     """Observe supported headers on ordinary API calls made by the sign-in website."""
 
-    def __init__(self, website, endpoint):
+    def __init__(self, website: str, endpoint: str):
         """Fix the allowed source and destination before browser navigation."""
         self._website_origin = service_origin(website)
         self._api_origin = service_origin(endpoint)
-        self._endpoint = graphql_endpoint(endpoint)
+        self._endpoint = endpoint_route(endpoint)
         self._values = {}
 
     def observe(self, request):
@@ -121,7 +123,7 @@ class GraphQLHeaderObserver:
             frame = request.frame
             if frame != frame.page.main_frame or service_origin(frame.url) != self._website_origin:
                 return
-            if graphql_endpoint(request.url) != self._endpoint:
+            if endpoint_route(request.url) != self._endpoint:
                 return
             headers = request.all_headers()
         except (PlaywrightError, ProfileError):
@@ -133,7 +135,7 @@ class GraphQLHeaderObserver:
             return
         if origin_header is not None and origin_header != self._website_origin.removesuffix(":443"):
             return
-        values = _graphql_header_values(headers)
+        values = _saved_header_values(headers)
         if values:
             # Keep the application identity and role from the same observed request.
             self._values = values
@@ -141,12 +143,12 @@ class GraphQLHeaderObserver:
     def saved(self):
         """Snapshot the observed values, leaving an empty session without saved headers."""
         if self._values:
-            return GraphQLProfileHeaders(self._endpoint, self._values)
+            return EndpointProfileHeaders(self._endpoint, self._values)
         return None
 
 
 @dataclass(frozen=True)
-class GraphQLProfileHeaders:
+class EndpointProfileHeaders:
     """Pair private application headers with their exact recorded API endpoint."""
 
     endpoint: str
@@ -154,8 +156,8 @@ class GraphQLProfileHeaders:
 
     def __post_init__(self):
         """Normalize the HTTPS route and copy only the supported header values."""
-        object.__setattr__(self, "endpoint", graphql_endpoint(self.endpoint))
-        object.__setattr__(self, "values", _graphql_header_values(self.values))
+        object.__setattr__(self, "endpoint", endpoint_route(self.endpoint))
+        object.__setattr__(self, "values", _saved_header_values(self.values))
 
     @classmethod
     def from_profile(cls, value):
@@ -168,7 +170,7 @@ class GraphQLProfileHeaders:
             return None
 
 
-def _graphql_header_values(headers):
+def _saved_header_values(headers):
     """Select the two supported names and reject values unsafe to send over HTTP."""
     if not isinstance(headers, dict):
         return {}
@@ -176,9 +178,9 @@ def _graphql_header_values(headers):
         name.lower(): value
         for name, value in headers.items()
         if isinstance(name, str)
-        and name.lower() in GRAPHQL_HEADER_NAMES
+        and name.lower() in SAVED_HEADER_NAMES
         and isinstance(value, str)
-        and 0 < len(value) <= MAX_GRAPHQL_HEADER_VALUE_BYTES
+        and 0 < len(value) <= MAX_SAVED_HEADER_VALUE_BYTES
         and value == value.strip(" ")
         and all(" " <= character <= "~" for character in value)
     }
@@ -217,11 +219,11 @@ class ProfileStore:
         """Read the private browser storage state without application headers."""
         return self._read()["storage_state"]
 
-    def load_graphql(self, endpoint):
+    def load_endpoint(self, endpoint):
         """Return storage state and any saved headers scoped to this exact HTTPS route."""
         profile = self._read()
-        saved = GraphQLProfileHeaders.from_profile(profile.get("graphql_session"))
-        headers = saved.values if saved is not None and saved.endpoint == graphql_endpoint(endpoint) else {}
+        saved = EndpointProfileHeaders.from_profile(profile.get(PROFILE_ENDPOINT_HEADERS_KEY))
+        headers = saved.values if saved is not None and saved.endpoint == endpoint_route(endpoint) else {}
         return profile["storage_state"], headers
 
     def _read(self):
@@ -241,21 +243,21 @@ class ProfileStore:
         except (KeyError, TypeError, json.JSONDecodeError):
             raise ProfileError("invalid_profile") from None
 
-    def save(self, state, *, graphql_headers=_KEEP_GRAPHQL_HEADERS):
+    def save(self, state, *, endpoint_headers=_KEEP_ENDPOINT_HEADERS):
         """Atomically store scoped state, keeping saved headers during cookie renewal."""
         previous = {}
         if self.path.exists() or self.path.is_symlink():
             previous = self._read()
-        if graphql_headers is _KEEP_GRAPHQL_HEADERS:
-            graphql_headers = GraphQLProfileHeaders.from_profile(previous.get("graphql_session"))
+        if endpoint_headers is _KEEP_ENDPOINT_HEADERS:
+            endpoint_headers = EndpointProfileHeaders.from_profile(previous.get(PROFILE_ENDPOINT_HEADERS_KEY))
         host = urlsplit(self.origin).hostname
         state = {
             "cookies": [cookie for cookie in state.get("cookies", []) if cookie_applies_to_host(cookie.get("domain", ""), host)],
             "origins": [item for item in state.get("origins", []) if service_origin(item["origin"]) == self.origin],
         }
         profile = {"version": 1, "origin": self.origin, "storage_state": state}
-        if graphql_headers is not None and graphql_headers.values:
-            profile["graphql_session"] = {"endpoint": graphql_headers.endpoint, "headers": graphql_headers.values}
+        if endpoint_headers is not None and endpoint_headers.values:
+            profile[PROFILE_ENDPOINT_HEADERS_KEY] = {"endpoint": endpoint_headers.endpoint, "headers": endpoint_headers.values}
         descriptor, temporary = tempfile.mkstemp(prefix=".state-", dir=self.root)
         try:
             with os.fdopen(descriptor, "w") as stream:
@@ -268,7 +270,7 @@ class ProfileStore:
                 os.unlink(temporary)
 
 
-def save_browser_profile(context, directory, endpoint, *, graphql_headers=None):
+def save_browser_profile(context, directory, endpoint, *, endpoint_headers=None):
     """Replace the saved session and its application headers after explicit login."""
     with ProfileStore(endpoint, directory).locked() as store:
-        store.save(context.storage_state(), graphql_headers=graphql_headers)
+        store.save(context.storage_state(), endpoint_headers=endpoint_headers)

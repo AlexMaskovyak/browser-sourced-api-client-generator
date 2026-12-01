@@ -12,9 +12,9 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from website_client.public_runtime import OperationError, ProfileTransport
 from website_client.runtime_profile import (
-    MAX_GRAPHQL_HEADER_VALUE_BYTES,
-    GraphQLHeaderObserver,
-    GraphQLProfileHeaders,
+    MAX_SAVED_HEADER_VALUE_BYTES,
+    EndpointHeaderObserver,
+    EndpointProfileHeaders,
     ProfileError,
     ProfileStore,
     save_browser_profile,
@@ -28,7 +28,7 @@ HEADERS = {"apollographql-client-name": "fixture-client", "x-role-id": "fixture-
 
 def test_observer_accepts_only_supported_headers_at_the_recorded_api_path():
     """A different GraphQL query from the application can supply only the two selected headers."""
-    observer = GraphQLHeaderObserver(WEBSITE, ENDPOINT)
+    observer = EndpointHeaderObserver(WEBSITE, ENDPOINT)
     observer.observe(
         request(
             document="https://app.example.test:443/landing",
@@ -50,7 +50,7 @@ def test_observer_accepts_only_supported_headers_at_the_recorded_api_path():
 
 def test_observer_never_combines_headers_from_separate_requests():
     """A later request with a different app identity cannot inherit an earlier request's role."""
-    observer = GraphQLHeaderObserver(WEBSITE, ENDPOINT)
+    observer = EndpointHeaderObserver(WEBSITE, ENDPOINT)
     for headers in (HEADERS, {"Apollographql-Client-Name": "next-client"}):
         observer.observe(request(headers=headers))
 
@@ -74,7 +74,7 @@ def test_observer_never_combines_headers_from_separate_requests():
 )
 def test_observer_ignores_requests_outside_the_recorded_scope(document, destination, resource, method):
     """A similar URL, different source, navigation or preflight cannot supply login headers."""
-    observer = GraphQLHeaderObserver(WEBSITE, ENDPOINT)
+    observer = EndpointHeaderObserver(WEBSITE, ENDPOINT)
     observer.observe(request(document=document, destination=destination, resource=resource, method=method))
 
     assert observer.saved() is None
@@ -83,7 +83,7 @@ def test_observer_ignores_requests_outside_the_recorded_scope(document, destinat
 @pytest.mark.parametrize("origin", ["null", "https://other.example.test", "https://app.example.test:444", None])
 def test_observer_requires_the_browser_origin_on_cross_origin_requests(origin):
     """An opaque, wrong or unavailable browser Origin cannot supply cross-origin API headers."""
-    observer = GraphQLHeaderObserver(WEBSITE, ENDPOINT)
+    observer = EndpointHeaderObserver(WEBSITE, ENDPOINT)
     observer.observe(request(origin=origin))
 
     assert observer.saved() is None
@@ -93,7 +93,7 @@ def test_observer_requires_the_browser_origin_on_cross_origin_requests(origin):
 def test_observer_accepts_missing_browser_origin_only_for_same_origin_requests(origin, retained):
     """An ordinary same-origin GET may omit Origin, while an opaque or mismatched Origin is rejected."""
     same_origin_endpoint = "https://app.example.test/graphql"
-    observer = GraphQLHeaderObserver(WEBSITE, same_origin_endpoint)
+    observer = EndpointHeaderObserver(WEBSITE, same_origin_endpoint)
     observer.observe(request(destination=same_origin_endpoint, origin=origin, method="GET"))
 
     assert (observer.saved() is not None) is retained
@@ -101,14 +101,14 @@ def test_observer_accepts_missing_browser_origin_only_for_same_origin_requests(o
 
 def test_observer_ignores_child_frames_and_redirected_requests():
     """A same-URL child frame or redirect cannot supply the approved main document's headers."""
-    observer = GraphQLHeaderObserver(WEBSITE, ENDPOINT)
+    observer = EndpointHeaderObserver(WEBSITE, ENDPOINT)
     observer.observe(request(main_frame=False))
     observer.observe(request(redirected=True))
 
     assert observer.saved() is None
 
 
-@pytest.mark.parametrize("value", ["", " padded ", "role\nother", "role\x00", "münchen", "a" * (MAX_GRAPHQL_HEADER_VALUE_BYTES + 1), 42])
+@pytest.mark.parametrize("value", ["", " padded ", "role\nother", "role\x00", "münchen", "a" * (MAX_SAVED_HEADER_VALUE_BYTES + 1), 42])
 def test_profile_discards_invalid_header_values_without_dropping_cookies(tmp_path, value):
     """A malformed stored value cannot be replayed while valid cookies remain loadable."""
     with ProfileStore(WEBSITE, tmp_path / "profile").locked() as store:
@@ -117,7 +117,7 @@ def test_profile_discards_invalid_header_values_without_dropping_cookies(tmp_pat
         profile["graphql_session"] = {"endpoint": ENDPOINT, "headers": {"x-role-id": value, "authorization": "ignored"}}
         store.path.write_text(json.dumps(profile))
 
-        assert store.load_graphql(ENDPOINT) == (STATE, {})
+        assert store.load_endpoint(ENDPOINT) == (STATE, {})
 
 
 def test_profile_refresh_preserves_exact_scope_and_explicit_login_discards_old_headers(tmp_path):
@@ -133,26 +133,26 @@ def test_profile_refresh_preserves_exact_scope_and_explicit_login_discards_old_h
     root = tmp_path / "profile"
     with ProfileStore(WEBSITE, root).locked() as store:
         store.save(STATE)
-        assert store.load_graphql(ENDPOINT) == (STATE, {})
+        assert store.load_endpoint(ENDPOINT) == (STATE, {})
 
-        store.save(STATE, graphql_headers=GraphQLProfileHeaders(ENDPOINT, HEADERS))
+        store.save(STATE, endpoint_headers=EndpointProfileHeaders(ENDPOINT, HEADERS))
         store.save(STATE)
-        assert store.load_graphql(ENDPOINT + "?operationName=ReadRecords") == (STATE, HEADERS)
-        assert store.load_graphql(ENDPOINT + "/alternate") == (STATE, {})
-        assert store.load_graphql("https://another.example.test/graphql") == (STATE, {})
+        assert store.load_endpoint(ENDPOINT + "?operationName=ReadRecords") == (STATE, HEADERS)
+        assert store.load_endpoint(ENDPOINT + "/alternate") == (STATE, {})
+        assert store.load_endpoint("https://another.example.test/graphql") == (STATE, {})
         assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
 
     save_browser_profile(BrowserContext(), root, WEBSITE)
 
     with ProfileStore(WEBSITE, root).locked() as store:
-        assert store.load_graphql(ENDPOINT) == (STATE, {})
+        assert store.load_endpoint(ENDPOINT) == (STATE, {})
 
 
 def test_missing_profile_directs_the_caller_to_explicit_login(tmp_path):
     """A missing saved profile names the installed login command before any read."""
     with ProfileStore(WEBSITE, tmp_path / "profile").locked() as store:
         with pytest.raises(ProfileError, match="authentication_required: Run the installed client's login command") as failure:
-            store.load_graphql(ENDPOINT)
+            store.load_endpoint(ENDPOINT)
     assert failure.value.code == "authentication_required"
 
 

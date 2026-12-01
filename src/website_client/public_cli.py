@@ -43,7 +43,7 @@ def build_parser(operations, legacy):
         commands.add_parser(
             name,
             add_help=False,
-            help="Upstream endpoint command; use its --help for inputs.",
+            help="Call an explicitly supplied API address. Requires --url.",
         )
     commands.add_parser(
         "login",

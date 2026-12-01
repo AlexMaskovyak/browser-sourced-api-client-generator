@@ -63,6 +63,11 @@ class BoundOperation:
             raise ValueError("Mutation requests cannot use GET.")
 
 
+def supports_browser_handoff(operation: Operation, method: str, *, downloads_file: bool) -> bool:
+    """Return whether the explicit attachment can match one complete browser request."""
+    return operation.kind == "query" and method == "POST" and not operation.variables and not downloads_file
+
+
 def validate_post_fields(fields):
     """Require a unique standard-field tuple containing the query before any request."""
     if (
@@ -245,7 +250,7 @@ class OperationClient:
         """Validate one operation, send it once and reject partial GraphQL results."""
         bound = self._operations[name]
         operation = bound.operation
-        if self._handoff is not None and (operation.kind != "query" or operation.variables or bound.method != "POST" or bound.download is not None):
+        if self._handoff is not None and not supports_browser_handoff(operation, bound.method, downloads_file=bound.download is not None):
             raise ValueError("Browser handoff is read-only and requires a GraphQL POST query without variables or a download.")
         variables = validate_variables(operation, arguments)
         if bound.download is not None:
@@ -285,12 +290,12 @@ class OperationClient:
                 from playwright.sync_api import sync_playwright
 
                 from .public_runtime import ProfileTransport
-                from .runtime_profile import AUTHENTICATION_REQUIRED, LOGIN_REQUIRED_MESSAGE, ProfileStore, graphql_endpoint
+                from .runtime_profile import AUTHENTICATION_REQUIRED, LOGIN_REQUIRED_MESSAGE, ProfileStore, endpoint_route
 
                 store = ProfileStore(self._website, self._profile)
                 stack.enter_context(store.locked())
-                if operation.kind == "query" and graphql_endpoint(str(request.url)) == graphql_endpoint(self._recorded_endpoint):
-                    state, saved_headers = store.load_graphql(self._recorded_endpoint)
+                if operation.kind == "query" and endpoint_route(str(request.url)) == endpoint_route(self._recorded_endpoint):
+                    state, saved_headers = store.load_endpoint(self._recorded_endpoint)
                     request.headers.update(saved_headers)
                 else:
                     state = store.load()

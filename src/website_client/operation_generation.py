@@ -13,6 +13,7 @@ from .discovery_manifest.records import Kind, Manifest, Service
 from .generation import GeneratedProject, package_name_for, publish_tree, render_template, write_json, write_project_readme, write_runtime_files
 from .operation_contracts import compile_operations
 from .operation_requests import RequestMethod, RequestStyle, request_styles
+from .operation_runtime import supports_browser_handoff
 
 
 def operation_docstring(operation, download=False):
@@ -90,6 +91,7 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
             "requestStyleObserved": style.observed,
             "postFields": list(style.post_fields),
             "write": operation.write,
+            "browserHandoff": supports_browser_handoff(operation, style.method.value, downloads_file=style.download is not None),
             "document": operation.document,
             "variables": [asdict(item) for item in operation.variables],
             "description": "Captured GraphQL " + operation.kind + "; complete schema not required.",
@@ -209,7 +211,7 @@ def handoff_documentation(operations, metadata, package, command):
     """Show both installed entry points using the first operation eligible for handoff."""
     for operation in operations:
         item = metadata[operation.name]
-        if operation.kind != "query" or operation.variables or item["httpMethod"] != "POST" or "download" in item:
+        if not item["browserHandoff"]:
             continue
         return render_template("graphql_handoff_readme.md.tmpl", package=package, command=command, operation=operation.name, method=operation.method)
     return ""
