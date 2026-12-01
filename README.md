@@ -510,7 +510,8 @@ arguments come from the observed traffic or supplied definitions.
 | --- | --- | --- |
 | Dashboard JSON read from `website-client login` | Import `Client` from `login_client`. Pass keyword arguments to its methods or named flags to the CLI, as in `get-message --message-id m2`. | Uses the saved private profile for the website. Explicit `login-client login` renews it. |
 | Dashboard `read_linked_page` | Use the CLI command in the generated README with the site's origin. | Opens a fresh browser for each read when you pass `--login`. |
-| OpenAPI or GraphQL from `website-client generate` | Call the generated SDK from Python or use the project's CLI with the API URL and a JSON input file. | Supply runtime credentials in Python. The CLI can open a temporary browser or accept headers on standard input. |
+| Captured API read with [saved-session support](#use-a-saved-session-for-a-captured-read) | Pass operation arguments to `Client()` methods or as named CLI flags. | Run the installed client's `login` command, then read after Chrome closes. |
+| OpenAPI or GraphQL client that asks for an API address | Call the generated SDK from Python or use the project's CLI with the API URL and a JSON input file. | Supply runtime credentials in Python. The CLI can open a temporary browser or accept headers on standard input. |
 
 ### Install and inspect a generated package
 
@@ -531,10 +532,54 @@ arguments come from the observed traffic or supplied definitions.
    source delivery also supports `python -m pip install .` in a Python environment. The one-step
    login package has the [installation instructions in Quick start](#quick-start).
 
+### Use a saved session for a captured read
+
+Use this procedure if the installed client's top-level help lists `login` with
+“renew the private profile” and labels your operation “Reads remote data.” If
+the command's help asks for an API URL, see [Sign in for one operation](#sign-in-for-one-operation).
+
+1. From the generated package directory, run the installed `login` command.
+   This example uses the `site-client` name from [Generate from a discovery
+   manifest](#generate-from-a-discovery-manifest). Substitute your package's
+   command name if you chose a different one.
+
+   ```sh
+   poetry run site-client login
+   ```
+
+   The client opens the recorded website. Complete sign-in and MFA, return to
+   the signed-in site, then press **Enter** in the terminal. You can finish
+   without opening the screen you recorded. The client saves the session in a
+   private local profile outside the package and closes Chrome. It reports
+   `{"authentication": "user-confirmed", "sessionClosed": true}`. The next
+   step checks whether the API accepts that session.
+
+2. Pick the read from `poetry run site-client --help` and use that read's
+   `--help` to find its arguments. For example, a captured GraphQL query
+   named `ReadRecords` with no arguments can expose this command:
+
+   ```sh
+   poetry run site-client read-records
+   ```
+
+   For that same example, start `poetry run python` from the generated package
+   directory and run:
+
+   ```python
+   from site_client import Client
+
+   print(Client().read_records())
+   ```
+
+   Both calls use the saved session and recorded API address to fetch the
+   current records without opening Chrome. Supply only the read's arguments.
+   If the call reports `authentication_required`, run `login` again and
+   retry the read.
+
 ### Call an operation on the command line
 
-For a client built from a definition or manifest, save the fields shown by the operation's help as a
-JSON object. For the OpenAPI fixture, `get_item` accepts the integer `item_id`.
+For a command that takes `--input`, save the fields shown by its help as a JSON object. For the
+OpenAPI fixture, `get_item` accepts the integer `item_id`.
 
 ```json
 {"item_id": 7}
@@ -605,9 +650,10 @@ In application code, pass temporary request headers from your credential provide
 `headers` argument. OpenAPI modules expose `sync` for the parsed result and `sync_detailed` for
 status, headers and content. Use `response.content` to save a downloaded REST PDF after checking its
 status. A schema-backed GraphQL client exposes Ariadne Codegen methods with generated models. A
-client built from operation documents alone exposes named methods on `Client(url=..., headers=...)`
-with JSON dictionaries for ordinary responses. See `operations/` for the documents and
-`help(Client)` for their Python arguments.
+client built from operation documents exposes named methods that return JSON dictionaries for
+ordinary responses. Use `Client()` for a [read with saved-session support](#use-a-saved-session-for-a-captured-read)
+or pass `url` and `headers` when supplying the connection yourself. See `operations/` for the
+documents and `help(Client)` for their Python arguments.
 
 ### Sign in for one operation
 
