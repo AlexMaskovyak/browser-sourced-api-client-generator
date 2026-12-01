@@ -6,10 +6,11 @@ from contextlib import ExitStack
 from importlib.resources import files
 
 import httpx
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 from .http_response import decoded_response
-from .runtime_profile import ProfileStore, service_origin
+from .runtime_profile import AUTHENTICATION_REQUIRED, LOGIN_REQUIRED_MESSAGE, ProfileStore, service_origin
 
 REQUEST_TIMEOUT_MILLISECONDS = 30_000
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -20,7 +21,9 @@ class OperationError(RuntimeError):
 
     def __init__(self, code, status=None):
         """Attach an optional HTTP status to a credential-free error code."""
-        super().__init__(code + (f" (HTTP {status})" if status is not None else ""))
+        self.code = code
+        self.diagnostic = code + (f" (HTTP {status})" if status is not None else "")
+        super().__init__(f"{self.diagnostic}: {LOGIN_REQUIRED_MESSAGE}" if code == AUTHENTICATION_REQUIRED else self.diagnostic)
         self.http_status = status
 
 
@@ -43,24 +46,29 @@ class ProfileTransport(httpx.BaseTransport):
             if name.lower() not in {"host", "cookie", "content-length", "connection", "accept-encoding", "transfer-encoding"}
         }
         body = request.read()
-        response = self.context.fetch(
-            str(request.url),
-            method=request.method,
-            headers=headers or None,
-            data=body or None,
-            max_redirects=0,
-            timeout=REQUEST_TIMEOUT_MILLISECONDS,
-        )
         try:
-            length = response.headers.get("content-length")
-            if length and int(length) > MAX_RESPONSE_BYTES:
-                raise OperationError("response_too_large")
-            content = response.body()
-            if len(content) > MAX_RESPONSE_BYTES:
-                raise OperationError("response_too_large")
-            return decoded_response(request, response.status, response.headers_array, content)
-        finally:
-            response.dispose()
+            response = self.context.fetch(
+                str(request.url),
+                method=request.method,
+                headers=headers or None,
+                data=body or None,
+                max_redirects=0,
+                timeout=REQUEST_TIMEOUT_MILLISECONDS,
+            )
+            try:
+                length = response.headers.get("content-length")
+                if length and int(length) > MAX_RESPONSE_BYTES:
+                    raise OperationError("response_too_large")
+                content = response.body()
+                if len(content) > MAX_RESPONSE_BYTES:
+                    raise OperationError("response_too_large")
+                return decoded_response(request, response.status, response.headers_array, content)
+            finally:
+                response.dispose()
+        except PlaywrightError:
+            # Playwright's call log can include private request headers.
+            pass
+        raise OperationError("request_failed") from None
 
 
 class PublicClient:
@@ -95,7 +103,7 @@ class PublicClient:
             response = module.sync_detailed(client=client, **arguments)
             status_code = int(response.status_code)
             if status_code in {401, 403} or 300 <= status_code < 400:
-                raise OperationError("authentication_required", status_code)
+                raise OperationError(AUTHENTICATION_REQUIRED, status_code)
             if status_code == 404:
                 raise OperationError("not_found", status_code)
             if not 200 <= status_code < 300:

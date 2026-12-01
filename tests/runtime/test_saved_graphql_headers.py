@@ -1,0 +1,211 @@
+"""Saved GraphQL headers persist only within the recorded application and API scope."""
+
+import json
+import stat
+import traceback
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+from website_client.public_runtime import OperationError, ProfileTransport
+from website_client.runtime_profile import (
+    MAX_GRAPHQL_HEADER_VALUE_BYTES,
+    GraphQLHeaderObserver,
+    GraphQLProfileHeaders,
+    ProfileError,
+    ProfileStore,
+    save_browser_profile,
+)
+
+WEBSITE = "https://app.example.test/home"
+ENDPOINT = "https://api.example.test/graphql"
+STATE = {"cookies": [], "origins": []}
+HEADERS = {"apollographql-client-name": "fixture-client", "x-role-id": "fixture-role"}
+
+
+def test_observer_accepts_only_supported_headers_at_the_recorded_api_path():
+    """A different GraphQL query from the application can supply only the two selected headers."""
+    observer = GraphQLHeaderObserver(WEBSITE, ENDPOINT)
+    observer.observe(
+        request(
+            document="https://app.example.test:443/landing",
+            destination=ENDPOINT + "?operationName=Landing",
+            headers={
+                "ApolloGraphQL-Client-Name": HEADERS["apollographql-client-name"],
+                "X-Role-Id": HEADERS["x-role-id"],
+                "Authorization": "ignored",
+                "Cookie": "ignored",
+            },
+        )
+    )
+
+    saved = observer.saved()
+
+    assert saved.values == HEADERS
+    assert all(value not in repr(saved) for value in HEADERS.values())
+
+
+def test_observer_never_combines_headers_from_separate_requests():
+    """A later request with a different app identity cannot inherit an earlier request's role."""
+    observer = GraphQLHeaderObserver(WEBSITE, ENDPOINT)
+    for headers in (HEADERS, {"Apollographql-Client-Name": "next-client"}):
+        observer.observe(request(headers=headers))
+
+    assert observer.saved().values == {"apollographql-client-name": "next-client"}
+
+
+@pytest.mark.parametrize(
+    ("document", "destination", "resource", "method"),
+    [
+        ("http://app.example.test/landing", ENDPOINT, "fetch", "POST"),
+        ("https://app.example.test:444/landing", ENDPOINT, "fetch", "POST"),
+        ("https://other.example.test/landing", ENDPOINT, "fetch", "POST"),
+        (WEBSITE, "http://api.example.test/graphql", "fetch", "POST"),
+        (WEBSITE, "https://api.example.test:444/graphql", "fetch", "POST"),
+        (WEBSITE, "https://other.example.test/graphql", "fetch", "POST"),
+        (WEBSITE, ENDPOINT + "/", "fetch", "POST"),
+        (WEBSITE, "https://api.example.test/other?operationName=Landing", "fetch", "POST"),
+        (WEBSITE, ENDPOINT, "document", "POST"),
+        (WEBSITE, ENDPOINT, "fetch", "OPTIONS"),
+    ],
+)
+def test_observer_ignores_requests_outside_the_recorded_scope(document, destination, resource, method):
+    """A similar URL, different source, navigation or preflight cannot supply login headers."""
+    observer = GraphQLHeaderObserver(WEBSITE, ENDPOINT)
+    observer.observe(request(document=document, destination=destination, resource=resource, method=method))
+
+    assert observer.saved() is None
+
+
+@pytest.mark.parametrize("origin", ["null", "https://other.example.test", "https://app.example.test:444", None])
+def test_observer_requires_the_browser_origin_on_cross_origin_requests(origin):
+    """An opaque, wrong or unavailable browser Origin cannot supply cross-origin API headers."""
+    observer = GraphQLHeaderObserver(WEBSITE, ENDPOINT)
+    observer.observe(request(origin=origin))
+
+    assert observer.saved() is None
+
+
+@pytest.mark.parametrize(("origin", "retained"), [(None, True), ("null", False), ("https://other.example.test", False)])
+def test_observer_accepts_missing_browser_origin_only_for_same_origin_requests(origin, retained):
+    """An ordinary same-origin GET may omit Origin, while an opaque or mismatched Origin is rejected."""
+    same_origin_endpoint = "https://app.example.test/graphql"
+    observer = GraphQLHeaderObserver(WEBSITE, same_origin_endpoint)
+    observer.observe(request(destination=same_origin_endpoint, origin=origin, method="GET"))
+
+    assert (observer.saved() is not None) is retained
+
+
+def test_observer_ignores_child_frames_and_redirected_requests():
+    """A same-URL child frame or redirect cannot supply the approved main document's headers."""
+    observer = GraphQLHeaderObserver(WEBSITE, ENDPOINT)
+    observer.observe(request(main_frame=False))
+    observer.observe(request(redirected=True))
+
+    assert observer.saved() is None
+
+
+@pytest.mark.parametrize("value", ["", " padded ", "role\nother", "role\x00", "münchen", "a" * (MAX_GRAPHQL_HEADER_VALUE_BYTES + 1), 42])
+def test_profile_discards_invalid_header_values_without_dropping_cookies(tmp_path, value):
+    """A malformed stored value cannot be replayed while valid cookies remain loadable."""
+    with ProfileStore(WEBSITE, tmp_path / "profile").locked() as store:
+        store.save(STATE)
+        profile = json.loads(store.path.read_text())
+        profile["graphql_session"] = {"endpoint": ENDPOINT, "headers": {"x-role-id": value, "authorization": "ignored"}}
+        store.path.write_text(json.dumps(profile))
+
+        assert store.load_graphql(ENDPOINT) == (STATE, {})
+
+
+def test_profile_refresh_preserves_exact_scope_and_explicit_login_discards_old_headers(tmp_path):
+    """Cookie refresh preserves an exact endpoint's headers and a fresh login replaces them."""
+
+    class BrowserContext:
+        """Supply an empty storage state for a different confirmed browser session."""
+
+        def storage_state(self):
+            """Return this confirmed browser session's scoped storage state."""
+            return STATE
+
+    root = tmp_path / "profile"
+    with ProfileStore(WEBSITE, root).locked() as store:
+        store.save(STATE)
+        assert store.load_graphql(ENDPOINT) == (STATE, {})
+
+        store.save(STATE, graphql_headers=GraphQLProfileHeaders(ENDPOINT, HEADERS))
+        store.save(STATE)
+        assert store.load_graphql(ENDPOINT + "?operationName=ReadRecords") == (STATE, HEADERS)
+        assert store.load_graphql(ENDPOINT + "/alternate") == (STATE, {})
+        assert store.load_graphql("https://another.example.test/graphql") == (STATE, {})
+        assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
+
+    save_browser_profile(BrowserContext(), root, WEBSITE)
+
+    with ProfileStore(WEBSITE, root).locked() as store:
+        assert store.load_graphql(ENDPOINT) == (STATE, {})
+
+
+def test_missing_profile_directs_the_caller_to_explicit_login(tmp_path):
+    """A missing saved profile names the installed login command before any read."""
+    with ProfileStore(WEBSITE, tmp_path / "profile").locked() as store:
+        with pytest.raises(ProfileError, match="authentication_required: Run the installed client's login command") as failure:
+            store.load_graphql(ENDPOINT)
+    assert failure.value.code == "authentication_required"
+
+
+@pytest.mark.parametrize("error_type", [PlaywrightError, PlaywrightTimeoutError])
+def test_profile_request_failure_hides_playwright_header_log(error_type):
+    """A Playwright call log can expose private headers, so callers receive only a fixed diagnostic."""
+    private_role = "synthetic-private-role"
+
+    class BrowserContext:
+        """Simulate Playwright including outgoing headers in a failed call log."""
+
+        def fetch(self, _url, **options):
+            """Raise a driver's error containing the sent role value."""
+            raise error_type(f"Call log: x-role-id: {options['headers']['x-role-id']}")
+
+    transport = ProfileTransport(BrowserContext(), ENDPOINT, allowed_methods=("POST",))
+    request = httpx.Request("POST", ENDPOINT, headers={"x-role-id": private_role})
+
+    with pytest.raises(OperationError, match="^request_failed$") as failure:
+        transport.handle_request(request)
+
+    assert private_role not in "".join(traceback.format_exception(failure.value))
+    assert failure.value.__context__ is None
+    assert failure.value.__cause__ is None
+
+
+def request(
+    *,
+    document=WEBSITE,
+    destination=ENDPOINT,
+    resource="fetch",
+    method="POST",
+    headers=HEADERS,
+    origin="https://app.example.test",
+    main_frame=True,
+    redirected=False,
+):
+    """Model only the Playwright request attributes used by the passive observer."""
+    frame = SimpleNamespace(url=document)
+    frame.page = SimpleNamespace(main_frame=frame if main_frame else object())
+    outgoing = dict(headers)
+    if origin is not None:
+        outgoing["origin"] = origin
+
+    def all_headers():
+        """Return the outgoing request headers, including browser-managed Origin."""
+        return outgoing
+
+    return SimpleNamespace(
+        resource_type=resource,
+        method=method,
+        url=destination,
+        frame=frame,
+        redirected_from=object() if redirected else None,
+        all_headers=all_headers,
+    )

@@ -23,10 +23,12 @@ UNSET = object()
 class OperationError(RuntimeError):
     """Safe diagnostics without server messages, bodies or credential values."""
 
-    def __init__(self, message, *, http_status=None):
+    def __init__(self, message, *, http_status=None, code=None):
         """Keep the supplied safe message and optional HTTP status for caller inspection."""
         super().__init__(message)
         self.http_status = http_status
+        self.code = code
+        self.diagnostic = code or message
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +191,7 @@ class OperationClient:
             raise ValueError("Input must use a boolean write permission.")
         package = type(self).__module__.rpartition(".")[0]
         self._website = None
+        self._recorded_endpoint = None
         self._profile = profile
         self._use_profile = False
         if url is None:
@@ -197,6 +200,7 @@ class OperationClient:
                 raise ValueError("Supply the service URL when this package has no recorded website profile.")
             public_metadata = json.loads(public_file.read_text())
             url = public_metadata["endpoint"]
+            self._recorded_endpoint = url
             self._website = public_metadata["website"]
             self._use_profile = headers is None and http_client is None and not browser_handoff
         parsed = urlsplit(url)
@@ -281,11 +285,15 @@ class OperationClient:
                 from playwright.sync_api import sync_playwright
 
                 from .public_runtime import ProfileTransport
-                from .runtime_profile import ProfileStore
+                from .runtime_profile import AUTHENTICATION_REQUIRED, LOGIN_REQUIRED_MESSAGE, ProfileStore, graphql_endpoint
 
                 store = ProfileStore(self._website, self._profile)
                 stack.enter_context(store.locked())
-                state = store.load()
+                if operation.kind == "query" and graphql_endpoint(str(request.url)) == graphql_endpoint(self._recorded_endpoint):
+                    state, saved_headers = store.load_graphql(self._recorded_endpoint)
+                    request.headers.update(saved_headers)
+                else:
+                    state = store.load()
                 playwright = stack.enter_context(sync_playwright())
                 request_context = playwright.request.new_context(storage_state=state, ignore_https_errors=False)
                 stack.callback(request_context.dispose)
@@ -303,7 +311,11 @@ class OperationClient:
                 client = stack.enter_context(httpx.Client(transport=transport, follow_redirects=False))
             response = stack.enter_context(closing(client.send(request, stream=True, follow_redirects=False)))
             if self._use_profile and (response.status_code in {401, 403} or 300 <= response.status_code < 400):
-                raise OperationError("authentication_required", http_status=response.status_code)
+                raise OperationError(
+                    f"{AUTHENTICATION_REQUIRED}: {LOGIN_REQUIRED_MESSAGE}",
+                    http_status=response.status_code,
+                    code=AUTHENTICATION_REQUIRED,
+                )
             if not 200 <= response.status_code < 300:
                 raise OperationError(
                     "Endpoint returned a non-success status; no automatic retry occurred.",

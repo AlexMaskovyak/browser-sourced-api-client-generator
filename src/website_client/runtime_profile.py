@@ -6,22 +6,34 @@ import os
 import stat
 import tempfile
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from filelock import FileLock
 from platformdirs import user_state_path
+from playwright.sync_api import Error as PlaywrightError
 
 # A profile contains browser credentials; limit reads and serialize renewals so
 # concurrent calls cannot replace each other's refreshed state.
 MAX_PROFILE_BYTES = 8 * 1024 * 1024
 PROFILE_LOCK_TIMEOUT_SECONDS = 30
 ASCII_SPACE_CODEPOINT = 32
+AUTHENTICATION_REQUIRED = "authentication_required"
+LOGIN_REQUIRED_MESSAGE = "Run the installed client's login command."
+GRAPHQL_HEADER_NAMES = frozenset({"apollographql-client-name", "x-role-id"})
+MAX_GRAPHQL_HEADER_VALUE_BYTES = 4 * 1024
+_KEEP_GRAPHQL_HEADERS = object()
 
 
 class ProfileError(ValueError):
     """A bounded profile diagnostic safe to display."""
+
+    def __init__(self, code):
+        """Keep the profile error code available while explaining how to sign in."""
+        self.code = self.diagnostic = code
+        super().__init__(f"{code}: {LOGIN_REQUIRED_MESSAGE}" if code == AUTHENTICATION_REQUIRED else code)
 
 
 def service_origin(url):
@@ -31,8 +43,8 @@ def service_origin(url):
         if (
             parsed.scheme != "https"
             or not parsed.hostname
-            or parsed.username
-            or parsed.password
+            or parsed.username is not None
+            or parsed.password is not None
             or parsed.fragment
             or any(ord(c) <= ASCII_SPACE_CODEPOINT for c in url)
         ):
@@ -40,9 +52,18 @@ def service_origin(url):
         host = parsed.hostname.lower()
         if ":" in host:
             host = "[" + host + "]"
-        return f"https://{host}:{parsed.port or 443}"
+        port = parsed.port
+        return f"https://{host}:{port if port is not None else 443}"
     except (ValueError, TypeError):
         raise ProfileError("invalid_service_origin") from None
+
+
+def graphql_endpoint(url):
+    """Return the HTTPS origin and exact path independently of GraphQL query parameters."""
+    origin = service_origin(url)
+    if "\\" in url:
+        raise ProfileError("invalid_service_origin")
+    return origin + (urlsplit(url).path or "/")
 
 
 def profile_directory(endpoint, directory=None):
@@ -82,6 +103,87 @@ def cookie_applies_to_host(cookie_domain: str, host: str) -> bool:
     return False
 
 
+class GraphQLHeaderObserver:
+    """Observe supported headers on ordinary API calls made by the sign-in website."""
+
+    def __init__(self, website, endpoint):
+        """Fix the allowed source and destination before browser navigation."""
+        self._website_origin = service_origin(website)
+        self._api_origin = service_origin(endpoint)
+        self._endpoint = graphql_endpoint(endpoint)
+        self._values = {}
+
+    def observe(self, request):
+        """Keep only bounded application header values from the specified HTTPS route."""
+        if request.resource_type not in ("fetch", "xhr") or request.method not in ("GET", "POST") or request.redirected_from is not None:
+            return
+        try:
+            frame = request.frame
+            if frame != frame.page.main_frame or service_origin(frame.url) != self._website_origin:
+                return
+            if graphql_endpoint(request.url) != self._endpoint:
+                return
+            headers = request.all_headers()
+        except (PlaywrightError, ProfileError):
+            return
+
+        # A sandboxed document can have a matching URL and an opaque browser origin.
+        origin_header = headers.get("origin")
+        if origin_header is None and self._website_origin != self._api_origin:
+            return
+        if origin_header is not None and origin_header != self._website_origin.removesuffix(":443"):
+            return
+        values = _graphql_header_values(headers)
+        if values:
+            # Keep the application identity and role from the same observed request.
+            self._values = values
+
+    def saved(self):
+        """Snapshot the observed values, leaving an empty session without saved headers."""
+        if self._values:
+            return GraphQLProfileHeaders(self._endpoint, self._values)
+        return None
+
+
+@dataclass(frozen=True)
+class GraphQLProfileHeaders:
+    """Pair private application headers with their exact recorded API endpoint."""
+
+    endpoint: str
+    values: dict[str, str] = field(repr=False)
+
+    def __post_init__(self):
+        """Normalize the HTTPS route and copy only the supported header values."""
+        object.__setattr__(self, "endpoint", graphql_endpoint(self.endpoint))
+        object.__setattr__(self, "values", _graphql_header_values(self.values))
+
+    @classmethod
+    def from_profile(cls, value):
+        """Read optional metadata without rejecting older cookie-only profiles."""
+        if not isinstance(value, dict):
+            return None
+        try:
+            return cls(value["endpoint"], value["headers"])
+        except (KeyError, ProfileError):
+            return None
+
+
+def _graphql_header_values(headers):
+    """Select the two supported names and reject values unsafe to send over HTTP."""
+    if not isinstance(headers, dict):
+        return {}
+    return {
+        name.lower(): value
+        for name, value in headers.items()
+        if isinstance(name, str)
+        and name.lower() in GRAPHQL_HEADER_NAMES
+        and isinstance(value, str)
+        and 0 < len(value) <= MAX_GRAPHQL_HEADER_VALUE_BYTES
+        and value == value.strip(" ")
+        and all(" " <= character <= "~" for character in value)
+    }
+
+
 class ProfileStore:
     """Lock the load, request and atomic credential renewal as one operation."""
 
@@ -112,7 +214,18 @@ class ProfileStore:
             yield self
 
     def load(self):
-        """Read bounded private storage state, rejecting missing, malformed or foreign-origin profiles."""
+        """Read the private browser storage state without application headers."""
+        return self._read()["storage_state"]
+
+    def load_graphql(self, endpoint):
+        """Return storage state and any saved headers scoped to this exact HTTPS route."""
+        profile = self._read()
+        saved = GraphQLProfileHeaders.from_profile(profile.get("graphql_session"))
+        headers = saved.values if saved is not None and saved.endpoint == graphql_endpoint(endpoint) else {}
+        return profile["storage_state"], headers
+
+    def _read(self):
+        """Read a bounded private profile, rejecting missing, malformed or foreign-origin state."""
         try:
             private_path(self.path)
             if self.path.stat().st_size > MAX_PROFILE_BYTES:
@@ -120,28 +233,33 @@ class ProfileStore:
             value = json.loads(self.path.read_text())
             if value["origin"] != self.origin:
                 raise ProfileError("profile_origin_mismatch")
-            return value["storage_state"]
+            if not isinstance(value["storage_state"], dict):
+                raise ProfileError("invalid_profile")
+            return value
         except FileNotFoundError:
-            raise ProfileError("authentication_required") from None
+            raise ProfileError(AUTHENTICATION_REQUIRED) from None
         except (KeyError, TypeError, json.JSONDecodeError):
             raise ProfileError("invalid_profile") from None
 
-    def save(self, state):
-        """Atomically replace state after retaining only cookies and storage for this origin."""
+    def save(self, state, *, graphql_headers=_KEEP_GRAPHQL_HEADERS):
+        """Atomically store scoped state, keeping saved headers during cookie renewal."""
+        previous = {}
         if self.path.exists() or self.path.is_symlink():
-            self.load()
+            previous = self._read()
+        if graphql_headers is _KEEP_GRAPHQL_HEADERS:
+            graphql_headers = GraphQLProfileHeaders.from_profile(previous.get("graphql_session"))
         host = urlsplit(self.origin).hostname
         state = {
             "cookies": [cookie for cookie in state.get("cookies", []) if cookie_applies_to_host(cookie.get("domain", ""), host)],
             "origins": [item for item in state.get("origins", []) if service_origin(item["origin"]) == self.origin],
         }
+        profile = {"version": 1, "origin": self.origin, "storage_state": state}
+        if graphql_headers is not None and graphql_headers.values:
+            profile["graphql_session"] = {"endpoint": graphql_headers.endpoint, "headers": graphql_headers.values}
         descriptor, temporary = tempfile.mkstemp(prefix=".state-", dir=self.root)
         try:
             with os.fdopen(descriptor, "w") as stream:
-                json.dump(
-                    {"version": 1, "origin": self.origin, "storage_state": state},
-                    stream,
-                )
+                json.dump(profile, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, self.path)
@@ -150,7 +268,7 @@ class ProfileStore:
                 os.unlink(temporary)
 
 
-def save_browser_profile(context, directory, endpoint):
-    """Save only a fresh, explicitly confirmed login session for this origin."""
+def save_browser_profile(context, directory, endpoint, *, graphql_headers=None):
+    """Replace the saved session and its application headers after explicit login."""
     with ProfileStore(endpoint, directory).locked() as store:
-        store.save(context.storage_state())
+        store.save(context.storage_state(), graphql_headers=graphql_headers)

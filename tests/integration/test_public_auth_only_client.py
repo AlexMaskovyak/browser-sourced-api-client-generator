@@ -1,9 +1,13 @@
 """Installed clients sign in once via login, close Chrome, and run normalized Python and CLI reads without URLs."""
 
+import http.server
 import json
 import os
+import ssl
 import subprocess
-from contextlib import closing
+import threading
+from contextlib import closing, contextmanager
+from string import Template
 from uuid import uuid4
 
 import pytest
@@ -15,6 +19,9 @@ pytestmark = pytest.mark.skipif(not DOCKER_CHROMIUM.is_file(), reason="Requires 
 FIXTURES = REPOSITORY / "tests" / "fixtures"
 RECORDS_VIEW = "/records"
 API_PATH = "/record-api?operationName=ReadRecords"
+LANDING_PATH = "/record-api?operationName=Landing"
+CLIENT_NAME = "fixture-records"
+READ_BODY = {"operationName": "ReadRecords", "variables": {}, "query": "query ReadRecords { records { id } }"}
 
 
 def test_installed_python_and_cli_read_fresh_records_after_mfa_login_without_visiting_read_view(installed_public_client, tmp_path):
@@ -48,6 +55,64 @@ def test_installed_python_and_cli_read_fresh_records_after_mfa_login_without_vis
         assert receipt["browser"] is False, "Expected the generated Python client, not Chrome, to send the API request"
         assert receipt["body"]["operationName"] == "ReadRecords"
         assert receipt["ids"] == fresh_ids
+
+
+@pytest.mark.parametrize("interface", ["python", "cli"])
+def test_installed_read_uses_app_headers_observed_at_recorded_api_origin(interface, tmp_path, monkeypatch):
+    """Each installed interface returns fresh records with one HTTPS POST after login observes the API headers during landing."""
+    prepare_installed_client_environment(tmp_path, monkeypatch)
+    with header_protected_records_site(tmp_path) as site:
+        assert site.app_origin != site.api_origin
+        installed = capture_and_install_record_client(site, tmp_path, wait_for_landing=True)
+
+        (capture_receipt,) = site.read_receipts
+        assert capture_receipt == expected_cross_origin_read(site, browser=True)
+        assert site.record_visits == 1
+        captured_role = site.role
+        assert captured_role not in (tmp_path / "capture/manifest.json").read_text()
+
+        site.counts = dict.fromkeys(site.counts, 0)
+        site.record_visits = 0
+        site.read_receipts.clear()
+        site.landing_receipts.clear()
+        site.api_requests.clear()
+        profile = tmp_path / "private-profile"
+        run_installed_login(installed / "bin/record-client", site, profile, wait_for_landing=True)
+
+        assert site.counts == {"password": 1, "mfa": 1, "app": 1}
+        assert site.record_visits == 0
+        assert site.read_receipts == [], "Login must not request the recorded GraphQL query"
+        assert site.role != captured_role, "The installed login must supply a new session role"
+        assert site.api_requests == [("OPTIONS", LANDING_PATH), ("POST", LANDING_PATH)]
+        (landing_receipt,) = site.landing_receipts
+        assert landing_receipt == {
+            "origin": site.app_origin,
+            "client_name": CLIENT_NAME,
+            "role": site.role,
+            "status": 200,
+        }
+
+        site.records = [{"id": f"{interface}-z-{uuid4().hex}"}, {"id": f"{interface}-a-{uuid4().hex}"}]
+        expected_records = {"records": site.records.copy()}
+        requests_before = len(site.api_requests)
+
+        result = run_installed_read(installed, interface, profile, tmp_path)
+
+        assert site.api_requests[requests_before:] == [("POST", API_PATH)], "Expected one direct request at the recorded API origin"
+        (receipt,) = site.read_receipts
+        assert receipt["method"] == "POST"
+        assert receipt["authenticated"] is True, "The saved session cookie must reach the recorded API"
+        assert receipt["browser"] is False, "The installed call must work after Chrome closes"
+        assert receipt["status"] == 200, (
+            f"Recorded API returned HTTP {receipt['status']} "
+            f"(client header present={receipt['client_name'] is not None}, role header present={receipt['role'] is not None})"
+        )
+        assert receipt == expected_cross_origin_read(site, browser=False)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(result.stdout) == expected_records
+        assert site.counts == {"password": 1, "mfa": 1, "app": 1}
+        assert site.record_visits == 0
+        assert site.landing_receipts == [landing_receipt]
 
 
 def test_installed_client_succeeds_when_read_view_is_removed_after_generation(installed_public_client, tmp_path):
@@ -92,23 +157,9 @@ def test_installed_python_and_cli_report_expired_auth_without_reopening_chrome(i
 @pytest.fixture
 def installed_public_client(tmp_path, monkeypatch):
     """Capture a read from a separate view during discovery and install its generated wheel in isolation."""
-    monkeypatch.syspath_prepend(str(REPOSITORY / "docker"))
-    monkeypatch.setenv("HOME", str(tmp_path))
-    from test_login import install_generated_wheel
-
+    prepare_installed_client_environment(tmp_path, monkeypatch)
     with auth_only_records_site(tmp_path) as site:
-        capture = tmp_path / "capture"
-        project = tmp_path / "generated"
-        capture_record_read(site, capture)
-        subprocess.run(
-            ["website-client", "generate", "--manifest", str(capture / "manifest.json"), "--name", "record-client", "--output", str(project)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        monkeypatch.delenv("PYTHONPATH", raising=False)
-        installed = tmp_path / "installed"
-        install_generated_wheel(project, installed)
+        installed = capture_and_install_record_client(site, tmp_path)
 
         site.records = [{"id": "fresh-z"}, {"id": "fresh-a"}]
         site.api_receipts.clear()
@@ -118,7 +169,32 @@ def installed_public_client(tmp_path, monkeypatch):
         yield site, installed
 
 
-def capture_record_read(site, output):
+def prepare_installed_client_environment(tmp_path, monkeypatch):
+    """Use the Docker browser and isolate browser state and imports from the host."""
+    monkeypatch.syspath_prepend(str(REPOSITORY / "docker"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+
+
+def capture_and_install_record_client(site, tmp_path, *, wait_for_landing=False):
+    """Generate from the site's captured read and install its wheel in an independent environment."""
+    from test_login import install_generated_wheel
+
+    capture = tmp_path / "capture"
+    project = tmp_path / "generated"
+    capture_record_read(site, capture, wait_for_landing=wait_for_landing)
+    subprocess.run(
+        ["website-client", "generate", "--manifest", str(capture / "manifest.json"), "--name", "record-client", "--output", str(project)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    installed = tmp_path / "installed"
+    install_generated_wheel(project, installed)
+    return installed
+
+
+def capture_record_read(site, output, *, wait_for_landing=False):
     """Run normal discovery, sign in through MFA, and open the read view once so discovery captures the query."""
     from terminal_command import Command, eventually
     from test_login import complete_login
@@ -129,6 +205,8 @@ def capture_record_read(site, output):
         eventually(command.ready)
         command.connect()
         complete_login(command, site)
+        if wait_for_landing:
+            command.connection.page.locator("#landing").filter(has_text="ready").wait_for()
         os.write(command.terminal, b"\n")
         eventually(lambda: capture_started(command))
         page = command.connection.page
@@ -147,7 +225,7 @@ def capture_started(command):
     return "Capture started" in command.output
 
 
-def run_installed_login(executable, site, profile):
+def run_installed_login(executable, site, profile, *, wait_for_landing=False):
     """Sign in once through record-client login without URL flags and verify Chrome closes cleanly."""
     from terminal_command import Command, eventually
     from test_login import complete_login
@@ -158,6 +236,8 @@ def run_installed_login(executable, site, profile):
         eventually(command.ready)
         command.connect()
         complete_login(command, site)
+        if wait_for_landing:
+            command.connection.page.locator("#landing").filter(has_text="ready").wait_for()
         os.write(command.terminal, b"\n")
         assert command.wait() == 0, command.output
         command.cleanup_verified()
@@ -247,3 +327,165 @@ def auth_only_records_site(tmp_path):
     site.record_visits = 0
     site.disable_read_view = False
     return closing(site)
+
+
+@contextmanager
+def header_protected_records_site(tmp_path):
+    """Serve the signed-in app and captured API on separately bound HTTPS origins."""
+    from fixture_site import Site
+
+    with closing(Site(tmp_path, handler=header_protected_app_handler())) as site:
+        site.app_origin = site.url.removesuffix("/app")
+        site.role = None
+        site.records = [{"id": "before-generation"}]
+        site.record_visits = 0
+        site.landing_receipts = []
+        site.read_receipts = []
+        site.api_requests = []
+        api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), header_protected_api_handler())
+        api.site = site
+        site.api_origin = f"https://127.0.0.1:{api.server_port}"
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(tmp_path / "server.crt", tmp_path / "server.key")
+        api.socket = context.wrap_socket(api.socket, server_side=True)
+        worker = threading.Thread(target=api.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield site
+        finally:
+            api.shutdown()
+            api.server_close()
+            worker.join()
+
+
+def header_protected_app_handler():
+    """Serve the normal sign-in forms and app-origin pages that use the separate API."""
+    from fixture_site import SiteRequestHandler
+
+    class HeaderProtectedAppHandler(SiteRequestHandler):
+        """Issue a fresh cookie and associated app-selected role on each successful MFA."""
+
+        def redirect(self, path, cookie=None):
+            """Rotate the fixture session and its role before returning the MFA success redirect."""
+            if path == "/app" and cookie:
+                self.site.secrets["cookie"] = uuid4().hex
+                self.site.role = f"reader-{uuid4().hex}"
+                cookie = "session=" + self.site.secrets["cookie"]
+            return super().redirect(path, cookie)
+
+        def do_GET(self):
+            """Serve the ordinary signed-in landing and the separate recorded read view."""
+            if not self.authenticated or self.path not in {"/app", RECORDS_VIEW, "/header-protected-records.js"}:
+                return super().do_GET()
+            if self.path == "/header-protected-records.js":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript")
+                self.end_headers()
+                self.wfile.write((FIXTURES / "header-protected-records.js").read_bytes())
+                return
+
+            if self.path == "/app":
+                self.site.counts["app"] += 1
+                view = "landing"
+            else:
+                self.site.record_visits += 1
+                view = "records"
+            template = Template((FIXTURES / "header-protected-records.html").read_text())
+            self.send_html(template.substitute(view=view, api_origin=self.site.api_origin, role=self.site.role))
+
+    return HeaderProtectedAppHandler
+
+
+def header_protected_api_handler():
+    """Authorize fixture queries only when the request has the cookie and current app headers."""
+    from fixture_site import SiteRequestHandler
+
+    class HeaderProtectedApiHandler(SiteRequestHandler):
+        """Allow ordinary credentialed browser CORS and record the requests received by the API."""
+
+        def do_GET(self):
+            """Reject and record unexpected HTTP GETs at the API origin."""
+            self.site.api_requests.append((self.command, self.path))
+            self.send_error(405)
+
+        def do_OPTIONS(self):
+            """Permit the app's normal CORS preflight for the two known GraphQL operations."""
+            self.site.api_requests.append((self.command, self.path))
+            if self.path not in {LANDING_PATH, API_PATH} or self.headers.get("Origin") != self.site.app_origin:
+                return self.send_error(403)
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", self.site.app_origin)
+            self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Access-Control-Allow-Methods", "POST")
+            self.send_header("Access-Control-Allow-Headers", "content-type, apollographql-client-name, x-role-id, x-fixture-trace")
+            self.end_headers()
+
+        def do_POST(self):
+            """Return the current records and log the exact operation, auth context and outcome."""
+            self.site.api_requests.append((self.command, self.path))
+            if self.path not in {LANDING_PATH, API_PATH}:
+                return self.send_error(404)
+
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            origin = self.headers.get("Origin")
+            client_name = self.headers.get("apollographql-client-name")
+            role = self.headers.get("x-role-id")
+            if not self.authenticated:
+                status = 401
+            elif client_name != CLIENT_NAME or role != self.site.role:
+                status = 403
+            else:
+                status = 200
+
+            if self.path == LANDING_PATH:
+                self.site.landing_receipts.append({"origin": origin, "client_name": client_name, "role": role, "status": status})
+                data = {"landing": "ready"}
+            else:
+                if status == 200 and body != READ_BODY:
+                    status = 400
+                data = {"records": self.site.records}
+                self.site.read_receipts.append(
+                    {
+                        "method": self.command,
+                        "url": f"{self.site.api_origin}{self.path}",
+                        "authenticated": self.authenticated,
+                        "browser": self.headers.get("Sec-Fetch-Mode") == "cors",
+                        "origin": origin,
+                        "body": body,
+                        "content_type": self.headers.get("Content-Type"),
+                        "client_name": client_name,
+                        "role": role,
+                        "trace": self.headers.get("x-fixture-trace"),
+                        "status": status,
+                        "data": data if status == 200 else None,
+                    }
+                )
+
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            if origin == self.site.app_origin:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Access-Control-Allow-Credentials", "true")
+            self.end_headers()
+            response = {"data": data} if status == 200 else {"errors": [{"message": "Fixture API rejected the request"}]}
+            self.wfile.write(json.dumps(response).encode())
+
+    return HeaderProtectedApiHandler
+
+
+def expected_cross_origin_read(site, *, browser):
+    """Describe the exact browser or installed request and the current independent backend data."""
+    return {
+        "method": "POST",
+        "url": site.api_origin + API_PATH,
+        "authenticated": True,
+        "browser": browser,
+        "origin": site.app_origin if browser else None,
+        "body": READ_BODY,
+        "content_type": "application/json",
+        "client_name": CLIENT_NAME,
+        "role": site.role,
+        "trace": "browser-only" if browser else None,
+        "status": 200,
+        "data": {"records": site.records},
+    }

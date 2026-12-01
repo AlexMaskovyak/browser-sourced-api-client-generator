@@ -160,6 +160,8 @@ class BrowserSession:
         browser_path=None,
         on_event=None,
         block_service_workers=False,
+        *,
+        on_request=None,
     ):
         """Validate the website and executable and stage ownership of a temporary browser.
 
@@ -178,6 +180,7 @@ class BrowserSession:
         self._cancelled = False
         self._on_event = on_event
         self._block_service_workers = block_service_workers
+        self._on_request = on_request
 
     def __repr__(self):
         """Return a fixed session description without URLs or authentication state."""
@@ -216,6 +219,8 @@ class BrowserSession:
             if self._on_event:
                 self._connection.on_event = self._on_event
                 self._connection.call("Network.enable")
+            if self._on_request is not None:
+                self._page.on("request", self._on_request)
 
             self._page.goto(
                 self._url,

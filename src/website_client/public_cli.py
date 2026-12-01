@@ -77,10 +77,15 @@ def main(args=None):
         print(json.dumps(serialize(result)))
         return 0
     except Exception as error:
-        from .runtime_profile import ProfileError
+        from .runtime_profile import AUTHENTICATION_REQUIRED, ProfileError
 
-        message = str(error) if isinstance(error, ProfileError) or type(error).__name__ == "OperationError" else "request_failed"
-        print(json.dumps({"error": message}), file=sys.stderr)
+        details = {"error": "request_failed"}
+        if isinstance(error, ProfileError) or type(error).__name__ == "OperationError":
+            details["error"] = str(error)
+            if getattr(error, "code", None) == AUTHENTICATION_REQUIRED:
+                details["error"] = error.diagnostic
+                details["next_step"] = f"Run {parser.prog} login."
+        print(json.dumps(details), file=sys.stderr)
         return 1
 
 
