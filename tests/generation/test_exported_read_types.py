@@ -52,12 +52,19 @@ def test_openapi_saved_read_keeps_published_parameter_help_and_response_type(tmp
 
     monkeypatch.syspath_prepend(str(output))
     client = importlib.import_module("rest_typing_client").Client
+    constructor_hints = get_type_hints(client.__init__)
+    constructor_help = inspect.getdoc(client.__init__)
     method = client.get_record
     hints = get_type_hints(method)
     signature = inspect.signature(method)
     help_text = inspect.getdoc(method)
     sdk_method = importlib.import_module("rest_typing_client.api.default.get_record").sync_detailed
     expected_response = get_args(get_type_hints(sdk_method)["return"])[0]
+
+    assert type(None) in get_args(constructor_hints["profile"])
+    assert constructor_hints["return"] is type(None)
+    assert constructor_help is not None
+    assert "profile: Private saved-session directory." in constructor_help
 
     assert help_text is not None
     assert "z_last" in help_text and optional_description in help_text

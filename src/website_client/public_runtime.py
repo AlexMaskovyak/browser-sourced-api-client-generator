@@ -5,6 +5,7 @@ import json
 from collections.abc import Iterable, Mapping
 from contextlib import ExitStack
 from importlib.resources import files
+from os import PathLike
 
 import httpx
 from playwright.sync_api import APIRequestContext
@@ -118,8 +119,12 @@ class OpenAPIProfileTransport(ProfileTransport):
 class PublicClient:
     """Use this package's recorded service and a private machine login profile."""
 
-    def __init__(self, *, profile=None):
-        """Keep an optional private profile directory for later calls without reading credentials."""
+    def __init__(self, *, profile: str | PathLike[str] | None = None) -> None:
+        """Use the recorded service and read credentials only when an operation runs.
+
+        Args:
+            profile: Private saved-session directory. Omit to use the configured profile.
+        """
         self._profile = profile
 
     def _execute(self, name: str, arguments: Mapping[str, object]) -> object:
