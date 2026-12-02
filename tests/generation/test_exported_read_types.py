@@ -39,7 +39,12 @@ def test_openapi_saved_read_keeps_published_parameter_help_and_response_type(tmp
     response_content = record_operation["responses"]["200"]["content"]["application/json"]
     # A published response model can share the SDK's omission type name.
     response_schema = response_content["schema"]
-    definition["components"] = {"schemas": {"Unset": response_schema}}
+    definition["components"] = {
+        "schemas": {
+            "Unset": response_schema,
+            "UnsetModel": {"type": "object", "properties": {"status": {"type": "string"}}},
+        },
+    }
     response_content["schema"] = {"$ref": "#/components/schemas/Unset"}
     output = tmp_path / "generated"
 
@@ -58,7 +63,10 @@ def test_openapi_saved_read_keeps_published_parameter_help_and_response_type(tmp
     assert "z_last" in help_text and optional_description in help_text
     assert "a_first" in help_text and required_description in help_text
     assert hints["return"] == expected_response
-    assert expected_response.__name__ == "Unset"
+    omitted_argument = signature.parameters["z_last"].default
+    assert expected_response is not type(omitted_argument)
+    parsed_record = expected_response.from_dict({"id": "7"})
+    assert parsed_record.to_dict() == {"id": "7"}
     assert hints["a_first"] is int
     assert signature.parameters["a_first"].default is inspect.Parameter.empty
     assert_omittable_type(signature, hints, "z_last", {str})

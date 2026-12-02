@@ -19,6 +19,7 @@ from typing import Any
 import tomlkit
 from graphql import build_schema, parse, print_ast, validate
 from graphql.language.ast import OperationDefinitionNode
+from openapi_python_client.strings import ClassName
 
 from .browser import BrowserError
 from .definitions import graphql_schema, openapi_document, openapi_operations, read_document
@@ -201,11 +202,44 @@ def openapi_generator_input(spec):
     return prepared
 
 
-def generate_openapi_project(stage, name, package, source):
+def openapi_class_overrides(spec: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Give an OpenAPI model a unique Python name if it shadows the omission sentinel.
+
+    Args:
+        spec: Validated OpenAPI definition passed to the upstream generator.
+
+    Returns:
+        Class-name overrides keyed by the upstream generator's normalized names.
+    """
+    schemas = spec.get("components", {}).get("schemas", {})
+    model_names = {ClassName(schema_name, "field_") for schema_name in schemas}
+    if "Unset" not in model_names:
+        return {}
+
+    # Endpoint modules import the omission sentinel under the name Unset.
+    replacement_name = "UnsetModel"
+    suffix = 2
+    while replacement_name in model_names:
+        replacement_name = f"UnsetModel{suffix}"
+        suffix += 1
+    return {"Unset": {"class_name": replacement_name}}
+
+
+def generate_openapi_project(stage: Path, name: str, package: str, source: str) -> GeneratedProject:
     """Run openapi-python-client and inspect its SDK in private staging.
 
     Reject backend warnings and disable post-generation shell hooks. Publication
-    is the caller's responsibility after metadata extraction succeeds."""
+    is the caller's responsibility after metadata extraction succeeds.
+
+    Args:
+        stage: Private workspace for the prepared definition and generated project.
+        name: Distribution name passed to the upstream generator.
+        package: Import name for the generated Python package.
+        source: OpenAPI document as JSON or YAML.
+
+    Returns:
+        Staged SDK and its operation metadata.
+    """
     spec = openapi_document(source)
     definition_path = stage / "openapi.json"
     configuration_path = stage / "config.json"
@@ -216,6 +250,7 @@ def generate_openapi_project(stage, name, package, source):
         {
             "project_name_override": name,
             "package_name_override": package,
+            "class_overrides": openapi_class_overrides(spec),
             # The wrapper supplies its own runtime; no shell hooks are needed.
             "post_hooks": [],
         },
