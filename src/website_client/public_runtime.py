@@ -2,10 +2,12 @@
 
 import importlib
 import json
+from collections.abc import Iterable, Mapping
 from contextlib import ExitStack
 from importlib.resources import files
 
 import httpx
+from playwright.sync_api import APIRequestContext
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
@@ -19,8 +21,13 @@ MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 class OperationError(RuntimeError):
     """A bounded failure with no credentials or response body."""
 
-    def __init__(self, code, status=None):
-        """Attach an optional HTTP status to a credential-free error code."""
+    def __init__(self, code: str, status: int | None = None) -> None:
+        """Attach an optional HTTP status to a credential-free error code.
+
+        Args:
+            code: Fixed error code safe to display.
+            status: HTTP response status when the server returned one.
+        """
         self.code = code
         self.diagnostic = code + (f" (HTTP {status})" if status is not None else "")
         super().__init__(f"{self.diagnostic}: {LOGIN_REQUIRED_MESSAGE}" if code == AUTHENTICATION_REQUIRED else self.diagnostic)
@@ -30,14 +37,24 @@ class OperationError(RuntimeError):
 class ProfileTransport(httpx.BaseTransport):
     """Let Playwright manage the cookie jar without starting a browser."""
 
-    def __init__(self, context, endpoint, *, allowed_methods=("GET",)):
-        """Use an existing Playwright request context for one validated HTTPS origin."""
+    def __init__(self, context: APIRequestContext, endpoint: str, *, allowed_methods: Iterable[str] = ("GET",)) -> None:
+        """Use an existing Playwright request context for one validated HTTPS origin.
+
+        Args:
+            context: Playwright HTTP request context holding the private cookie jar.
+            endpoint: HTTPS address whose origin may receive requests.
+            allowed_methods: HTTP methods the transport is allowed to send.
+        """
         self.context = context
         self.origin = service_origin(endpoint)
         self.allowed_methods = frozenset(allowed_methods)
 
-    def handle_request(self, request):
-        """Forward one same-origin request without redirects and return a size-bounded HTTPX response."""
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        """Forward one same-origin request without redirects and return a size-bounded HTTPX response.
+
+        Args:
+            request: HTTPX request to validate and send through the cookie jar.
+        """
         if request.method not in self.allowed_methods or service_origin(str(request.url)) != self.origin:
             raise OperationError("request_outside_supported_scope")
         headers = {
@@ -74,14 +91,23 @@ class ProfileTransport(httpx.BaseTransport):
 class OpenAPIProfileTransport(ProfileTransport):
     """Keep saved-session REST requests inside the selected API base path."""
 
-    def __init__(self, context, endpoint):
-        """Keep the base path with a trailing slash to check complete path segments."""
+    def __init__(self, context: APIRequestContext, endpoint: str) -> None:
+        """Keep the base path with a trailing slash to check complete path segments.
+
+        Args:
+            context: Playwright HTTP request context holding the private cookie jar.
+            endpoint: HTTPS API base address, including the allowed path prefix.
+        """
         super().__init__(context, endpoint)
         path = httpx.URL(endpoint).raw_path
         self.base_path = path if path.endswith(b"/") else path + b"/"
 
-    def handle_request(self, request):
-        """Reject paths that leave the recorded API before Playwright sends cookies."""
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        """Reject paths that leave the recorded API before Playwright sends cookies.
+
+        Args:
+            request: HTTPX request whose path must stay under the saved API base.
+        """
         path = request.url.raw_path.partition(b"?")[0]
         decoded_segments = request.url.path.replace("\\", "/").split("/")
         if not path.startswith(self.base_path) or {".", ".."}.intersection(decoded_segments):
@@ -96,8 +122,13 @@ class PublicClient:
         """Keep an optional private profile directory for later calls without reading credentials."""
         self._profile = profile
 
-    def _execute(self, name, arguments):
-        """Call a recorded SDK read under the profile lock and save refreshed state on success."""
+    def _execute(self, name: str, arguments: Mapping[str, object]) -> object:
+        """Call a recorded SDK read under the profile lock and save refreshed state on success.
+
+        Args:
+            name: Recorded public Python method name.
+            arguments: Keyword values to pass to the upstream OpenAPI request method.
+        """
         metadata = json.loads(files(__package__).joinpath("_public.json").read_text())
         website = metadata["website"]
         endpoint = metadata.get("apiBaseUrl", website)

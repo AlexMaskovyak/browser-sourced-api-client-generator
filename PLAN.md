@@ -384,3 +384,21 @@ session after Chrome exits. Keep the available runtime modes unchanged.
 The generated CLI and Python API retire the live-tab refresh option. Explicit
 API address and credential inputs still work for callers that use their own
 configuration. The direct read never opens or refreshes a browser.
+
+## Make generated Python clients usable from an IDE
+
+1. Generate OpenAPI and GraphQL packages and check that exported signatures
+   communicate the accepted inputs, defaults, and return types.
+2. Carry parameter descriptions into the generated method docstrings. Use
+   the upstream definition or captured declaration as the source. Keep
+   request serialization, sign-in and credential handling in their existing
+   components.
+3. Mark the installed wheels as typed and verify the installed package
+   exposes the annotations and docstrings. Check that omitted arguments
+   still behave differently from explicit null values.
+
+Apply the signature and docstring audit against the actual PR base, including
+the fixture and test functions. In each changed block, name inputs and results
+for their role, separate preparation from actions and assertions, and document
+constraints that the syntax does not convey. Check the generated interface and
+the repository standards separately.

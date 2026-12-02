@@ -9,11 +9,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from ipaddress import ip_address
 from pathlib import Path
+from typing import NotRequired, Self, TypedDict
 from urllib.parse import urlsplit
 
 from filelock import FileLock
 from platformdirs import user_state_path
+from playwright.sync_api import BrowserContext
 from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Request, StorageState
 
 # A profile contains browser credentials; limit reads and serialize renewals so
 # concurrent calls cannot replace each other's refreshed state.
@@ -24,22 +27,45 @@ AUTHENTICATION_REQUIRED = "authentication_required"
 LOGIN_REQUIRED_MESSAGE = "Run the installed client's login command."
 SAVED_HEADER_NAMES = frozenset({"apollographql-client-name", "x-role-id"})
 MAX_SAVED_HEADER_VALUE_BYTES = 4 * 1024
-_KEEP_ENDPOINT_HEADERS = object()
 # Older installed clients use this field in the same private profile.
 PROFILE_ENDPOINT_HEADERS_KEY = "graphql_session"
+
+
+class _KeepEndpointHeaders:
+    """Mark a cookie renewal that preserves existing application headers."""
+
+
+_KEEP_ENDPOINT_HEADERS = _KeepEndpointHeaders()
+
+
+class _Profile(TypedDict):
+    """Private JSON profile fields used by the store."""
+
+    version: NotRequired[int]
+    origin: str
+    storage_state: StorageState
+    graphql_session: NotRequired[object]
 
 
 class ProfileError(ValueError):
     """A bounded profile diagnostic safe to display."""
 
-    def __init__(self, code):
-        """Keep the profile error code available while explaining how to sign in."""
+    def __init__(self, code: str) -> None:
+        """Keep the profile error code available while explaining how to sign in.
+
+        Args:
+            code: Fixed profile error code safe to display.
+        """
         self.code = self.diagnostic = code
         super().__init__(f"{code}: {LOGIN_REQUIRED_MESSAGE}" if code == AUTHENTICATION_REQUIRED else code)
 
 
-def service_origin(url):
-    """Validate an HTTPS URL and return its lowercase host and explicit port."""
+def service_origin(url: str) -> str:
+    """Validate an HTTPS URL and return its lowercase host and explicit port.
+
+    Args:
+        url: HTTPS service URL to check.
+    """
     try:
         parsed = urlsplit(url)
         if (
@@ -61,7 +87,11 @@ def service_origin(url):
 
 
 def endpoint_route(url: str) -> str:
-    """Return the HTTPS origin and exact path shared by requests to this endpoint."""
+    """Return the HTTPS origin and exact path shared by requests to this endpoint.
+
+    Args:
+        url: API request URL to validate. Query parameters do not affect the route.
+    """
     origin = service_origin(url)
     if "\\" in url:
         raise ProfileError("invalid_service_origin")
@@ -108,15 +138,24 @@ def cookie_applies_to_host(cookie_domain: str, host: str) -> bool:
 class EndpointHeaderObserver:
     """Observe supported headers on ordinary API calls made by the sign-in website."""
 
-    def __init__(self, website: str, endpoint: str):
-        """Fix the allowed source and destination before browser navigation."""
+    def __init__(self, website: str, endpoint: str) -> None:
+        """Fix the allowed source and destination before browser navigation.
+
+        Args:
+            website: HTTPS sign-in website that must own the request's main frame.
+            endpoint: Exact HTTPS API route eligible for header capture.
+        """
         self._website_origin = service_origin(website)
         self._api_origin = service_origin(endpoint)
         self._endpoint = endpoint_route(endpoint)
         self._values = {}
 
-    def observe(self, request):
-        """Keep only bounded application header values from the specified HTTPS route."""
+    def observe(self, request: Request) -> None:
+        """Keep only bounded application header values from the specified HTTPS route.
+
+        Args:
+            request: Playwright request observed during explicit browser sign-in.
+        """
         if request.resource_type not in ("fetch", "xhr") or request.method not in ("GET", "POST") or request.redirected_from is not None:
             return
         try:
@@ -140,7 +179,7 @@ class EndpointHeaderObserver:
             # Keep the application identity and role from the same observed request.
             self._values = values
 
-    def saved(self):
+    def saved(self) -> "EndpointProfileHeaders | None":
         """Snapshot the observed values, leaving an empty session without saved headers."""
         if self._values:
             return EndpointProfileHeaders(self._endpoint, self._values)
@@ -154,14 +193,18 @@ class EndpointProfileHeaders:
     endpoint: str
     values: dict[str, str] = field(repr=False)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """Normalize the HTTPS route and copy only the supported header values."""
         object.__setattr__(self, "endpoint", endpoint_route(self.endpoint))
         object.__setattr__(self, "values", _saved_header_values(self.values))
 
     @classmethod
-    def from_profile(cls, value):
-        """Read optional metadata without rejecting older cookie-only profiles."""
+    def from_profile(cls, value: object) -> Self | None:
+        """Read optional metadata without rejecting older cookie-only profiles.
+
+        Args:
+            value: Optional decoded profile metadata before checking its shape.
+        """
         if not isinstance(value, dict):
             return None
         try:
@@ -170,8 +213,12 @@ class EndpointProfileHeaders:
             return None
 
 
-def _saved_header_values(headers):
-    """Select the two supported names and reject values unsafe to send over HTTP."""
+def _saved_header_values(headers: object) -> dict[str, str]:
+    """Select the two supported names and reject values unsafe to send over HTTP.
+
+    Args:
+        headers: Header values from a browser request or decoded profile.
+    """
     if not isinstance(headers, dict):
         return {}
     return {
@@ -189,8 +236,14 @@ def _saved_header_values(headers):
 class ProfileStore:
     """Lock the load, request and atomic credential renewal as one operation."""
 
-    def __init__(self, endpoint, directory=None, *, api_endpoint=None):
-        """Select origin-scoped storage outside the generated package without creating it."""
+    def __init__(self, endpoint: str, directory: str | os.PathLike[str] | None = None, *, api_endpoint: str | None = None) -> None:
+        """Select origin-scoped storage outside the generated package without creating it.
+
+        Args:
+            endpoint: HTTPS sign-in website used to scope the profile.
+            directory: Optional private profile directory. Omit to use configured or default storage.
+            api_endpoint: Additional HTTPS API address whose host may need its own cookies.
+        """
         self.origin = service_origin(endpoint)
         self.cookie_hosts = {urlsplit(self.origin).hostname}
         if api_endpoint is not None:
@@ -218,18 +271,22 @@ class ProfileStore:
             private_path(lock)
             yield self
 
-    def load(self):
+    def load(self) -> StorageState:
         """Read the private browser storage state without application headers."""
         return self._read()["storage_state"]
 
-    def load_endpoint(self, endpoint):
-        """Return storage state and any saved headers scoped to this exact HTTPS route."""
+    def load_endpoint(self, endpoint: str) -> tuple[StorageState, dict[str, str]]:
+        """Return storage state and any saved headers scoped to this exact HTTPS route.
+
+        Args:
+            endpoint: HTTPS API route that will receive any saved headers.
+        """
         profile = self._read()
         saved = EndpointProfileHeaders.from_profile(profile.get(PROFILE_ENDPOINT_HEADERS_KEY))
         headers = saved.values if saved is not None and saved.endpoint == endpoint_route(endpoint) else {}
         return profile["storage_state"], headers
 
-    def _read(self):
+    def _read(self) -> _Profile:
         """Read a bounded private profile, rejecting missing, malformed or foreign-origin state."""
         try:
             private_path(self.path)
@@ -246,20 +303,24 @@ class ProfileStore:
         except (KeyError, TypeError, json.JSONDecodeError):
             raise ProfileError("invalid_profile") from None
 
-    def save(self, state, *, endpoint_headers=_KEEP_ENDPOINT_HEADERS):
-        """Atomically store scoped state, keeping saved headers during cookie renewal."""
+    def save(self, state: StorageState, *, endpoint_headers: EndpointProfileHeaders | _KeepEndpointHeaders | None = _KEEP_ENDPOINT_HEADERS) -> None:
+        """Atomically store scoped state, keeping saved headers during cookie renewal.
+
+        Args:
+            state: Playwright storage state to filter and store under the profile lock.
+            endpoint_headers: Replacement application headers. Pass None to clear them or omit this argument to preserve them.
+        """
         previous = {}
         if self.path.exists() or self.path.is_symlink():
             previous = self._read()
         if endpoint_headers is _KEEP_ENDPOINT_HEADERS:
             endpoint_headers = EndpointProfileHeaders.from_profile(previous.get(PROFILE_ENDPOINT_HEADERS_KEY))
-        state = {
-            "cookies": [
-                cookie for cookie in state.get("cookies", []) if any(cookie_applies_to_host(cookie.get("domain", ""), host) for host in self.cookie_hosts)
-            ],
-            "origins": [item for item in state.get("origins", []) if service_origin(item["origin"]) == self.origin],
-        }
-        profile = {"version": 1, "origin": self.origin, "storage_state": state}
+        scoped_cookies = [
+            cookie for cookie in state.get("cookies", []) if any(cookie_applies_to_host(cookie.get("domain", ""), host) for host in self.cookie_hosts)
+        ]
+        scoped_origins = [item for item in state.get("origins", []) if service_origin(item["origin"]) == self.origin]
+        scoped_state: StorageState = {"cookies": scoped_cookies, "origins": scoped_origins}
+        profile: _Profile = {"version": 1, "origin": self.origin, "storage_state": scoped_state}
         if endpoint_headers is not None and endpoint_headers.values:
             profile[PROFILE_ENDPOINT_HEADERS_KEY] = {"endpoint": endpoint_headers.endpoint, "headers": endpoint_headers.values}
         descriptor, temporary = tempfile.mkstemp(prefix=".state-", dir=self.root)
@@ -274,7 +335,22 @@ class ProfileStore:
                 os.unlink(temporary)
 
 
-def save_browser_profile(context, directory, endpoint, *, api_endpoint=None, endpoint_headers=None):
-    """Replace the saved session and its application headers after explicit login."""
+def save_browser_profile(
+    context: BrowserContext,
+    directory: str | os.PathLike[str] | None,
+    endpoint: str,
+    *,
+    api_endpoint: str | None = None,
+    endpoint_headers: EndpointProfileHeaders | None = None,
+) -> None:
+    """Replace the saved session and its application headers after explicit login.
+
+    Args:
+        context: Signed-in Playwright browser context to snapshot.
+        directory: Private profile directory, or None to use configured or default storage.
+        endpoint: HTTPS sign-in website used to scope the profile.
+        api_endpoint: Additional HTTPS API address whose host may need its own cookies.
+        endpoint_headers: Application headers observed during this sign-in. None clears old values.
+    """
     with ProfileStore(endpoint, directory, api_endpoint=api_endpoint).locked() as store:
         store.save(context.storage_state(), endpoint_headers=endpoint_headers)

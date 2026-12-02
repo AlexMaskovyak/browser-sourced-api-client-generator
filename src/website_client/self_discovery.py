@@ -3,12 +3,14 @@
 import json
 import re
 import time
+from collections.abc import Mapping
+from typing import Literal, Self
 from urllib.parse import parse_qs, urljoin, urlsplit, urlunsplit
 
 import httpx
 from graphql import get_introspection_query, parse
 
-from .browser import NAVIGATION_TIMEOUT_MILLISECONDS, BrowserError, origin
+from .browser import NAVIGATION_TIMEOUT_MILLISECONDS, BrowserError, BrowserSession, origin
 from .capture import MAX_NETWORK_BUFFER_BYTES, NetworkCapture
 from .definitions import graphql_schema, openapi_document
 from .discovery import AUTH, AUTH_OPERATION, DEFAULT_MAX_ENTRIES, MAX_CAPTURE_BODY_BYTES, route
@@ -202,11 +204,15 @@ class SelfDiscovery:
             self.capture.discovery.graphql_endpoints.add(endpoint)
         return definition_kind
 
-    def _probe(self, kind, endpoint):
+    def _probe(self, kind: Literal["graphql", "definition"], endpoint: str) -> None:
         """Attempt one definition read or introspection request and record a sanitized outcome.
 
         Borrow the authenticated session, forbid redirects and retries, and retain only
         bounded response evidence rather than diagnostics or authentication values.
+
+        Args:
+            kind: Use `definition` for a document GET or `graphql` for fixed introspection.
+            endpoint: HTTPS candidate address to query once.
         """
         base, path, _parameters = route(endpoint)
         attempt = {"endpoint": base + path, "kind": kind, "outcome": "request_failed"}
@@ -324,8 +330,15 @@ class _SchemaProbeTransport(BrowserLoginTransport):
     """
 
     @classmethod
-    def for_probe(cls, session, kind, endpoint, headers):
-        """Borrow one session for a selected definition GET or the fixed introspection POST."""
+    def for_probe(cls, session: BrowserSession, kind: Literal["graphql", "definition"], endpoint: str, headers: Mapping[str, str]) -> Self:
+        """Borrow one session for a selected definition GET or the fixed introspection POST.
+
+        Args:
+            session: Open signed-in browser session to borrow.
+            kind: Use `definition` for a document GET or `graphql` for fixed introspection.
+            endpoint: Exact HTTPS probe destination.
+            headers: Observed application headers that may be needed by the probe.
+        """
         if type(kind) is not str or kind not in {"graphql", "definition"}:
             raise BrowserError("Unsupported schema probe kind.")
         method = "POST" if kind == "graphql" else "GET"
@@ -334,8 +347,12 @@ class _SchemaProbeTransport(BrowserLoginTransport):
         transport._probe_endpoint = canonical(httpx.URL(endpoint))
         return transport
 
-    def _validate_request(self, request):
-        """Reject endpoint changes or any body outside the internally constructed schema probe."""
+    def _validate_request(self, request: httpx.Request) -> bytes:
+        """Reject endpoint changes or any body outside the internally constructed schema probe.
+
+        Args:
+            request: HTTPX request that must match the configured probe.
+        """
         kind = getattr(self, "_probe_kind", None)
         if kind not in {"graphql", "definition"} or canonical(request.url) != getattr(self, "_probe_endpoint", None):
             raise BrowserError("Request is outside the selected schema probe.")
@@ -353,6 +370,11 @@ class _SchemaProbeTransport(BrowserLoginTransport):
             raise BrowserError("Schema introspection requires its fixed request document.")
         return body
 
-    def _is_page_read(self, request, request_body_bytes):
-        """Select the existing separate target only for an already validated fixed probe."""
+    def _is_page_read(self, request: httpx.Request, request_body_bytes: bytes) -> bool:
+        """Select the existing separate target only for an already validated fixed probe.
+
+        Args:
+            request: Validated HTTPX probe request.
+            request_body_bytes: Validated probe body as raw bytes.
+        """
         return False

@@ -4,14 +4,19 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Sequence
 
 from .browser import BrowserError, BrowserSession, origin
 from .capture import NetworkCapture
 from .discovery import DEFAULT_MAX_ENTRIES, MAX_CAPTURE_ENTRIES, import_har, new_output, publish
 
 
-def main(args=None):
-    """Parse website discovery and offline pipeline commands and dispatch the selected workflow."""
+def main(args: Sequence[str] | None = None) -> int:
+    """Parse website discovery and offline pipeline commands and dispatch the selected workflow.
+
+    Args:
+        args: Command arguments without the program name. Omit to read the process arguments.
+    """
     parser = argparse.ArgumentParser(
         prog="website-client",
         description="Discover website endpoints from a logged-in browser or existing HAR; generate Python clients from standard definitions.",

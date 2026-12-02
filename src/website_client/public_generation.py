@@ -1,13 +1,20 @@
 """Describe supported public reads using verified upstream argument names."""
 
+from __future__ import annotations
+
 import ast
 import json
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from string import Template
+from typing import TYPE_CHECKING, Any
 
 from .login_pagination import CONTINUATION, CURSOR_ARGUMENT
 from .openapi_generation import inferred_read_name
+
+if TYPE_CHECKING:
+    from .generation import GeneratedProject
+
 
 SCALAR_TYPES = {"string": "str", "integer": "int", "number": "float", "boolean": "bool"}
 EXAMPLES = {"string": "'value'", "integer": "1", "number": "1.0", "boolean": "True"}
@@ -20,6 +27,7 @@ class Parameter:
     python: str
     type: str
     required: bool
+    description: str = ""
 
 
 @dataclass(frozen=True)
@@ -38,8 +46,15 @@ def template(filename, **values):
     return Template((TEMPLATES / filename).read_text()).substitute(values)
 
 
-def describe_operation(project, path, identifier, parameters):
-    """Map a supported scalar-query operation to verified SDK names, or return None."""
+def describe_operation(project: GeneratedProject, path: str, identifier: str, parameters: list[dict[str, Any]]) -> PublicOperation | None:
+    """Map a supported scalar-query operation to verified SDK names, or return None.
+
+    Args:
+        project: Staged SDK with the upstream request builders.
+        path: Recorded API route for this GET.
+        identifier: Name of the generated SDK operation.
+        parameters: OpenAPI parameter descriptions for the route.
+    """
     if not identifier.isidentifier() or identifier.startswith("_") or identifier in {"login", "close"}:
         return None
     if any(parameter.get("in") != "query" or parameter.get("schema", {}).get("type") not in SCALAR_TYPES for parameter in parameters):
@@ -60,6 +75,7 @@ def describe_operation(project, path, identifier, parameters):
             mapping[parameter["name"]],
             parameter["schema"]["type"],
             parameter.get("required", False),
+            " ".join((parameter.get("description") or parameter["schema"].get("description") or "").split()),
         )
         for parameter in parameters
     )
@@ -86,8 +102,14 @@ def query_mapping(function):
     return mapping
 
 
-def public_operations(project, spec, *, browser_manifest=False):
-    """Select GET operations with JSON object responses supported by the typed public interface."""
+def public_operations(project: GeneratedProject, spec: dict[str, Any], *, browser_manifest: bool = False) -> list[PublicOperation]:
+    """Select GET operations with JSON object responses supported by the typed public interface.
+
+    Args:
+        project: Staged OpenAPI SDK.
+        spec: Parsed definition of the selected API.
+        browser_manifest: Whether inferred reads should use names based on their routes.
+    """
     selected = []
     used_names = set()
     inferred = browser_manifest and spec.get("x-discovery-inferred")
@@ -159,12 +181,25 @@ def pagination_fields(operation, spec, schema):
     return parameter, continuations[0]
 
 
-def render_method(operation):
-    """Render a typed keyword-only read method that omits unsupplied optional arguments."""
+def render_method(operation: PublicOperation) -> str:
+    """Render a typed keyword-only read method that omits unsupplied optional arguments.
+
+    Args:
+        operation: Public read with verified Python argument and return types.
+    """
     required_first = sorted(operation.parameters, key=lambda parameter: not parameter.required)
     declarations = [render_parameter(parameter) for parameter in required_first]
     signature = ", *, " + ", ".join(declarations) if declarations else ""
     arguments = ", ".join(repr(parameter.python) + ": " + parameter.python for parameter in operation.parameters)
+    docstring = [f"Read GET {operation.path} using the recorded API and private login profile."]
+    if required_first:
+        docstring.extend(["", "Args:"])
+        for parameter in required_first:
+            detail = parameter.description or f"Value for the `{parameter.wire}` query parameter."
+            if not parameter.required:
+                detail += " Omit to leave this parameter out of the request."
+            docstring.append(f"    {parameter.python}: {detail}")
+    docstring.extend(["", "Returns:", f"    The parsed response model ({operation.annotation})."])
     return template(
         "public_method.py.tmpl",
         name=operation.name,
@@ -172,22 +207,30 @@ def render_method(operation):
         annotation=operation.annotation,
         arguments=arguments,
         quoted_name=repr(operation.name),
-        docstring=repr(
-            f"Read GET {operation.path} using the recorded API and private login profile.\n\n"
-            f"Returns the parsed upstream response model ({operation.annotation})."
-        ),
+        docstring=repr("\n".join(docstring)),
     )
 
 
-def render_parameter(parameter):
-    """Declare one scalar argument, preserving omission for optional values."""
+def render_parameter(parameter: Parameter) -> str:
+    """Declare one scalar argument, preserving omission for optional values.
+
+    Args:
+        parameter: Verified mapping from an API query parameter to its Python argument.
+    """
     annotation = SCALAR_TYPES[parameter.type]
-    default = "" if parameter.required else " = _OMITTED"
+    default = "" if parameter.required else " | _ArgumentUnset = _OMITTED"
     return f"{parameter.python}: {annotation}{default}"
 
 
-def write_public_sources(project, website, api_base_url, operations):
-    """Install the public runtime, operation inventory and generated Python exports in the project."""
+def write_public_sources(project: GeneratedProject, website: str, api_base_url: str, operations: list[PublicOperation]) -> None:
+    """Install the public runtime, operation inventory and generated Python exports in the project.
+
+    Args:
+        project: Staged OpenAPI SDK.
+        website: Recorded sign-in page.
+        api_base_url: Selected base address for the direct read.
+        operations: Supported reads to expose in the Python and CLI interfaces.
+    """
     target = project.directory / project.package_name
     for module in ("runtime_profile.py", "public_runtime.py", "public_cli.py"):
         (target / module).write_text(Path(__file__).with_name(module).read_text())

@@ -5,7 +5,10 @@ import json
 import re
 import time
 import uuid
+from collections.abc import Iterable, Mapping
+from os import PathLike
 from pathlib import Path
+from typing import Literal, Self
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import httpx
@@ -95,16 +98,16 @@ class BrowserLoginTransport(httpx.BaseTransport):
 
     def __init__(
         self,
-        endpoint,
-        method,
-        login_url=None,
-        browser="chrome",
-        browser_path=None,
-        session_headers=(),
+        endpoint: str,
+        method: str,
+        login_url: str | None = None,
+        browser: str = "chrome",
+        browser_path: str | PathLike[str] | None = None,
+        session_headers: Iterable[str] = (),
         *,
-        download_url=None,
-        operation_kind=None,
-    ):
+        download_url: str | None = None,
+        operation_kind: Literal["http", "query", "mutation"] | None = None,
+    ) -> None:
         """Validate endpoint/login origins and selected headers without launching a browser.
 
         A supplied download URL permits a single GET of that exact file after the
@@ -112,6 +115,16 @@ class BrowserLoginTransport(httpx.BaseTransport):
         operation_kind accepts "http", "query", "mutation" or None. Known SDK
         metadata takes precedence over body detection. None detects safe HTTP
         methods and bounded GraphQL documents; it adds no cross-origin permission.
+
+        Args:
+            endpoint: HTTPS API address whose origin may receive requests.
+            method: HTTP method allowed for the first request.
+            login_url: HTTPS sign-in page. Omit to open the endpoint itself.
+            browser: Chrome or Chromium executable to find when no path is supplied.
+            browser_path: Optional absolute path to the browser executable.
+            session_headers: Additional application header names to observe and allow.
+            download_url: Optional exact HTTPS address permitted for a subsequent PDF GET.
+            operation_kind: Known request kind, or None to infer it from the HTTP method and body.
         """
         self._validate_operation_kind(operation_kind)
         self._operation_kind = operation_kind
@@ -148,7 +161,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
         return "<BrowserLoginTransport temporary; credentials not exported>"
 
     @classmethod
-    def attach(cls, endpoint, method, *, login_url, profile_directory, read_from_page=False):
+    def attach(cls, endpoint: str, method: str, *, login_url: str, profile_directory: str | PathLike[str], read_from_page: bool = False) -> Self:
         """Observe one existing Chrome tab before sending one generated read.
 
         Chrome must publish DevToolsActivePort in the supplied absolute user-data
@@ -160,6 +173,13 @@ class BrowserLoginTransport(httpx.BaseTransport):
         read_from_page=True instead observes the application's own GET refresh,
         without retaining headers or issuing a generated fetch. It accepts one
         parameterless GraphQL query and requires an exact fresh network match.
+
+        Args:
+            endpoint: HTTPS API address whose origin may receive requests.
+            method: HTTP method allowed for the read.
+            login_url: HTTPS website whose origin matches the existing Chrome tab.
+            profile_directory: Absolute Chrome user-data directory containing DevToolsActivePort.
+            read_from_page: Observe the website's own matching request after a page refresh.
         """
         transport = cls(endpoint, method, login_url=login_url)
         transport._attached = True
@@ -175,11 +195,26 @@ class BrowserLoginTransport(httpx.BaseTransport):
             raise
 
     @classmethod
-    def for_session(cls, session, endpoint, method, headers=None, *, operation_kind=None):
+    def for_session(
+        cls,
+        session: BrowserSession,
+        endpoint: str,
+        method: str,
+        headers: Mapping[str, str] | None = None,
+        *,
+        operation_kind: Literal["http", "query", "mutation"] | None = None,
+    ) -> Self:
         """Send one scoped request without taking ownership of an open session.
 
         operation_kind accepts "http", "query", "mutation" or None, matching the
         constructor. None detects operation syntax; the browser still enforces CORS.
+
+        Args:
+            session: Open signed-in browser session to borrow.
+            endpoint: HTTPS API address whose origin may receive requests.
+            method: HTTP method allowed for the single request.
+            headers: Observed application headers the request can use.
+            operation_kind: Known request kind, or None to infer it from the HTTP method and body.
         """
         selected = {}
         for name, value in (headers or {}).items():
@@ -207,8 +242,12 @@ class BrowserLoginTransport(httpx.BaseTransport):
         return transport
 
     @staticmethod
-    def _validate_operation_kind(value):
-        """Reject unsupported kind values without including caller data in diagnostics."""
+    def _validate_operation_kind(value: object) -> None:
+        """Reject unsupported kind values without including caller data in diagnostics.
+
+        Args:
+            value: Unvalidated kind supplied by a caller or an HTTPX request extension.
+        """
         if value is not None and (type(value) is not str or value not in {"http", "query", "mutation"}):
             raise BrowserError('Operation kind must be "http", "query", "mutation" or None.')
 
@@ -248,7 +287,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
             # Malformed events and unrelated sign-in pages are not auth inputs.
             return
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         """Open login once, allowing both ExitStack and HTTPX to enter the adapter."""
         # The CLI and HTTPX both enter this transport. They share one login.
         if self._session is not None:
@@ -289,8 +328,13 @@ class BrowserLoginTransport(httpx.BaseTransport):
             raise BrowserError("The request exceeds the 8 MiB browser transport limit.")
         return request_body_bytes
 
-    def _is_page_read(self, request, request_body_bytes):
-        """Use known http/query/mutation metadata, or bounded syntax detection, and reject unclassified GraphQL."""
+    def _is_page_read(self, request: httpx.Request, request_body_bytes: bytes) -> bool:
+        """Use known http/query/mutation metadata, or bounded syntax detection, and reject unclassified GraphQL.
+
+        Args:
+            request: Validated HTTPX request with its method and any declared operation kind.
+            request_body_bytes: Raw request body from which a GraphQL operation may be selected.
+        """
         extension_kind = request.extensions.get("website_client_operation_kind")
         self._validate_operation_kind(extension_kind)
         declared = self._operation_kind or extension_kind
@@ -335,8 +379,12 @@ class BrowserLoginTransport(httpx.BaseTransport):
             raise BrowserError("The GraphQL request does not match its declared operation kind.")
         return selected.operation.value == "query"
 
-    def _graphql_prefix(self, text):
-        """Recognize executable syntax before bounded parsing without reclassifying ordinary REST search text."""
+    def _graphql_prefix(self, text: str) -> bool:
+        """Recognize executable syntax before bounded parsing without reclassifying ordinary REST search text.
+
+        Args:
+            text: Potential GraphQL document from the HTTP request body.
+        """
         try:
             token = Lexer(Source(text)).advance()
             return token.kind is TokenKind.BRACE_L or (
@@ -345,8 +393,13 @@ class BrowserLoginTransport(httpx.BaseTransport):
         except Exception:
             return False
 
-    def _fetch_page_read(self, request, request_body_bytes):
-        """Send a normal isolated-world fetch tied to the validated signed-in document."""
+    def _fetch_page_read(self, request: httpx.Request, request_body_bytes: bytes) -> httpx.Response:
+        """Send a normal isolated-world fetch tied to the validated signed-in document.
+
+        Args:
+            request: HTTPX request to send from the signed-in document.
+            request_body_bytes: Raw HTTP body to pass to the page fetch.
+        """
         try:
             self._pin_page_read_document()
             self._page_read_call(
@@ -364,7 +417,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
         finally:
             self._close_page_read()
 
-    def _pin_page_read_document(self):
+    def _pin_page_read_document(self) -> None:
         """Validate the current frame and pin an isolated object before supplying any request headers."""
         connection = self._session._connection
         frame = connection.call("Page.getFrameTree")["frameTree"]["frame"]
@@ -391,8 +444,12 @@ class BrowserLoginTransport(httpx.BaseTransport):
         if not isinstance(context, dict) or origin(context.get("origin")) != self._login_origin:
             raise BrowserError("The signed-in page changed origin. Confirm the application page before reading.")
 
-    def _wait_for_page_read(self, request):
-        """Poll the pinned fetch within its deadline while preserving cancellation and browser events."""
+    def _wait_for_page_read(self, request: httpx.Request) -> httpx.Response:
+        """Poll the pinned fetch within its deadline while preserving cancellation and browser events.
+
+        Args:
+            request: Original HTTPX request to associate with the returned response.
+        """
         deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
             self._session._check()
@@ -408,7 +465,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
             self._session._connection.pump(timeout=BROWSER_EVENT_POLL_SECONDS)
         raise BrowserError("Browser endpoint request timed out. No automatic retry occurred.")
 
-    def _close_page_read(self):
+    def _close_page_read(self) -> None:
         """Abort any unfinished read and release its isolated reference, including after navigation."""
         if self._page_read_object is not None:
             try:
@@ -421,8 +478,13 @@ class BrowserLoginTransport(httpx.BaseTransport):
                 pass
         self._page_read_object = self._page_read_source = None
 
-    def _page_read_call(self, method, argument=None):
-        """Invoke only the pinned isolated object; navigation invalidates its remote reference."""
+    def _page_read_call(self, method: Literal["start", "context", "poll", "cancel"], argument: dict[str, object] | None = None) -> object:
+        """Invoke only the pinned isolated object; navigation invalidates its remote reference.
+
+        Args:
+            method: Read helper action to run in the pinned document.
+            argument: Optional fetch settings for the requested action.
+        """
         options = {
             "objectId": self._page_read_object,
             "functionDeclaration": self._page_read_source,
@@ -436,14 +498,25 @@ class BrowserLoginTransport(httpx.BaseTransport):
             raise BrowserError("The browser page read was interrupted. No automatic retry occurred.")
         return result.get("result", {}).get("value")
 
-    def _page_read_headers(self, request):
-        """Pass approved application headers while leaving browser identity and credentials policy native."""
+    def _page_read_headers(self, request: httpx.Request) -> dict[str, str]:
+        """Pass approved application headers while leaving browser identity and credentials policy native.
+
+        Args:
+            request: HTTPX request whose application headers can override observed headers.
+        """
         headers = {**self._headers, **dict(request.headers)}
         return {name: value for name, value in headers.items() if name.lower() not in PAGE_MANAGED_HEADERS and not name.lower().startswith(("sec-", "proxy-"))}
 
-    def _page_read_response(self, request, result):
-        """Decode a bounded browser response without exposing hidden CORS headers or decoding twice."""
-        status, encoded, headers = result.get("status"), result.get("body"), result.get("headers")
+    def _page_read_response(self, request: httpx.Request, result: Mapping[str, object]) -> httpx.Response:
+        """Decode a bounded browser response without exposing hidden CORS headers or decoding twice.
+
+        Args:
+            request: Original HTTPX request to associate with the returned response.
+            result: JSON returned by the isolated browser fetch, before validation.
+        """
+        status = result.get("status")
+        encoded = result.get("body")
+        headers = result.get("headers")
         if type(status) is not int or not 100 <= status <= 599 or type(encoded) is not str or type(headers) is not list:
             raise BrowserError("The browser page read returned an invalid result.")
         if len(encoded) > MAX_BASE64_RESPONSE_CHARACTERS:
@@ -604,12 +677,16 @@ class BrowserLoginTransport(httpx.BaseTransport):
             self._request_connection.pump(timeout=BROWSER_EVENT_POLL_SECONDS)
         raise BrowserError("Browser endpoint request timed out. Check the service before retrying.")
 
-    def handle_request(self, request):
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
         """Send one scoped read from its signed-in page or preserve the confirmed write path.
 
         Reads use normal Fetch/CORS policy without a navigation fallback. Aborted
         navigation can be expected after response capture; the intercepted result or
-        recorded failure is authoritative. Always close the request tab afterward."""
+        recorded failure is authoritative. Always close the request tab afterward.
+
+        Args:
+            request: HTTPX request to check against the transport's permitted method, origin and operation.
+        """
         request_body_bytes = self._validate_request(request)
         self._next_request = None
         self._session._check()
@@ -624,7 +701,8 @@ class BrowserLoginTransport(httpx.BaseTransport):
                     raise BrowserError("Application-owned reads require the exact configured endpoint.")
                 if not self._is_page_read(request, request_body_bytes):
                     raise BrowserError("Application-owned reads permit parameterless GraphQL queries only.")
-                return NativePageRead(self._session, request, request_body_bytes, self._login_origin, REQUEST_TIMEOUT_SECONDS, MAX_RESPONSE_BODY_BYTES).read()
+                page_read = NativePageRead(self._session, request, request_body_bytes, self._login_origin, REQUEST_TIMEOUT_SECONDS, MAX_RESPONSE_BODY_BYTES)
+                return page_read.read()
             if self._is_page_read(request, request_body_bytes):
                 response = self._fetch_page_read(request, request_body_bytes)
                 if response.is_success:
@@ -657,8 +735,13 @@ class BrowserLoginTransport(httpx.BaseTransport):
         finally:
             self._close_request_target()
 
-    def _matches_native_endpoint(self, request, body):
-        """Permit only the generated operationName routing addition to the configured endpoint."""
+    def _matches_native_endpoint(self, request: httpx.Request, body: bytes) -> bool:
+        """Permit only the generated operationName routing addition to the configured endpoint.
+
+        Args:
+            request: HTTPX request whose URL must match the configured endpoint.
+            body: Raw GraphQL body used to verify the optional operationName query parameter.
+        """
         if str(request.url) == self._endpoint:
             return True
         configured = urlsplit(self._endpoint)

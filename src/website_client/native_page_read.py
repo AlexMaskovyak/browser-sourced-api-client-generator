@@ -3,19 +3,46 @@
 import base64
 import json
 import time
+from typing import Any, NotRequired, TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
+import httpx
 from graphql import get_operation_ast, parse
 
-from .browser import BrowserError, origin
+from .browser import AttachedBrowserSession, BrowserError, origin
 from .http_response import decoded_response
+
+
+class _PageFrame(TypedDict):
+    """The selected Chrome document and its current navigation."""
+
+    id: str
+    url: str
+    loaderId: NotRequired[str]
 
 
 class NativePageRead:
     """Observe one selected document without reading or supplying application credentials."""
 
-    def __init__(self, session, request, body, login_origin, timeout_seconds, max_response_bytes):
-        """Validate the generated parameterless query and stage bounded observation state."""
+    def __init__(
+        self,
+        session: AttachedBrowserSession,
+        request: httpx.Request,
+        body: bytes,
+        login_origin: tuple[str, int],
+        timeout_seconds: float,
+        max_response_bytes: int,
+    ) -> None:
+        """Validate the generated parameterless query and stage bounded observation state.
+
+        Args:
+            session: Attached browser session whose current document owns the read.
+            request: Generated HTTP request identifying the exact API operation.
+            body: JSON bytes for the parameterless GraphQL query.
+            login_origin: Lowercase HTTPS hostname and effective port allowed for the page.
+            timeout_seconds: Maximum time to wait for the page's matching response, in seconds.
+            max_response_bytes: Maximum size of the decoded response body, in bytes.
+        """
         try:
             payload = json.loads(body)
             document = parse(payload["query"], max_tokens=20_000)
@@ -42,7 +69,7 @@ class NativePageRead:
         self.expects_response_info = False
         self.received_response_info = False
 
-    def read(self):
+    def read(self) -> httpx.Response:
         """Subscribe before GET navigation and return only the new document's completed response."""
         frame = self._frame()
         self.frame_id = frame["id"]
@@ -64,7 +91,8 @@ class NativePageRead:
                     raise BrowserError("The observed request did not belong to the refreshed application view.")
                 if self.failure is not None:
                     raise self.failure
-                if self.finished and (not self.expects_response_info or self.received_response_info):
+                response_info_complete = not self.expects_response_info or self.received_response_info
+                if self.finished and response_info_complete:
                     return self._response()
                 self.connection.pump(timeout=0.1)
             raise BrowserError("No matching fresh application request completed within 30 seconds. Open the correct view and attach again.")
@@ -72,7 +100,7 @@ class NativePageRead:
             self.connection.on_event = previous_listener
             self.payload = self.response = None
 
-    def _frame(self):
+    def _frame(self) -> _PageFrame:
         """Check the selected main frame's live HTTPS origin without reading page content."""
         frame = self.connection.call("Page.getFrameTree")["frameTree"]["frame"]
         address = urlsplit(frame["url"])
@@ -82,8 +110,13 @@ class NativePageRead:
             raise BrowserError("The selected application frame changed during the read.")
         return frame
 
-    def _observe(self, method, event):
-        """Keep only matching network metadata and surface callback failures to the caller."""
+    def _observe(self, method: str, event: dict[str, Any]) -> None:
+        """Keep only matching network metadata and surface callback failures to the caller.
+
+        Args:
+            method: Chrome DevTools Protocol event name.
+            event: Network event fields from Chrome.
+        """
         try:
             if method == "Network.requestWillBeSent":
                 self._observe_request(event)
@@ -118,8 +151,12 @@ class NativePageRead:
         except Exception:
             self.failure = BrowserError("The application returned invalid network response metadata.")
 
-    def _observe_request(self, event):
-        """Match full request content without retaining any application headers."""
+    def _observe_request(self, event: dict[str, Any]) -> None:
+        """Match full request content without retaining any application headers.
+
+        Args:
+            event: Chrome request event with the URL, method, document and POST data.
+        """
         if self.request_id is not None:
             if event.get("requestId") == self.request_id:
                 raise BrowserError("The matching application request redirected or repeated. No automatic retry occurred.")
@@ -141,7 +178,7 @@ class NativePageRead:
         self.request_id = event["requestId"]
         self.request_loader = event.get("loaderId")
 
-    def _response(self):
+    def _response(self) -> httpx.Response:
         """Read bounded decoded response bytes only after the matched network request finishes."""
         if self.response is None:
             raise BrowserError("The matching application response did not complete successfully.")

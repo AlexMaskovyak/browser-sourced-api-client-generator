@@ -8,6 +8,7 @@ import os
 import sys
 import types
 import typing
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -15,6 +16,8 @@ from enum import Enum
 from importlib.resources import files
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from httpx import BaseTransport
 
 BYTES_PER_KIBIBYTE = 1024
 BYTES_PER_MEBIBYTE = 1024 * BYTES_PER_KIBIBYTE
@@ -45,6 +48,23 @@ SAFE_INPUT_ERROR_PREFIXES = (
     "Browser login",
     "Browser options",
 )
+
+
+class _CapturedVariable(typing.TypedDict):
+    """Captured GraphQL variable metadata used by operation help."""
+
+    parameter: str
+    type: str
+    required: bool
+
+
+class _OperationMetadata(typing.TypedDict):
+    """Generated metadata used for input help and browser transport."""
+
+    kind: str
+    write: bool
+    httpMethod: typing.NotRequired[str]
+    variables: typing.NotRequired[list[_CapturedVariable]]
 
 
 @dataclass
@@ -150,8 +170,13 @@ def describe_inputs(function):
     return "; ".join(descriptions) or "none"
 
 
-def describe_operation_inputs(operation, function):
-    """Describe captured GraphQL variable types when Python annotations are only Any."""
+def describe_operation_inputs(operation: _OperationMetadata, function: Callable[..., object]) -> str:
+    """Describe variables from the captured GraphQL document or the SDK signature.
+
+    Args:
+        operation: Recorded operation metadata, including variables for a captured query.
+        function: Generated callable used to describe schema-backed and OpenAPI inputs.
+    """
     if operation["kind"] != "graphql-operation":
         return describe_inputs(function)
     return (
@@ -163,8 +188,12 @@ def describe_operation_inputs(operation, function):
     )
 
 
-def add_operation_arguments(command):
-    """Add runtime input, authentication, output and write-confirmation flags."""
+def add_operation_arguments(command: argparse.ArgumentParser) -> None:
+    """Add runtime input, authentication, output and write-confirmation flags.
+
+    Args:
+        command: Parser for one generated API operation.
+    """
     command.add_argument(
         "--url",
         required=True,
@@ -299,26 +328,40 @@ def read_runtime_headers(enabled):
     return headers
 
 
-def bind_input_arguments(function, data):
-    """Convert JSON into the upstream method's scalars, enums and typed models.
+def bind_input_arguments(function: Callable[..., object], data: Mapping[str, object], *, convert_sdk_inputs: bool = True) -> dict[str, object]:
+    """Match input keys to the generated method and prepare the arguments.
 
-    The generated signatures define required fields. Their model adapters own
-    nested validation, so the CLI does not implement a second API input schema.
+    Args:
+        function: Generated callable whose signature defines accepted and required fields.
+        data: Arguments parsed from the CLI input JSON object.
+        convert_sdk_inputs: Apply the SDK's typed conversions for OpenAPI and schema-backed
+            GraphQL. Captured GraphQL preserves the raw JSON for document validation.
     """
     parameters = input_parameters(function)
     if set(data) - parameters.keys():
         raise ValueError("Input has unknown fields; check operation help")
 
-    hints = typing.get_type_hints(function)
-    arguments = {name: convert(value, hints.get(name, typing.Any)) for name, value in data.items()}
+    if convert_sdk_inputs:
+        hints = typing.get_type_hints(function)
+        arguments = {name: convert(value, hints.get(name, typing.Any)) for name, value in data.items()}
+    else:
+        arguments = dict(data)
+
     for name, parameter in parameters.items():
         if parameter.default is inspect.Parameter.empty and name not in arguments:
             raise ValueError("A required input is missing: " + name)
     return arguments
 
 
-def enter_browser_transport(stack, options, operation, download_url):
-    """Open a browser for the endpoint and, when present, its selected PDF."""
+def enter_browser_transport(stack: ExitStack, options: argparse.Namespace, operation: _OperationMetadata, download_url: str | None) -> BaseTransport | None:
+    """Open a browser for the endpoint and, when present, its selected PDF.
+
+    Args:
+        stack: Lifetime manager that closes the browser with the endpoint call.
+        options: Parsed endpoint URL, browser settings and sign-in options.
+        operation: Generated operation metadata used to select the HTTP method and request kind.
+        download_url: Exact follow-up PDF URL when the operation permits one.
+    """
     if not options.login:
         return None
     from .session_http import BrowserLoginTransport
@@ -337,8 +380,12 @@ def enter_browser_transport(stack, options, operation, download_url):
     )
 
 
-def browser_operation_kind(operation):
-    """Prefer known SDK protocol and operation kind over request-body heuristics."""
+def browser_operation_kind(operation: _OperationMetadata) -> typing.Literal["http", "query", "mutation"] | None:
+    """Prefer known SDK protocol and operation kind over request-body heuristics.
+
+    Args:
+        operation: Generated metadata containing the API protocol and whether the operation writes data.
+    """
     if operation["kind"] == "openapi":
         return "http"
     if operation["kind"] in {"graphql", "graphql-operation"}:
@@ -473,8 +520,12 @@ def show_failure(error, state):
     )
 
 
-def main(args=None):
-    """Run browser login or a generated endpoint and return its exit status."""
+def main(args: Sequence[str] | None = None) -> int:
+    """Run browser login or a generated endpoint and return its exit status.
+
+    Args:
+        args: Command arguments without the program name. Omit to read the process arguments.
+    """
     operations = json.loads(files(__package__).joinpath("_operations.json").read_text())
     parser, functions = build_parser(operations)
     options = parser.parse_args(args)
@@ -489,7 +540,8 @@ def main(args=None):
         validate_execution_options(options, operation)
         data = read_input_json(options.input)
         headers = read_runtime_headers(options.headers_stdin)
-        arguments = bind_input_arguments(function, data)
+        convert_sdk_inputs = operation["kind"] != "graphql-operation"
+        arguments = bind_input_arguments(function, data, convert_sdk_inputs=convert_sdk_inputs)
         result = execute_operation(options, operation, function, arguments, headers, state)
         write_result(result, options.output)
         return 0

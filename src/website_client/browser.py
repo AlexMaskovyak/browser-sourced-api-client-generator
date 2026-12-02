@@ -8,9 +8,12 @@ import signal
 import sys
 import tempfile
 import threading
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, Self
 from urllib.parse import urlsplit, urlunsplit
 
+from playwright.sync_api import CDPSession, Page, Request
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
@@ -22,6 +25,9 @@ MAX_ORIGIN_URL_CHARACTERS = 8192
 ASCII_SPACE_CODEPOINT = 32
 MAX_DEVTOOLS_DISCOVERY_BYTES = 1024
 
+# Chrome defines the fields available to each command and network event.
+CDPEventHandler = Callable[[str, dict[str, Any]], None]
+
 
 class BrowserError(Exception):
     """A bounded message safe to show without browser diagnostics."""
@@ -30,8 +36,13 @@ class BrowserError(Exception):
 class BrowserControlError(BrowserError):
     """Identify a failed Chrome command without retaining its private diagnostic."""
 
-    def __init__(self, method, diagnostic):
-        """Map recognized protocol failures to fixed descriptions."""
+    def __init__(self, method: str, diagnostic: str) -> None:
+        """Map recognized protocol failures to fixed descriptions.
+
+        Args:
+            method: Chrome DevTools Protocol command that failed.
+            diagnostic: Original browser error text used to choose a safe reason.
+        """
         super().__init__("The browser could not complete a control request.")
         self.method = method
         normalized = diagnostic.lower()
@@ -71,11 +82,16 @@ class Connection:
     This adapter only selects events and bounds user-facing error messages.
     """
 
-    def __init__(self, page, session):
-        """Forward selected CDP network and interception events through one replaceable callback."""
+    def __init__(self, page: Page, session: CDPSession) -> None:
+        """Forward selected CDP network and interception events through one replaceable callback.
+
+        Args:
+            page: Playwright page used to keep browser events flowing.
+            session: Chrome DevTools Protocol session attached to the page.
+        """
         self.page = page
         self.session = session
-        self.on_event = None
+        self.on_event: CDPEventHandler | None = None
         for method in (
             "Network.requestWillBeSent",
             "Network.responseReceived",
@@ -95,8 +111,13 @@ class Connection:
         if self.on_event:
             self.on_event(method, params)
 
-    def call(self, method, params=None):
-        """Send a CDP command, preserving cancellation but replacing browser error details."""
+    def call(self, method: str, params: dict[str, object] | None = None) -> dict[str, Any]:
+        """Send a CDP command, preserving cancellation but replacing browser error details.
+
+        Args:
+            method: Chrome DevTools Protocol command to send.
+            params: Command-specific fields. Omit these for a command without inputs.
+        """
         try:
             return self.session.send(method, params or {})
         except KeyboardInterrupt:
@@ -155,18 +176,26 @@ class BrowserSession:
 
     def __init__(
         self,
-        url,
-        browser="chrome",
-        browser_path=None,
-        on_event=None,
-        block_service_workers=False,
+        url: str,
+        browser: str = "chrome",
+        browser_path: str | os.PathLike[str] | None = None,
+        on_event: CDPEventHandler | None = None,
+        block_service_workers: bool = False,
         *,
-        on_request=None,
-    ):
+        on_request: Callable[[Request], None] | None = None,
+    ) -> None:
         """Validate the website and executable and stage ownership of a temporary browser.
 
         No browser is launched until context entry; an optional network listener is
         installed before the first navigation.
+
+        Args:
+            url: HTTPS website to open in the temporary browser.
+            browser: Chrome or Chromium executable to find when no path is supplied.
+            browser_path: Optional absolute path to the browser executable.
+            on_event: Optional callback for selected Chrome network events.
+            block_service_workers: Block service workers when starting the browser.
+            on_request: Optional Playwright request listener installed before navigation.
         """
         self._origin = origin(url)
         self._url = url
@@ -186,7 +215,7 @@ class BrowserSession:
         """Return a fixed session description without URLs or authentication state."""
         return "<BrowserSession temporary; credentials not exported>"
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         """Launch an isolated visible browser, attach observation and navigate to the website.
 
         Block downloads and optionally service workers. On startup failure, release the
@@ -391,15 +420,21 @@ class BrowserSession:
 class AttachedBrowserSession:
     """Own only a driver and protocol session connected to an existing Chrome page."""
 
-    def __init__(self, url, profile_directory, on_event):
-        """Stage a loopback attachment without inspecting credentials or launching Chrome."""
+    def __init__(self, url: str, profile_directory: str | os.PathLike[str], on_event: CDPEventHandler | None) -> None:
+        """Stage a loopback attachment without inspecting credentials or launching Chrome.
+
+        Args:
+            url: HTTPS address whose origin must match exactly one open tab.
+            profile_directory: Absolute Chrome user-data directory containing DevToolsActivePort.
+            on_event: Optional callback for selected Chrome network events.
+        """
         self._origin = origin(url)
         self._url = url
         self._endpoint = _published_browser_socket(profile_directory)
         self._on_event = on_event
         self._playwright = self._context = self._page = self._connection = None
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         """Select one existing HTTPS tab and install observation before returning."""
         try:
             self._playwright = sync_playwright().start()
@@ -430,12 +465,12 @@ class AttachedBrowserSession:
                 raise
             raise BrowserError("Could not attach to existing Chrome. Check remote debugging permission and the supplied user-data directory.") from None
 
-    def _check(self):
+    def _check(self) -> None:
         """Stop the read when the user closes the selected page."""
         if self._page is None or self._page.is_closed():
             raise BrowserError("The attached Chrome tab closed. Open the application tab and attach again.")
 
-    def close(self):
+    def close(self) -> None:
         """Detach our protocol session and driver while preserving every user-owned resource."""
         for resource, action in ((self._connection, "close"), (self._playwright, "stop")):
             if resource is None:
@@ -447,13 +482,21 @@ class AttachedBrowserSession:
                 pass
         self._connection = self._playwright = self._context = self._page = None
 
-    def __exit__(self, *_args):
-        """Detach without closing the browser, context or page on every outcome."""
+    def __exit__(self, *_args: object) -> None:
+        """Detach without closing the browser, context or page on every outcome.
+
+        Args:
+            _args: Context-manager exception details. Cleanup is the same for every outcome.
+        """
         self.close()
 
 
-def _published_browser_socket(profile_directory):
-    """Read only Chrome's bounded discovery file and construct a loopback-only socket."""
+def _published_browser_socket(profile_directory: str | os.PathLike[str]) -> str:
+    """Read only Chrome's bounded discovery file and construct a loopback-only socket.
+
+    Args:
+        profile_directory: Absolute Chrome user-data directory containing DevToolsActivePort.
+    """
     try:
         directory = Path(profile_directory).expanduser()
         if not directory.is_absolute():
@@ -476,8 +519,13 @@ def _published_browser_socket(profile_directory):
         raise BrowserError("Chrome did not publish a valid DevToolsActivePort. Enable remote debugging and supply its absolute user-data directory.") from None
 
 
-def _matches_page_origin(url, expected):
-    """Ignore unrelated browser pages while matching the HTTPS origin and effective port."""
+def _matches_page_origin(url: str, expected: tuple[str, int]) -> bool:
+    """Ignore unrelated browser pages while matching the HTTPS origin and effective port.
+
+    Args:
+        url: Open tab address, which may contain a fragment.
+        expected: Lowercase HTTPS hostname and effective port to match.
+    """
     try:
         return origin(urlunsplit(urlsplit(url)._replace(fragment=""))) == expected
     except BrowserError:

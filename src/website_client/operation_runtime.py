@@ -6,8 +6,9 @@ from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from functools import cache
 from importlib.resources import files
-from types import MappingProxyType
-from typing import Any
+from os import PathLike
+from types import MappingProxyType, TracebackType
+from typing import Any, Self
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -17,14 +18,25 @@ from .operation_contracts import MAX_DOCUMENT_BYTES, Operation, compile_operatio
 REQUEST_TIMEOUT_SECONDS = 30
 DEFAULT_POST_FIELDS = ("operationName", "query", "variables")
 
-UNSET = object()
+
+class Unset:
+    """Represent an omitted variable separately from an explicit null."""
+
+
+UNSET = Unset()
 
 
 class OperationError(RuntimeError):
     """Safe diagnostics without server messages, bodies or credential values."""
 
-    def __init__(self, message, *, http_status=None, code=None):
-        """Keep the supplied safe message and optional HTTP status for caller inspection."""
+    def __init__(self, message: str, *, http_status: int | None = None, code: str | None = None) -> None:
+        """Keep the supplied safe message and optional HTTP status for caller inspection.
+
+        Args:
+            message: Safe error text to display.
+            http_status: Status from the API response, if received.
+            code: Stable error code for callers, if available.
+        """
         super().__init__(message)
         self.http_status = http_status
         self.code = code
@@ -157,14 +169,6 @@ def validate_arguments(package, name, arguments):
 class OperationClient:
     """Send captured operations with HTTPX, optionally using an injected transport.
 
-    Args:
-        url: Exact GraphQL endpoint. HTTPS is required except on localhost.
-        headers: Temporary request headers. Callers supply authentication at runtime.
-        http_client: An existing HTTPX client, optionally backed by browser login.
-            The caller owns and closes this client. If omitted, this class creates
-            and owns an HTTPX client with redirects disabled and a 30-second timeout.
-        allow_writes: Explicit permission to execute mutation methods. Defaults false.
-
     Use as a context manager or call close(). This class owns no accounting state
     and never retries automatically. An injected HTTP client must also disable
     retries in its transport when uncertain writes must not be repeated.
@@ -173,13 +177,21 @@ class OperationClient:
     def __init__(
         self,
         url: str | None = None,
-        headers=None,
-        http_client=None,
+        headers: httpx.Headers | dict[str, str] | None = None,
+        http_client: httpx.Client | None = None,
         *,
-        allow_writes=False,
-        profile=None,
-    ):
-        """Validate endpoint and write permission, then load contracts and select the HTTP client."""
+        allow_writes: bool = False,
+        profile: str | PathLike[str] | None = None,
+    ) -> None:
+        """Use the recorded API and saved session or explicitly configure the connection.
+
+        Args:
+            url: API endpoint override. Omit to use the recorded endpoint.
+            headers: Headers supplied by the caller for the API request.
+            http_client: Existing HTTPX client. Its caller retains ownership.
+            allow_writes: Permit mutation methods when explicitly set to True.
+            profile: Private saved-session directory. Omit to use the configured profile.
+        """
         if type(allow_writes) is not bool:
             raise ValueError("Input must use a boolean write permission.")
         package = type(self).__module__.rpartition(".")[0]
@@ -211,53 +223,64 @@ class OperationClient:
         self.http_client = http_client or httpx.Client(headers=self.headers, follow_redirects=False, timeout=REQUEST_TIMEOUT_SECONDS)
         self._owns_client = http_client is None
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         """Return this client for use inside a context that closes owned connections."""
         return self
 
-    def __exit__(self, *_args):
-        """Close owned connections when leaving the context, allowing errors to propagate."""
+    def __exit__(self, *exception_info: type[BaseException] | BaseException | TracebackType | None) -> None:
+        """Close owned connections when leaving the context.
+
+        Args:
+            *exception_info: Exception type, value, and traceback from the context manager.
+        """
         self.close()
 
-    def close(self):
+    def close(self) -> None:
         """Close an internally created connection; leave injected clients open."""
         if self._owns_client:
             self.http_client.close()
 
-    def _execute(self, name: str, arguments: dict[str, Any]):
-        """Validate one operation, send it once and reject partial GraphQL results."""
-        bound = self._operations[name]
-        operation = bound.operation
+    def _execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any] | bytes:
+        """Validate one operation, send it once and reject partial GraphQL results.
+
+        Args:
+            name: Captured operation name.
+            arguments: Python argument names and values supplied by the caller.
+        """
+        request_contract = self._operations[name]
+        operation = request_contract.operation
         variables = validate_variables(operation, arguments)
-        if bound.download is not None:
-            bound.download.expected_url(self.url, variables)
+        if request_contract.download is not None:
+            request_contract.download.expected_url(self.url, variables)
         # Validate before any transport or browser activity. Missing values have
         # already been omitted by generated methods; explicit None stays null.
         if operation.write and not self.allow_writes:
             raise ValueError("This write requires allow_writes=True on the Python client.")
-        payload = {
+        operation_payload = {
             "operationName": name,
             "query": operation.document,
             "variables": variables,
         }
         url = self.url
-        if bound.operation_name_in_url:
+        if request_contract.operation_name_in_url:
             parts = urlsplit(url)
-            params = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "operationName"]
-            params.append(("operationName", name))
-            url = urlunsplit(parts._replace(query=urlencode(params)))
-        options = {"headers": self.headers, "extensions": {"website_client_operation_kind": operation.kind}}
-        if bound.method == "GET":
-            options["params"] = {
-                **payload,
+            query_parameters = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "operationName"]
+            query_parameters.append(("operationName", name))
+            url = urlunsplit(parts._replace(query=urlencode(query_parameters)))
+
+        request_options = {"headers": self.headers, "extensions": {"website_client_operation_kind": operation.kind}}
+        if request_contract.method == "GET":
+            request_options["params"] = {
+                **operation_payload,
                 "variables": json.dumps(variables, allow_nan=False),
             }
         else:
-            body = {field: payload[field] for field in bound.post_fields}
+            body = {field: operation_payload[field] for field in request_contract.post_fields}
             if variables and "variables" not in body:
                 body["variables"] = variables
-            options["json"] = body
-        request = self.http_client.build_request(bound.method, url, **options)
+            request_options["json"] = body
+
+        request = self.http_client.build_request(request_contract.method, url, **request_options)
         with ExitStack() as stack:
             client = self.http_client
             store = None
@@ -272,16 +295,20 @@ class OperationClient:
                     raise OperationError("request_outside_supported_scope")
                 store = ProfileStore(self._website, self._profile, api_endpoint=self._recorded_endpoint)
                 stack.enter_context(store.locked())
-                if operation.kind == "query" and endpoint_route(str(request.url)) == endpoint_route(self._recorded_endpoint):
-                    state, saved_headers = store.load_endpoint(self._recorded_endpoint)
+                request_route = endpoint_route(str(request.url))
+                recorded_route = endpoint_route(self._recorded_endpoint)
+                if operation.kind == "query" and request_route == recorded_route:
+                    browser_storage, saved_headers = store.load_endpoint(self._recorded_endpoint)
                     request.headers.update(saved_headers)
                 else:
-                    state = store.load()
+                    browser_storage = store.load()
+
                 playwright = stack.enter_context(sync_playwright())
-                request_context = playwright.request.new_context(storage_state=state, ignore_https_errors=False)
+                request_context = playwright.request.new_context(storage_state=browser_storage, ignore_https_errors=False)
                 stack.callback(request_context.dispose)
                 transport = ProfileTransport(request_context, self.url, allowed_methods=("GET", "POST"))
                 client = stack.enter_context(httpx.Client(transport=transport, follow_redirects=False))
+
             response = stack.enter_context(closing(client.send(request, stream=True, follow_redirects=False)))
             if self._use_profile and (response.status_code in {401, 403} or 300 <= response.status_code < 400):
                 raise OperationError(
@@ -305,9 +332,9 @@ class OperationClient:
         if not isinstance(response_payload, dict) or response_payload.get("errors") or not isinstance(response_payload.get("data"), dict):
             raise RuntimeError("GraphQL response failed; partial results were not marked successful.")
         data = response_payload["data"]
-        if bound.download is None:
+        if request_contract.download is None:
             return data
-        return self._download(bound.download.response_url(self.url, data, variables))
+        return self._download(request_contract.download.response_url(self.url, data, variables))
 
     def _download(self, destination):
         """Fetch one validated selected-record PDF without redirects or retries."""

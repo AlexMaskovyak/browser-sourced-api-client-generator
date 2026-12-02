@@ -500,11 +500,13 @@ class Discovery:
     def files(self, source: str, *, sign_in_url: str | None = None) -> dict[str, str]:
         """Assemble sanitized HAR, inferred REST schemas, real definitions and coverage reporting.
 
-        When given, sign_in_url is the browser's starting URL for later interactive
-        sign-in. API endpoints still come from the observed requests.
-
         Keep GraphQL documents individually and combine them only when named definitions
-        do not conflict; inferred shapes never claim complete or live-verified coverage.
+        do not conflict. Inferred shapes describe the traffic observed during capture.
+
+        Args:
+            source: Capture source recorded in the report, such as browser or har.
+            sign_in_url: Browser starting URL saved for later interactive sign-in.
+                The observed requests supply the API endpoints.
         """
         self._approvals.publish(self.documents, self.document_sources)
         self._downloads.publish()

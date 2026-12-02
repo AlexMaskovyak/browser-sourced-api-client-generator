@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from .browser import BrowserError, origin
@@ -121,8 +122,12 @@ def _literal_read(url):
         return False
 
 
-def _public_definition(definition):
-    """Give inferred GETs deterministic route names and preserve query wire names."""
+def _public_definition(definition: dict[str, Any]) -> dict[str, Any]:
+    """Give inferred GETs deterministic route names and preserve query wire names.
+
+    Args:
+        definition: Inferred OpenAPI document to update and validate.
+    """
     paths = {}
     operation_names = set()
     for path, item in sorted(definition.get("paths", {}).items()):

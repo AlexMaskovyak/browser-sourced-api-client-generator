@@ -1,5 +1,6 @@
 """Check the saved-session interface from a browser capture with a GraphQL schema."""
 
+import ast
 import http.server
 import importlib
 import json
@@ -8,11 +9,13 @@ import subprocess
 import sys
 import threading
 import tomllib
+from pathlib import Path
 from types import SimpleNamespace
+from typing import get_type_hints
 from unittest.mock import MagicMock, Mock
 
 import pytest
-from graphql import build_schema, graphql_sync
+from graphql import GraphQLResolveInfo, build_schema, graphql_sync
 
 from website_client.bundle_capture import capture_manifest
 from website_client.definitions import graphql_schema
@@ -31,13 +34,28 @@ DISTRIBUTION = "saved-schema-client"
 
 
 @pytest.fixture
-def schema_application(tmp_path):
-    """Generate the application for the published command checks."""
+def schema_application(tmp_path: Path) -> Path:
+    """Generate the application for the published command checks.
+
+    Args:
+        tmp_path: Temporary directory for the generated package or HTTPS fixture files.
+    """
     return generate_record_client(tmp_path, ENDPOINT)
 
 
-def generate_record_client(tmp_path, endpoint, *, website=WEBSITE, schema=SCHEMA, query=QUERY, operation_name="GetRecord"):
-    """Generate the standalone Ariadne package from recorded website and API evidence."""
+def generate_record_client(
+    tmp_path: Path, endpoint: str, *, website: str = WEBSITE, schema: str = SCHEMA, query: str = QUERY, operation_name: str = "GetRecord"
+) -> Path:
+    """Generate the standalone Ariadne package from recorded website and API evidence.
+
+    Args:
+        tmp_path: Temporary directory for the generated package or HTTPS fixture files.
+        endpoint: GraphQL endpoint to record in the generated client.
+        website: Sign-in URL to record in the capture.
+        schema: GraphQL schema document supplied to the generator.
+        query: Captured GraphQL operation document.
+        operation_name: Declared operation name sent in the captured request.
+    """
     discovery = Discovery()
     discovery.add(
         {
@@ -67,8 +85,12 @@ def generate_record_client(tmp_path, endpoint, *, website=WEBSITE, schema=SCHEMA
     return output
 
 
-def test_browser_schema_client_documents_the_saved_session_commands(schema_application):
-    """The recorded schema package documents login and argument-only CLI and Python reads."""
+def test_browser_schema_client_documents_the_saved_session_commands(schema_application: Path) -> None:
+    """The recorded schema package documents login and argument-only CLI and Python reads.
+
+    Args:
+        schema_application: Generated package with a schema-backed API and a recorded sign-in URL.
+    """
     script = console_script(schema_application)
     readme = (schema_application / "README.md").read_text()
 
@@ -79,8 +101,14 @@ def test_browser_schema_client_documents_the_saved_session_commands(schema_appli
     assert "Client().get_record(record_id=" in readme
 
 
-def test_schema_client_signs_in_and_reads_current_records(tmp_path, monkeypatch, capsys):
-    """The CLI and typed Python facade use a saved session to read their caller's current record."""
+def test_schema_client_signs_in_and_reads_current_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The CLI and typed Python facade use a saved session to read their caller's current record.
+
+    Args:
+        tmp_path: Temporary directory for the generated package or HTTPS fixture files.
+        monkeypatch: Restores the generated package's import path, profile settings and browser substitute.
+        capsys: Captures the generated login and read commands' JSON output.
+    """
     server, records, requests, certificate = start_record_service(tmp_path)
     try:
         website = WEBSITE
@@ -108,9 +136,18 @@ def test_schema_client_signs_in_and_reads_current_records(tmp_path, monkeypatch,
         records["python-choice"] = "Current Python title"
         package = importlib.import_module(PACKAGE)
         upstream_model = importlib.import_module(f"{PACKAGE}.get_record").GetRecord
-        result = package.Client().get_record(record_id="python-choice")
+        client = package.Client()
+        read_record = client.get_record
+        method_annotations = get_type_hints(read_record)
+        expected_record = ("python-choice", records["python-choice"])
+
+        result = read_record(record_id="python-choice")
+
+        assert method_annotations["record_id"] is str
+        assert method_annotations["return"] is upstream_model
+        assert "record_id: Value for $recordId (ID!)." in read_record.__doc__
         assert isinstance(result, upstream_model)
-        assert (result.record.id, result.record.title) == ("python-choice", records["python-choice"])
+        assert (result.record.id, result.record.title) == expected_record
 
         assert requests == [
             (API_PATH, SESSION_COOKIE, "GetRecord", {"recordId": "cli-choice"}),
@@ -125,8 +162,12 @@ def test_schema_client_signs_in_and_reads_current_records(tmp_path, monkeypatch,
                 del sys.modules[module]
 
 
-def test_schema_saved_read_preserves_required_response_type_discriminator(tmp_path):
-    """A required type selection from Ariadne reaches the recorded request contract."""
+def test_schema_saved_read_preserves_required_response_type_discriminator(tmp_path: Path) -> None:
+    """A required type selection from Ariadne reaches the recorded request contract.
+
+    Args:
+        tmp_path: Temporary output for the schema-backed union response client.
+    """
     schema = "type Query { result: Result! } union Result = Record | Folder type Record { id: ID! } type Folder { name: String! }"
     query = "query Search { result { ... on Record { id } ... on Folder { name } } }"
     output = generate_record_client(tmp_path, ENDPOINT, schema=schema, query=query, operation_name="Search")
@@ -134,15 +175,44 @@ def test_schema_saved_read_preserves_required_response_type_discriminator(tmp_pa
     assert "__typename" in operation["document"]
 
 
-def console_script(output):
-    """Read the command the wheel exposes without assuming which metadata table holds it."""
+def test_schema_documents_names_that_collide_with_sdk_locals(tmp_path: Path) -> None:
+    """Publish names that Ariadne adjusts when building the Python method.
+
+    Args:
+        tmp_path: Temporary directory for the generated schema client.
+    """
+    schema = "type Query { label(query: String, variables: String): String }"
+    query = "query List($query: String, $variables: String) { label(query: $query, variables: $variables) }"
+
+    output = generate_record_client(tmp_path, ENDPOINT, schema=schema, query=query, operation_name="List")
+
+    client_source = (output / PACKAGE / "client.py").read_text()
+    method = next(node for node in ast.walk(ast.parse(client_source)) if isinstance(node, ast.FunctionDef) and node.name == "list_")
+    method_docstring = ast.get_docstring(method)
+    assert method_docstring is not None
+    assert "query: Value for $query" in method_docstring
+    assert "variables: Value for $variables" in method_docstring
+
+
+def console_script(output: Path) -> str:
+    """Read the command the wheel exposes without assuming which metadata table holds it.
+
+    Args:
+        output: Generated package directory containing pyproject.toml.
+    """
     metadata = tomllib.loads((output / "pyproject.toml").read_text())
     scripts = metadata["project"].get("scripts") or metadata.get("tool", {}).get("poetry", {}).get("scripts", {})
     return scripts[DISTRIBUTION]
 
 
-def run_console_script(script, arguments, monkeypatch):
-    """Invoke the generated console entry point with the same arguments as the installed command."""
+def run_console_script(script: str, arguments: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Invoke the generated console entry point with the same arguments as the installed command.
+
+    Args:
+        script: Console entry point in module:function form.
+        arguments: Arguments to pass to the generated command.
+        monkeypatch: Temporarily installs the command name and arguments in sys.argv.
+    """
     module, separator, entrypoint = script.partition(":")
     assert separator
     monkeypatch.setattr(sys, "argv", [DISTRIBUTION, *arguments])
@@ -151,7 +221,7 @@ def run_console_script(script, arguments, monkeypatch):
     assert exit_status.value.code == 0
 
 
-def confirmed_browser():
+def confirmed_browser() -> Mock:
     """Provide only the storage state a completed sign-in leaves on the device."""
     cookie = {
         "name": "fixture_session",
@@ -172,18 +242,29 @@ def confirmed_browser():
     return Mock(return_value=MagicMock(__enter__=Mock(return_value=session), __exit__=Mock(return_value=False)))
 
 
-def start_record_service(tmp_path):
-    """Serve an authenticated GraphQL endpoint over HTTPS and record its incoming requests."""
+def start_record_service(
+    tmp_path: Path,
+) -> tuple[http.server.ThreadingHTTPServer, dict[str, str], list[tuple[str, str | None, str | None, dict[str, str]]], Path]:
+    """Serve an authenticated GraphQL endpoint over HTTPS and record its incoming requests.
+
+    Args:
+        tmp_path: Temporary directory to write the fixture HTTPS certificate and key.
+    """
     records = {}
     requests = []
     schema = build_schema(SCHEMA)
 
-    def record(_info, recordId):
-        """Resolve the selected ID against records set independently by the test."""
+    def record(_info: GraphQLResolveInfo, recordId: str) -> dict[str, str]:
+        """Resolve the selected ID against records set independently by the test.
+
+        Args:
+            _info: GraphQL resolver context, unused because the fixture owns the records.
+            recordId: ID selected by the request.
+        """
         return {"id": recordId, "title": records[recordId]}
 
     class RecordHandler(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):
+        def do_POST(self) -> None:
             """Accept only signed-in queries to the recorded HTTPS API path."""
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             cookie = self.headers.get("Cookie")
@@ -206,8 +287,12 @@ def start_record_service(tmp_path):
             self.end_headers()
             self.wfile.write(json.dumps(response.formatted).encode())
 
-        def log_message(self, *_args):
-            """Keep routine HTTP logs out of the test console output."""
+        def log_message(self, *_args: object) -> None:
+            """Keep routine HTTP logs out of the test console output.
+
+            Args:
+                _args: HTTP server log format and values, ignored by the fixture.
+            """
 
     key = tmp_path / "server.key"
     certificate = tmp_path / "ca.crt"

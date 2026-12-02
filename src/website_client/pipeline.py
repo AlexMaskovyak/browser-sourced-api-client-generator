@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from .browser import BrowserError
 from .definitions import MAX_API_DOCUMENT_BYTES, graphql_schema, openapi_document
@@ -215,12 +216,20 @@ def artifact_reference(document: Artifact):
     }
 
 
-def generate_bundle(source, output, name, identifier=None, allow_inferred=False):
+def generate_bundle(source: str | Path, output: str | Path, name: str, identifier: str | None = None, allow_inferred: bool = False) -> dict[str, Any]:
     """Normalize saved inputs, select one service and dispatch its SDK backend.
 
     Without a GraphQL schema, compile captured operation documents directly. With
     a full schema, use the schema-backed generator. Preserve source hashes in the
-    generation report; refuse unusable or ambiguous services before publication."""
+    generation report; refuse unusable or ambiguous services before publication.
+
+    Args:
+        source: Manifest file or standard input when set to '-'.
+        output: New directory where the generated package is published.
+        name: Distribution and installed command name.
+        identifier: Service ID when the manifest contains multiple APIs.
+        allow_inferred: Permit generation from an inferred API definition.
+    """
     from .generation import generate
 
     original = read_manifest(source)

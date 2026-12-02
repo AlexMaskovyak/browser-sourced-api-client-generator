@@ -4,7 +4,9 @@ import argparse
 import importlib
 import json
 import sys
+from collections.abc import Iterable, Mapping, Sequence
 from importlib.resources import files
+from typing import Literal, TypedDict
 
 from ._cli import serialize
 
@@ -19,8 +21,27 @@ def boolean(value):
 QUERY_TYPES = {"string": str, "integer": int, "number": float, "boolean": boolean}
 
 
-def add_query_argument(command, parameter):
-    """Map one CLI flag to the generated method's keyword and omit it when unsupplied."""
+class _QueryParameter(TypedDict):
+    """Fields the CLI uses to expose a generated query parameter."""
+
+    python: str
+    required: bool
+    type: Literal["string", "integer", "number", "boolean"]
+
+
+class _PublicOperation(TypedDict):
+    """Fields the CLI uses to expose a generated read."""
+
+    parameters: list[_QueryParameter]
+
+
+def add_query_argument(command: argparse.ArgumentParser, parameter: _QueryParameter) -> None:
+    """Map a CLI flag to its Python keyword and omit it when unsupplied.
+
+    Args:
+        command: Parser for the saved-session read.
+        parameter: Recorded keyword, scalar type and requiredness.
+    """
     name = parameter["python"]
     command.add_argument(
         "--" + name.replace("_", "-"),
@@ -31,8 +52,13 @@ def add_query_argument(command, parameter):
     )
 
 
-def build_parser(operations, legacy):
-    """Describe the available commands and parse only endpoint keywords into the namespace."""
+def build_parser(operations: Mapping[str, _PublicOperation], legacy: Iterable[str]) -> argparse.ArgumentParser:
+    """Describe the available commands and parse only endpoint keywords into the namespace.
+
+    Args:
+        operations: Recorded public reads and their CLI query parameters, keyed by Python method name.
+        legacy: Explicit-address command names offered alongside the saved-session reads.
+    """
     parser = argparse.ArgumentParser(description="Read the recorded website using your private login profile.")
     commands = parser.add_subparsers(required=True)
     for name, operation in operations.items():
@@ -56,8 +82,12 @@ def build_parser(operations, legacy):
     return parser
 
 
-def main(args=None):
-    """Dispatch login, legacy or typed read commands and print JSON with an exit status."""
+def main(args: Sequence[str] | None = None) -> int:
+    """Dispatch login, legacy or typed read commands and print JSON with an exit status.
+
+    Args:
+        args: Command arguments without the program name. Omit to read the process arguments.
+    """
     arguments = list(sys.argv[1:] if args is None else args)
     if arguments and arguments[0] == "login":
         from ._login import main as login_main

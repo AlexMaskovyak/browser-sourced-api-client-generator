@@ -1,9 +1,11 @@
 """Open this website in a fresh browser and complete interactive login."""
 
 import argparse
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 import json
 from importlib.resources import files
+from os import PathLike
 import sys
 
 from .browser import BrowserError, BrowserSession
@@ -12,8 +14,17 @@ WEBSITE = $website
 
 
 @contextmanager
-def login(url=WEBSITE, *, browser="chrome", browser_path=None):
-    """Yield the signed-in browser session until the caller exits the context."""
+def login(url: str | None = WEBSITE, *, browser: str = "chrome", browser_path: str | PathLike[str] | None = None) -> Iterator[BrowserSession]:
+    """Open Chrome for sign-in and close it when the caller leaves the context.
+
+    Args:
+        url: Sign-in page. Omit to open the address recorded during generation.
+        browser: Installed browser to launch, either chrome or chromium.
+        browser_path: Absolute path to a custom browser executable.
+
+    Yields:
+        The signed-in browser session.
+    """
     metadata = files(__package__).joinpath("_public.json")
     is_application = metadata.is_file()
     observer = None
@@ -36,23 +47,36 @@ def login(url=WEBSITE, *, browser="chrome", browser_path=None):
         yield session
 
 
-def main(args=None):
-    """Run explicit browser sign-in and report success, browser failure or cancellation."""
+def main(args: Sequence[str] | None = None) -> int:
+    """Run interactive sign-in and return the process exit status.
+
+    Args:
+        args: Command arguments, including login. Omit to read the terminal arguments.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["login"])
     add_login_arguments(parser)
     return run_login(parser.parse_args(args), parser)
 
 
-def add_login_arguments(parser):
-    """Declare the same browser options for the launcher and the installed login command."""
+def add_login_arguments(parser: argparse.ArgumentParser) -> None:
+    """Declare the shared sign-in options.
+
+    Args:
+        parser: Parser that accepts the sign-in address and browser options.
+    """
     parser.add_argument("--url", default=WEBSITE, help="Override the website's starting URL.")
     parser.add_argument("--browser", choices=["chrome", "chromium"], default="chrome")
     parser.add_argument("--browser-path", help="Path to the installed browser executable.")
 
 
-def run_login(options, parser):
-    """Confirm login and report its outcome after the browser closes."""
+def run_login(options: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """Confirm sign-in and return the exit status after the browser closes.
+
+    Args:
+        options: Parsed sign-in address and browser options.
+        parser: Parser used to report missing arguments.
+    """
     if not options.url:
         parser.error("Supply the website login address with --url https://...")
     try:

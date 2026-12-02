@@ -5,21 +5,77 @@ import importlib.metadata
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any, TypedDict
+
+from graphql import parse_type
+from graphql.language.ast import TypeNode
 
 from .browser import BrowserError
 from .bundle_capture import captured_website
 from .discovery_manifest.model import encoded
 from .discovery_manifest.records import Kind, Manifest, Service
 from .generation import GeneratedProject, package_name_for, publish_tree, render_template, write_json, write_project_readme, write_runtime_files
-from .operation_contracts import compile_operations
+from .operation_contracts import Operation, Variable, compile_operations
 from .operation_requests import RequestMethod, RequestStyle, request_styles
 
+PYTHON_SCALARS = {"Boolean": "bool", "Float": "float | int", "ID": "str | int", "Int": "int", "String": "str"}
 
-def operation_docstring(operation, download=False):
+
+class SavedParameter(TypedDict):
+    """A generated read flag tied to a Python argument and a server field."""
+
+    wire: str
+    python: str
+    type: str
+    required: bool
+
+
+class SavedRead(TypedDict):
+    """The operation and argument metadata used by the saved-session CLI."""
+
+    operation: str
+    parameters: list[SavedParameter]
+
+
+def variable_annotation(type_node: TypeNode, *, nullable: bool = True) -> str:
+    """Describe scalar, list and singleton inputs accepted by the runtime.
+
+    Args:
+        type_node: Parsed API variable type.
+        nullable: Whether this level of the input permits None.
+    """
+    if type_node.kind == "non_null_type":
+        return variable_annotation(type_node.type, nullable=False)
+    if type_node.kind == "list_type":
+        element = variable_annotation(type_node.type)
+        singleton = variable_annotation(type_node.type, nullable=False)
+        annotation = f"list[{element}] | {singleton}"
+    else:
+        annotation = PYTHON_SCALARS.get(type_node.name.value, "Any")
+    return f"{annotation} | None" if nullable else annotation
+
+
+def render_variable(variable: Variable) -> str:
+    """Type an operation argument without conflating omission and a null value.
+
+    Args:
+        variable: Captured variable with its server name, Python name, and omission rule.
+    """
+    declared_type = parse_type(variable.type)
+    annotation = variable_annotation(declared_type)
+    default = "" if variable.required else " | Unset = UNSET"
+    return f"{variable.parameter}: {annotation}{default}"
+
+
+def operation_docstring(operation: Operation, download: bool = False) -> str:
     """Describe only behavior known from the captured operation contract.
 
     A captured document provides names and declared types, not authoritative
     business descriptions. Do not invent meanings for custom input fields.
+
+    Args:
+        operation: Captured operation and its declared inputs.
+        download: Whether the method returns a PDF instead of a response dictionary.
     """
     action = "Send the GraphQL mutation" if operation.write else "Run the GraphQL query"
     lines = [f"{action} {operation.name}.", ""]
@@ -28,7 +84,11 @@ def operation_docstring(operation, download=False):
     if operation.variables:
         lines.append("Args:")
         for variable in operation.variables:
-            requirement = "Required." if variable.required else "Defaults to UNSET, leaving the variable for the server to resolve."
+            requirement = "Required." if variable.required else "Defaults to UNSET, which leaves this variable out of the request."
+            if not variable.type.endswith("!"):
+                requirement += " Pass None to send null."
+            if variable.type.startswith("["):
+                requirement += " Accepts a list or a single item."
             lines.append(f"    {variable.parameter}: GraphQL ${variable.name}: {variable.type}. {requirement}")
         lines.append("")
     returns = (
@@ -56,12 +116,19 @@ def operation_docstring(operation, download=False):
     return '        """' + "\n        ".join(lines) + '\n        """'
 
 
-def generate_operation_client(manifest: Manifest, target: Service, output, name, lineage):
+def generate_operation_client(manifest: Manifest, target: Service, output: str | Path, name: str, lineage: dict[str, Any]) -> dict[str, Any]:
     """Publish a standalone SDK from one service's captured operation documents.
 
     Compile and validate every document before writing a temporary project.
     Publication refuses an existing output; authentication is never copied from
     the manifest into the SDK. Request conventions come from captured evidence.
+
+    Args:
+        manifest: Captured operation documents and request evidence.
+        target: Selected API service from the normalized manifest.
+        output: New directory where the finished package is published.
+        name: Distribution and installed command name.
+        lineage: Evidence linking the output to its source bundle.
     """
     artifacts = {item.id: item for item in manifest.artifacts}
     documents = tuple(artifacts[ref] for ref in target.operation_artifacts)
@@ -97,7 +164,7 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
         # Keyword-only arguments allow required variables after optional ones.
         # UNSET preserves omission, including non-null variables with server defaults;
         # None would instead send an explicit GraphQL null and can change behavior.
-        parameters = [item.parameter + ": Any" + ("" if item.required else " = UNSET") for item in operation.variables]
+        parameters = [render_variable(item) for item in operation.variables]
         signature = "self" + (", *, " + ", ".join(parameters) if parameters else "")
         arguments = "{" + ", ".join(repr(item.parameter) + ": " + item.parameter for item in operation.variables) + "}"
         methods.append(
@@ -163,8 +230,14 @@ def generate_operation_client(manifest: Manifest, target: Service, output, name,
         return report
 
 
-def saved_session_documentation(public_ops, package, name):
-    """Show an installed read with its actual CLI flags and Python arguments."""
+def saved_session_documentation(public_ops: dict[str, SavedRead], package: str, name: str) -> str:
+    """Show an installed read with its actual CLI flags and Python arguments.
+
+    Args:
+        public_ops: Saved reads indexed by their Python method names.
+        package: Python import name.
+        name: Installed command name.
+    """
     if not public_ops:
         return ""
     method = min(public_ops, key=lambda key: sum(parameter["required"] for parameter in public_ops[key]["parameters"]))
@@ -191,8 +264,13 @@ def saved_session_documentation(public_ops, package, name):
     )
 
 
-def captured_request_metadata(operation, style):
-    """Package the observed request document and wire conventions for an installed read."""
+def captured_request_metadata(operation: Operation, style: RequestStyle) -> dict[str, Any]:
+    """Package the observed request document and wire conventions for an installed read.
+
+    Args:
+        operation: Compiled query or mutation and its declared inputs.
+        style: Observed HTTP method, query routing and body fields.
+    """
     return {
         "kind": "graphql-operation",
         "method": operation.method,
@@ -229,13 +307,29 @@ def download_documentation(operations, metadata, package, command):
 
 
 def public_scalar_type(graphql_type: str) -> str | None:
-    """Map standard GraphQL scalar variable types to public CLI argument types."""
+    """Map standard GraphQL scalar variable types to public CLI argument types.
+
+    Args:
+        graphql_type: Declared variable type, including its nullability marker.
+    """
     base = graphql_type.rstrip("!")
     return {"String": "string", "ID": "string", "Int": "integer", "Float": "number", "Boolean": "boolean"}.get(base)
 
 
-def write_public_operation_files(project: Path, module: Path, name: str, package: str, website: str, endpoint: str, operations):
-    """Write the saved-session runtime and return the read metadata used by the CLI."""
+def write_public_operation_files(
+    project: Path, module: Path, name: str, package: str, website: str, endpoint: str, operations: tuple[Operation, ...]
+) -> dict[str, SavedRead]:
+    """Write the saved-session runtime and return the read metadata used by the CLI.
+
+    Args:
+        project: Staged package root.
+        module: Directory for the importable package.
+        name: Installed command name.
+        package: Python import name.
+        website: Recorded sign-in page.
+        endpoint: Recorded API address.
+        operations: Compiled operation contracts to expose.
+    """
     public_ops = {}
     for operation in operations:
         if operation.write or operation.method in {"login", "close"}:
@@ -254,8 +348,29 @@ def write_public_operation_files(project: Path, module: Path, name: str, package
     return public_ops
 
 
-def write_saved_session_files(project, module, name, package, website, endpoint, operations, *, schema_queries=None):
-    """Package the shared saved-session CLI, login and profile metadata."""
+def write_saved_session_files(
+    project: Path,
+    module: Path,
+    name: str,
+    package: str,
+    website: str,
+    endpoint: str,
+    operations: dict[str, SavedRead],
+    *,
+    schema_queries: dict[str, str] | None = None,
+) -> None:
+    """Package the shared saved-session CLI, login and profile metadata.
+
+    Args:
+        project: Staged package root containing its build metadata.
+        module: Directory for the importable package.
+        name: Installed command name.
+        package: Python import name.
+        website: Recorded sign-in page.
+        endpoint: Recorded API address.
+        operations: Saved reads and their argument descriptions.
+        schema_queries: Optional operation text emitted by the typed SDK.
+    """
     import tomlkit
 
     for filename in ("runtime_profile.py", "public_runtime.py", "public_cli.py"):

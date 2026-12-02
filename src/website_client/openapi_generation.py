@@ -3,6 +3,7 @@
 import ast
 import hashlib
 import re
+from collections.abc import Collection
 from pathlib import Path
 
 from .browser import BrowserError
@@ -67,8 +68,13 @@ def guard_endpoint_request_builders(path):
     path.write_text("from ... import _openapi_request\n" + "".join(lines))
 
 
-def inferred_read_name(path, used_names):
-    """Name a literal GET route consistently and distinguish colliding spellings."""
+def inferred_read_name(path: str, used_names: Collection[str]) -> str:
+    """Name a literal GET route consistently and distinguish colliding spellings.
+
+    Args:
+        path: Literal observed GET path.
+        used_names: Read method names already assigned in the generated client.
+    """
     base_name = method_name("get_" + re.sub(r"[^a-zA-Z0-9_]+", "_", path).strip("_"))
     if base_name in used_names:
         suffix = hashlib.sha256(("GET " + path).encode()).hexdigest()[:OPERATION_SUFFIX_HEX_CHARACTERS]
