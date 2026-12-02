@@ -6,9 +6,11 @@ Apply these rules to source, generated clients, tests, command help, documentati
 
 - Put the main operation first. Place private helpers below their first caller. Keep definitions earlier when Python needs them at import time, as with decorators and defaults.
 - Use guard clauses. Return, raise or continue when the outcome is known. Keep the main path flat. Use deeper nesting only when it expresses a real dependency, such as cleanup inside a context manager.
-- Split multi-step data processing into named stages. Use generator expressions, comprehensions or `filter` where they clarify each stage. Save intermediate generators in descriptive variables. Consume each once. Use a list when you need two passes. Keep an explicit loop for side effects, ordered actions or distinct failure handling.
+- Split multi-step processing into named stages. Save intermediate values when they explain what a step produces or give an assertion a clear subject. Name functions and variables for their role. Use generator expressions, comprehensions or `filter` where they clarify a stage. Consume a generator once. Use a list when you need two passes. Keep an explicit loop for side effects, ordered actions or distinct failure handling.
 - Give each function one job. Name inputs, results and limits for their purpose. Include units in size and time limits. Use blank lines between logical steps and standard Python spacing between definitions. Break long expressions into readable blocks.
-- Write a docstring for every function, method and test, including generated public methods. Describe what the caller gets or what the test proves. If a line needs a comment to explain what it does, try a clearer name or a smaller function first. Keep comments that explain a constraint, a required order or a decision that still needs explanation.
+- Annotate every caller-supplied parameter and the return type of each added or changed Python function and method. Apply this to templates, generated methods, tests and fixture helpers. Use the available input and response types. Use `Any` only where the available contract cannot describe the value.
+- Give every function, method and test a docstring. Describe each caller-supplied parameter in an `Args:` section. Explain return values, side effects and failures that callers need to know. For tests, state the scenario and observable result.
+- Keep comments that explain a constraint, a required order or a decision the code cannot express.
 
 ## Preserve the public contract
 
@@ -18,9 +20,10 @@ Apply these rules to source, generated clients, tests, command help, documentati
 
 ## Prove the change
 
-1. Define the stage contract. Follow the independent agent assignments in `tests/README.md`. Use a fresh acceptance-test author before implementation and a separate user for the generated client. Reproduce defects before fixing them.
+1. Define the stage contract, implementation steps and completion checks in `PLAN.md` before changing behavior. Keep the plan focused on the target workflows, boundaries and decisions that affect implementation. Record trial results and test counts in the review or handoff. Follow the independent assignments in `tests/README.md`. Reproduce a reported defect before changing the implementation.
 2. Separate setup, action and assertions. Name expected and observed values. For generated reads, install the wheel, change server data and check each Python and CLI result against the actual request and current record.
-3. Keep commits focused. Run the affected tests before committing and the full relevant suite before pushing. Use `.github/pull_request_template.md` for the PR. Identify the tested commit and limits.
+3. Review the current PR diff against its base, including changed production code, templates, fixtures and tests. Check names, intermediate values, spacing, comments, annotations and parameter descriptions by reading the diff. For changes to a generated interface, build its wheel and inspect the installed signatures, parameter help and typing marker in a clean environment. Follow the generated README and compare its commands with installed help.
+4. Keep commits focused. Run the affected tests and the standards checker against the PR base before committing. Run the full relevant suite before pushing. Use `.github/pull_request_template.md` for the PR. Report the tested commit, checks and limits.
 
 ## Write for the reader
 
