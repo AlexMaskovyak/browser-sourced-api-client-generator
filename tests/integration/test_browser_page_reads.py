@@ -1,5 +1,7 @@
 """Installed browser-backed reads use the signed-in page's normal fetch rules."""
 
+from __future__ import annotations
+
 import http.server
 import json
 import os
@@ -7,14 +9,20 @@ import secrets
 import shutil
 import ssl
 import threading
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import pytest
+from playwright.sync_api import Page
 
 from website_client.discovery_manifest import artifact, new_bundle, service, write_bundle
 from website_client.pipeline import generate_bundle
+
+if TYPE_CHECKING:
+    from docker.terminal_command import Command
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 QUERY = "query ReadStatus { status }\n"
@@ -49,12 +57,17 @@ class LocalPageRead:
 
 
 @pytest.fixture(scope="module")
-def installed_page_read_client(tmp_path_factory):
-    """Build and independently install a generated read with no embedded session values."""
+def installed_page_read_client(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """Build and independently install a generated read with no embedded session values.
+
+    Args:
+        tmp_path_factory: Module-scoped factory for the independent install and consumer directory.
+    """
     root = tmp_path_factory.mktemp("installed-page-read")
     document = artifact("read.graphql", "graphql-operations", QUERY, "external")
     manifest = root / "manifest.json"
-    write_bundle(new_bundle([document], [service("graphql", "https://example.test/graphql", operations=[document["id"]])]), manifest)
+    api = service("graphql", "https://example.test/graphql", operations=[document["id"]])
+    write_bundle(new_bundle([document], [api]), manifest)
     project = root / "generated"
     generate_bundle(manifest, project, "page-read-client")
     with pytest.MonkeyPatch.context() as patch:
@@ -71,8 +84,14 @@ def installed_page_read_client(tmp_path_factory):
 
 
 @pytest.fixture(params=["same-origin", "cors-allowed", "cors-denied"])
-def local_page_read(request, tmp_path, monkeypatch):
-    """Serve a signed-in local page and an API with explicit allow or deny CORS responses."""
+def local_page_read(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[LocalPageRead]:
+    """Serve a signed-in local page and an API with explicit allow or deny CORS responses.
+
+    Args:
+        request: Pytest request containing the selected origin and CORS scenario.
+        tmp_path: Directory for the fixture certificate and isolated browser home.
+        monkeypatch: Fixture that restores the host import path and home environment after the test.
+    """
     monkeypatch.syspath_prepend("/work/docker")
     monkeypatch.setenv("HOME", str(tmp_path))
     from fixture_site import prepare_tls
@@ -102,8 +121,13 @@ def local_page_read(request, tmp_path, monkeypatch):
             worker.join()
 
 
-def test_installed_browser_read_matches_page_fetch_and_enforces_cors(installed_page_read_client, local_page_read):
-    """An installed read keeps the original tab and session, matches normal fetch context, and honors the API's CORS permission."""
+def test_installed_browser_read_matches_page_fetch_and_enforces_cors(installed_page_read_client: tuple[Path, Path], local_page_read: LocalPageRead) -> None:
+    """An installed read keeps the original tab and session, matches normal fetch context, and honors the API's CORS permission.
+
+    Args:
+        installed_page_read_client: Independent Python interpreter and installed consumer script.
+        local_page_read: Disposable app with current values, origin policy, and API request log.
+    """
     from terminal_command import Command, eventually
 
     python, consumer = installed_page_read_client
@@ -118,14 +142,15 @@ def test_installed_browser_read_matches_page_fetch_and_enforces_cors(installed_p
         page = read_from_website(command, site)
         os.write(command.terminal, b"\n")
 
-        def client_finished():
-            """Wait for the installed consumer's result while its browser remains open for inspection."""
+        def client_finished() -> bool:
+            """Report whether the installed consumer printed a result while its browser remains open."""
             command.pump()
             return "CLIENT_RESULT " in command.output
 
         eventually(client_finished)
         result_line = next(line for line in command.output.splitlines() if line.startswith("CLIENT_RESULT "))
         result = json.loads(result_line.removeprefix("CLIENT_RESULT "))
+
         assert page.url == site.url
         assert page.context.pages == [page]
         assert page.get_by_role("button", name="Read status", exact=True).is_visible()
@@ -146,8 +171,13 @@ def test_installed_browser_read_matches_page_fetch_and_enforces_cors(installed_p
         command.stop()
 
 
-def test_installed_cli_read_uses_browser_permissions(installed_page_read_client, local_page_read):
-    """The CLI returns current data with browser permission and sends no protected POST after a denied preflight."""
+def test_installed_cli_read_uses_browser_permissions(installed_page_read_client: tuple[Path, Path], local_page_read: LocalPageRead) -> None:
+    """The CLI returns current data with browser permission and sends no protected POST after a denied preflight.
+
+    Args:
+        installed_page_read_client: Independent install used to locate the generated CLI beside its interpreter.
+        local_page_read: Disposable app with the API endpoint, origin policy, and received requests.
+    """
     from terminal_command import Command
 
     python, _consumer = installed_page_read_client
@@ -185,8 +215,13 @@ def test_installed_cli_read_uses_browser_permissions(installed_page_read_client,
         command.stop()
 
 
-def read_from_website(command, site):
-    """Read through the page before changing the response for the installed client."""
+def read_from_website(command: Command, site: LocalPageRead) -> Page:
+    """Read through the page before changing the response for the installed client.
+
+    Args:
+        command: Terminal command that owns the browser session.
+        site: App that supplies the expected page result and lets the test change the server data.
+    """
     from terminal_command import eventually
 
     eventually(command.ready)
@@ -201,11 +236,16 @@ def read_from_website(command, site):
     return page
 
 
-def assert_client_matches_website(site):
-    """Compare session, request bytes and fetch context at the receiving API."""
+def assert_client_matches_website(site: LocalPageRead) -> None:
+    """Compare session, request bytes and fetch context at the receiving API.
+
+    Args:
+        site: App that records the native POST first and the installed client's POST second.
+    """
     assert len(site.posts) == 2, "The generated read must send exactly one request without retry"
     page_request, client_request = site.posts
-    expected_body = json.dumps({"operationName": "ReadStatus", "query": QUERY, "variables": {}}, separators=(",", ":")).encode()
+    expected_operation = {"operationName": "ReadStatus", "query": QUERY, "variables": {}}
+    expected_body = json.dumps(expected_operation, separators=(",", ":")).encode()
     assert page_request.method == client_request.method == "POST"
     assert page_request.path == client_request.path == "/graphql"
     assert page_request.body == client_request.body == expected_body
@@ -220,16 +260,24 @@ def assert_client_matches_website(site):
     assert observed_context == expected_context
 
 
-def page_read_handler(site):
-    """Build a local handler with real cookies, CSRF checking and browser-enforced CORS."""
+def page_read_handler(site: LocalPageRead) -> type[http.server.BaseHTTPRequestHandler]:
+    """Build a local handler with real cookies, CSRF checking and browser-enforced CORS.
+
+    Args:
+        site: Shared fixture state with the endpoint, session values, and received POSTs.
+    """
 
     class Handler(http.server.BaseHTTPRequestHandler):
         """Serve a normal application fetch and record its authenticated API requests."""
 
-        def log_message(self, *_arguments):
-            """Keep synthetic session values out of test output."""
+        def log_message(self, *_arguments: object) -> None:
+            """Keep synthetic session values out of test output.
 
-        def do_GET(self):
+            Args:
+                *_arguments: HTTP server log format and values, left unused to suppress fixture logs.
+            """
+
+        def do_GET(self) -> None:
             """Issue a fixture session on the app page and serve its own fetch code."""
             if self.path == "/app":
                 content = (FIXTURES / "browser-page-read.html").read_bytes()
@@ -254,14 +302,14 @@ def page_read_handler(site):
             self.end_headers()
             self.wfile.write(content)
 
-        def do_OPTIONS(self):
+        def do_OPTIONS(self) -> None:
             """Grant preflight permission only when this fixture explicitly enables CORS."""
             site.preflights += 1
             self.send_response(204)
             self.cors_headers()
             self.end_headers()
 
-        def do_POST(self):
+        def do_POST(self) -> None:
             """Require the real browser's session and return the fixture's current status."""
             body = self.rfile.read(int(self.headers["Content-Length"]))
             headers = {name.lower(): value for name, value in self.headers.items()}
@@ -281,7 +329,7 @@ def page_read_handler(site):
             response = {"data": {"status": site.status}} if status == 200 else {"errors": [{"message": "Read rejected"}]}
             self.wfile.write(json.dumps(response).encode())
 
-        def cors_headers(self):
+        def cors_headers(self) -> None:
             """Permit the selected application origin and credentials only in the allowed case."""
             if site.mode != "cors-allowed":
                 return

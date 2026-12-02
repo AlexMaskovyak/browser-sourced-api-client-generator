@@ -1,19 +1,32 @@
 """Check URL-free installed REST reads generated from a real browser discovery."""
 
+from __future__ import annotations
+
 import json
 import os
 import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from .support import BROWSER, GeneratedApplication, assert_installed_read_returns_fresh_subject, install_application, run_browser_sign_in
 
+if TYPE_CHECKING:
+    from docker.message_site import MessageSite
 
-def test_manifest_rest_client_signs_in_and_reads_current_data(site, tmp_path):
-    """A manifest-built wheel signs in at the recorded page and reads its prefixed API once per interface."""
+
+def test_manifest_rest_client_signs_in_and_reads_current_data(site: MessageSite, tmp_path: Path) -> None:
+    """A manifest-built wheel signs in at the recorded page and reads its prefixed API once per interface.
+
+    Args:
+        site: Disposable message app and its authoritative request log.
+        tmp_path: Workspace for the capture, generated project, installed wheel, and saved profile.
+    """
     captured = tmp_path / "capture"
     manifest = tmp_path / "normalized.json"
     project = tmp_path / "login-client"
     profile = tmp_path / "private-runtime-profile"
+
     api_base = publish_prefixed_api(site)
     capture_dashboard(site, captured)
     run_generator("normalize", "--input", str(captured), "--output", str(manifest))
@@ -50,8 +63,12 @@ def test_manifest_rest_client_signs_in_and_reads_current_data(site, tmp_path):
         assert site.message_requests[-1]["browser_fetch"] is False
 
 
-def publish_prefixed_api(site):
-    """Serve a published API definition with a base path distinct from the sign-in page."""
+def publish_prefixed_api(site: MessageSite) -> str:
+    """Serve a published API definition with a base path distinct from the sign-in page.
+
+    Args:
+        site: Running message fixture whose HTTPS handler will serve the prefixed API.
+    """
     from message_site import MessageRequestHandler
 
     api_base = site.url.rsplit("/", 1)[0] + "/api/v1"
@@ -61,7 +78,7 @@ def publish_prefixed_api(site):
     class PublishedAPIHandler(MessageRequestHandler):
         """Extend the fixture to publish the OpenAPI definition over HTTPS."""
 
-        def do_GET(self):
+        def do_GET(self) -> None:
             """Serve the definition to signed-in users and preserve other fixture routes."""
             if self.path == "/app" and not self.authenticated:
                 self.site.sign_in_page_visits += 1
@@ -73,13 +90,19 @@ def publish_prefixed_api(site):
     return api_base
 
 
-def message_definition(api_base):
-    """Describe the message GET with its published method and query argument names."""
-    message = {
+def message_definition(api_base: str) -> dict[str, object]:
+    """Describe the message GET with its published method and query argument names.
+
+    Args:
+        api_base: Published API base URL, including the path prefix.
+    """
+    message_schema = {
         "type": "object",
         "required": ["id", "subject"],
         "properties": {"id": {"type": "string"}, "subject": {"type": "string"}},
     }
+    response_content = {"application/json": {"schema": message_schema}}
+    message_id_parameter = {"name": "message_id", "in": "query", "required": True, "schema": {"type": "string"}}
     return {
         "openapi": "3.1.0",
         "info": {"title": "Message API", "version": "1.0.0"},
@@ -88,16 +111,21 @@ def message_definition(api_base):
             "/message": {
                 "get": {
                     "operationId": "get_message",
-                    "parameters": [{"name": "message_id", "in": "query", "required": True, "schema": {"type": "string"}}],
-                    "responses": {"200": {"description": "Current message", "content": {"application/json": {"schema": message}}}},
+                    "parameters": [message_id_parameter],
+                    "responses": {"200": {"description": "Current message", "content": response_content}},
                 },
             },
         },
     }
 
 
-def capture_dashboard(site, destination):
-    """Record the browser's own message fetch and the site's published definition."""
+def capture_dashboard(site: MessageSite, destination: Path) -> None:
+    """Record the browser's own message fetch and the site's published definition.
+
+    Args:
+        site: Message app that supplies the dashboard and the expected record.
+        destination: Directory for the discovery files recorded by the generator.
+    """
     from terminal_command import Command, eventually
     from test_login import assert_no_credentials, complete_login
 
@@ -108,8 +136,8 @@ def capture_dashboard(site, destination):
         complete_login(command, site)
         os.write(command.terminal, b"\n")
 
-        def capture_ready():
-            """Wait until subsequent browser actions will be recorded."""
+        def capture_ready() -> bool:
+            """Report when the capture command is ready to record browser actions."""
             command.pump()
             return "Capture started." in command.output
 
@@ -118,7 +146,8 @@ def capture_dashboard(site, destination):
         with page.expect_response(lambda response: site.message_path + "?" in response.url) as exchange:
             page.reload()
         assert exchange.value.json() == site.messages["m1"]
-        definition = page.goto(site.url.rsplit("/", 1)[0] + "/openapi.json")
+        definition_url = site.url.rsplit("/", 1)[0] + "/openapi.json"
+        definition = page.goto(definition_url)
         assert definition.ok
         page.wait_for_load_state("networkidle")
         os.write(command.terminal, b"\n")
@@ -132,8 +161,12 @@ def capture_dashboard(site, destination):
         command.stop()
 
 
-def run_generator(*arguments):
-    """Require each offline generator command to finish without an error."""
+def run_generator(*arguments: str) -> None:
+    """Require each offline generator command to finish without an error.
+
+    Args:
+        *arguments: Generator subcommand and its flags, passed as separate strings.
+    """
     result = subprocess.run(
         ["website-client", *arguments],
         capture_output=True,

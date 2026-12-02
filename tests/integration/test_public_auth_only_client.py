@@ -1,18 +1,27 @@
 """Installed clients sign in once via login, close Chrome, and run normalized Python and CLI reads without URLs."""
 
+from __future__ import annotations
+
 import http.server
 import json
 import os
 import ssl
 import subprocess
 import threading
-from contextlib import closing, contextmanager
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, closing, contextmanager
+from pathlib import Path
 from string import Template
+from typing import TYPE_CHECKING, Protocol, TypedDict, cast
 from uuid import uuid4
 
 import pytest
 from test_browser_login_and_pages import BROWSER
 from test_existing_browser_attachment import DOCKER_CHROMIUM, REPOSITORY
+
+if TYPE_CHECKING:
+    from docker.fixture_site import SiteRequestHandler
+    from docker.terminal_command import Command
 
 pytestmark = pytest.mark.skipif(not DOCKER_CHROMIUM.is_file(), reason="Requires the Docker Chromium test container")
 
@@ -24,8 +33,54 @@ CLIENT_NAME = "fixture-records"
 READ_BODY = {"operationName": "ReadRecords", "variables": {}, "query": "query ReadRecords { records { id } }"}
 
 
-def test_installed_python_and_cli_read_fresh_records_after_mfa_login_without_visiting_read_view(installed_public_client, tmp_path):
-    """After record-client login completes MFA and closes Chrome, Python and CLI each send one authorized request without URL flags."""
+class RecordsSite(Protocol):
+    """Describe the fixture fields shared by both sign-in and read scenarios."""
+
+    url: str
+    secrets: dict[str, str]
+    counts: dict[str, int]
+    records: list[dict[str, str]]
+    record_visits: int
+
+
+class AuthOnlyReadReceipt(TypedDict):
+    """Describe the receipt written for each cookie-only API query."""
+
+    authorized: bool
+    browser: bool
+    body: dict[str, object]
+    ids: list[str]
+
+
+class AuthOnlyRecordsSite(RecordsSite, Protocol):
+    """Expose the fixture controls and request log for cookie-only reads."""
+
+    api_receipts: list[AuthOnlyReadReceipt]
+    api_writes: int
+    disable_read_view: bool
+    sessions_active: bool
+
+
+class HeaderProtectedRecordsSite(RecordsSite, Protocol):
+    """Expose both HTTPS origins and the API request logs for header-protected reads."""
+
+    app_origin: str
+    api_origin: str
+    role: str | None
+    landing_receipts: list[dict[str, object]]
+    read_receipts: list[dict[str, object]]
+    api_requests: list[tuple[str, str]]
+
+
+def test_installed_python_and_cli_read_fresh_records_after_mfa_login_without_visiting_read_view(
+    installed_public_client: tuple[AuthOnlyRecordsSite, Path], tmp_path: Path
+) -> None:
+    """After record-client login completes MFA and closes Chrome, Python and CLI each send one authorized request without URL flags.
+
+    Args:
+        installed_public_client: Running fixture app and its installed client wheel after discovery.
+        tmp_path: Directory for the new saved profile and independent consumer working directory.
+    """
     site, installed = installed_public_client
     profile = tmp_path / "private-profile"
 
@@ -58,8 +113,14 @@ def test_installed_python_and_cli_read_fresh_records_after_mfa_login_without_vis
 
 
 @pytest.mark.parametrize("interface", ["python", "cli"])
-def test_installed_read_uses_app_headers_observed_at_recorded_api_origin(interface, tmp_path, monkeypatch):
-    """Each installed interface returns fresh records with one HTTPS POST after login observes the API headers during landing."""
+def test_installed_read_uses_app_headers_observed_at_recorded_api_origin(interface: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each installed interface returns fresh records with one HTTPS POST after login observes the API headers during landing.
+
+    Args:
+        interface: Installed Python or CLI entry point selected by pytest.
+        tmp_path: Directory for the fixture certificates, installed package, and saved profile.
+        monkeypatch: Fixture that restores the host environment and imports after the test.
+    """
     prepare_installed_client_environment(tmp_path, monkeypatch)
     with header_protected_records_site(tmp_path) as site:
         assert site.app_origin != site.api_origin
@@ -69,7 +130,8 @@ def test_installed_read_uses_app_headers_observed_at_recorded_api_origin(interfa
         assert capture_receipt == expected_cross_origin_read(site, browser=True)
         assert site.record_visits == 1
         captured_role = site.role
-        assert captured_role not in (tmp_path / "capture/manifest.json").read_text()
+        saved_manifest = (tmp_path / "capture/manifest.json").read_text()
+        assert captured_role not in saved_manifest
 
         site.counts = dict.fromkeys(site.counts, 0)
         site.record_visits = 0
@@ -92,13 +154,15 @@ def test_installed_read_uses_app_headers_observed_at_recorded_api_origin(interfa
             "status": 200,
         }
 
-        site.records = [{"id": f"{interface}-z-{uuid4().hex}"}, {"id": f"{interface}-a-{uuid4().hex}"}]
+        fresh_ids = [f"{interface}-z-{uuid4().hex}", f"{interface}-a-{uuid4().hex}"]
+        site.records = [{"id": record_id} for record_id in fresh_ids]
         expected_records = {"records": site.records.copy()}
         requests_before = len(site.api_requests)
 
         result = run_installed_read(installed, interface, profile, tmp_path)
 
-        assert site.api_requests[requests_before:] == [("POST", API_PATH)], "Expected one direct request at the recorded API origin"
+        actual_requests = site.api_requests[requests_before:]
+        assert actual_requests == [("POST", API_PATH)], "Expected one direct request at the recorded API origin"
         (receipt,) = site.read_receipts
         assert receipt["method"] == "POST"
         assert receipt["authenticated"] is True, "The saved session cookie must reach the recorded API"
@@ -115,8 +179,16 @@ def test_installed_read_uses_app_headers_observed_at_recorded_api_origin(interfa
         assert site.landing_receipts == [landing_receipt]
 
 
-def test_installed_client_succeeds_when_read_view_is_removed_after_generation(installed_public_client, tmp_path):
-    """Removing the captured read view after generation still allows login and CLI reads to succeed."""
+def test_installed_client_succeeds_when_read_view_is_removed_after_generation(
+    installed_public_client: tuple[AuthOnlyRecordsSite, Path], tmp_path: Path
+) -> None:
+    """Removing the captured read view after generation still allows login and CLI reads to succeed.
+
+    Args:
+        installed_public_client: Fixture app and installed wheel after discovery, with controls to remove the read
+            view.
+        tmp_path: Directory for a fresh saved session and independent consumer working directory.
+    """
     site, installed = installed_public_client
     site.disable_read_view = True
     profile = tmp_path / "private-profile"
@@ -135,8 +207,16 @@ def test_installed_client_succeeds_when_read_view_is_removed_after_generation(in
     assert site.api_receipts[0]["browser"] is False
 
 
-def test_installed_python_and_cli_report_expired_auth_without_reopening_chrome(installed_public_client, tmp_path):
-    """After the backend invalidates the session, Python and CLI report authentication_required after one request without login."""
+def test_installed_python_and_cli_report_expired_auth_without_reopening_chrome(
+    installed_public_client: tuple[AuthOnlyRecordsSite, Path], tmp_path: Path
+) -> None:
+    """After the backend invalidates the session, Python and CLI report authentication_required after one request without login.
+
+    Args:
+        installed_public_client: Fixture app and installed wheel, with control over session validity and request
+            receipts.
+        tmp_path: Directory for the saved profile used by both installed interfaces.
+    """
     site, installed = installed_public_client
     profile = tmp_path / "private-profile"
     run_installed_login(installed / "bin/record-client", site, profile)
@@ -155,8 +235,13 @@ def test_installed_python_and_cli_report_expired_auth_without_reopening_chrome(i
 
 
 @pytest.fixture
-def installed_public_client(tmp_path, monkeypatch):
-    """Capture a read from a separate view during discovery and install its generated wheel in isolation."""
+def installed_public_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[AuthOnlyRecordsSite, Path]]:
+    """Capture a read from a separate view during discovery and install its generated wheel in isolation.
+
+    Args:
+        tmp_path: Directory for the isolated app, discovery, generated wheel, and installation.
+        monkeypatch: Fixture that restores the host browser environment and Python import path.
+    """
     prepare_installed_client_environment(tmp_path, monkeypatch)
     with auth_only_records_site(tmp_path) as site:
         installed = capture_and_install_record_client(site, tmp_path)
@@ -169,15 +254,26 @@ def installed_public_client(tmp_path, monkeypatch):
         yield site, installed
 
 
-def prepare_installed_client_environment(tmp_path, monkeypatch):
-    """Use the Docker browser and isolate browser state and imports from the host."""
+def prepare_installed_client_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use the Docker browser and isolate browser state and imports from the host.
+
+    Args:
+        tmp_path: Directory assigned as the test browser's home.
+        monkeypatch: Fixture that restores host imports and environment values after the test.
+    """
     monkeypatch.syspath_prepend(str(REPOSITORY / "docker"))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("PYTHONPATH", raising=False)
 
 
-def capture_and_install_record_client(site, tmp_path, *, wait_for_landing=False):
-    """Generate from the site's captured read and install its wheel in an independent environment."""
+def capture_and_install_record_client(site: RecordsSite, tmp_path: Path, *, wait_for_landing: bool = False) -> Path:
+    """Generate from the site's captured read and install its wheel in an independent environment.
+
+    Args:
+        site: Running fixture app that supplies the capture URL and sign-in fields.
+        tmp_path: Directory for the capture, generated project, and installed wheel.
+        wait_for_landing: Whether to wait for the landing query when it supplies session headers.
+    """
     from test_login import install_generated_wheel
 
     capture = tmp_path / "capture"
@@ -194,8 +290,14 @@ def capture_and_install_record_client(site, tmp_path, *, wait_for_landing=False)
     return installed
 
 
-def capture_record_read(site, output, *, wait_for_landing=False):
-    """Run normal discovery, sign in through MFA, and open the read view once so discovery captures the query."""
+def capture_record_read(site: RecordsSite, output: Path, *, wait_for_landing: bool = False) -> None:
+    """Run normal discovery, sign in through MFA, and open the read view once so discovery captures the query.
+
+    Args:
+        site: Fixture app exposing a normal sign-in page and the record view.
+        output: Directory that receives the browser observations.
+        wait_for_landing: Whether the landing query must finish before opening the read view.
+    """
     from terminal_command import Command, eventually
     from test_login import complete_login
 
@@ -219,14 +321,25 @@ def capture_record_read(site, output, *, wait_for_landing=False):
         command.stop()
 
 
-def capture_started(command):
-    """Wait for passive discovery recording to start before navigating to the read view."""
+def capture_started(command: Command) -> bool:
+    """Wait for passive discovery recording to start before navigating to the read view.
+
+    Args:
+        command: Discovery terminal command whose output signals capture readiness.
+    """
     command.pump()
     return "Capture started" in command.output
 
 
-def run_installed_login(executable, site, profile, *, wait_for_landing=False):
-    """Sign in once through record-client login without URL flags and verify Chrome closes cleanly."""
+def run_installed_login(executable: Path, site: RecordsSite, profile: Path, *, wait_for_landing: bool = False) -> None:
+    """Sign in once through record-client login without URL flags and verify Chrome closes cleanly.
+
+    Args:
+        executable: Path to the installed record-client executable.
+        site: Fixture app supplying sign-in inputs and the expected landing URL.
+        profile: Destination for the newly saved browser session.
+        wait_for_landing: Whether to wait for the landing query that supplies API session context.
+    """
     from terminal_command import Command, eventually
     from test_login import complete_login
 
@@ -245,8 +358,15 @@ def run_installed_login(executable, site, profile, *, wait_for_landing=False):
         command.stop()
 
 
-def run_installed_read(installed, interface, profile, tmp_path):
-    """Run Client().read_records() or record-client read-records with no URL flags, no browser, and stdin closed."""
+def run_installed_read(installed: Path, interface: str, profile: Path, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    """Run Client().read_records() or record-client read-records with no URL flags, no browser, and stdin closed.
+
+    Args:
+        installed: Client installation directory containing Python and CLI entry points.
+        interface: Installed interface to invoke, either python or cli.
+        profile: Previously saved browser session used to authorize the read.
+        tmp_path: Directory for the fixture certificate and isolated working directory.
+    """
     environment = {key: value for key, value in os.environ.items() if key not in {"PYTHONPATH", "PYTHONHOME"} and not key.startswith("WEBSITE_CLIENT_")}
     environment.update(
         {
@@ -258,7 +378,9 @@ def run_installed_read(installed, interface, profile, tmp_path):
         }
     )
     if interface == "python":
-        arguments = [str(installed / "bin/python"), "-I", "-c", "import json; from record_client import Client; print(json.dumps(Client().read_records()))"]
+        python = installed / "bin/python"
+        consumer = "import json; from record_client import Client; print(json.dumps(Client().read_records()))"
+        arguments = [str(python), "-I", "-c", consumer]
     else:
         arguments = [str(installed / "bin/record-client"), "read-records"]
     return subprocess.run(
@@ -272,14 +394,18 @@ def run_installed_read(installed, interface, profile, tmp_path):
     )
 
 
-def auth_only_records_site(tmp_path):
-    """Serve a synthetic HTTPS site whose API authenticates on the MFA session cookie alone without requiring a read-view visit."""
+def auth_only_records_site(tmp_path: Path) -> AbstractContextManager[AuthOnlyRecordsSite]:
+    """Serve a synthetic HTTPS site whose API authenticates on the MFA session cookie alone without requiring a read-view visit.
+
+    Args:
+        tmp_path: Directory for the loopback HTTPS certificate and disposable app state.
+    """
     from fixture_site import Site, SiteRequestHandler
 
     class AuthOnlyRecordHandler(SiteRequestHandler):
         """Authenticate the API with the active MFA session cookie and log every request."""
 
-        def do_GET(self):
+        def do_GET(self) -> None:
             """Serve the read view during discovery and track any unexpected read-view visit during installed use."""
             if self.path not in {RECORDS_VIEW, "/records.js"}:
                 return super().do_GET()
@@ -298,7 +424,7 @@ def auth_only_records_site(tmp_path):
             self.end_headers()
             self.wfile.write(script.encode())
 
-        def do_POST(self):
+        def do_POST(self) -> None:
             """Log each API call and enforce active MFA session authorization."""
             if self.path != API_PATH:
                 return super().do_POST()
@@ -326,12 +452,16 @@ def auth_only_records_site(tmp_path):
     site.api_receipts = []
     site.record_visits = 0
     site.disable_read_view = False
-    return closing(site)
+    return cast(AbstractContextManager[AuthOnlyRecordsSite], closing(site))
 
 
 @contextmanager
-def header_protected_records_site(tmp_path):
-    """Serve the signed-in app and captured API on separately bound HTTPS origins."""
+def header_protected_records_site(tmp_path: Path) -> Iterator[HeaderProtectedRecordsSite]:
+    """Serve the signed-in app and captured API on separately bound HTTPS origins.
+
+    Args:
+        tmp_path: Directory for the certificate shared by the separate loopback origins.
+    """
     from fixture_site import Site
 
     with closing(Site(tmp_path, handler=header_protected_app_handler())) as site:
@@ -351,29 +481,34 @@ def header_protected_records_site(tmp_path):
         worker = threading.Thread(target=api.serve_forever, daemon=True)
         worker.start()
         try:
-            yield site
+            yield cast(HeaderProtectedRecordsSite, site)
         finally:
             api.shutdown()
             api.server_close()
             worker.join()
 
 
-def header_protected_app_handler():
+def header_protected_app_handler() -> type[SiteRequestHandler]:
     """Serve the normal sign-in forms and app-origin pages that use the separate API."""
     from fixture_site import SiteRequestHandler
 
     class HeaderProtectedAppHandler(SiteRequestHandler):
         """Issue a fresh cookie and associated app-selected role on each successful MFA."""
 
-        def redirect(self, path, cookie=None):
-            """Rotate the fixture session and its role before returning the MFA success redirect."""
+        def redirect(self, path: str, cookie: str | None = None) -> None:
+            """Rotate the fixture session and its role before returning the MFA success redirect.
+
+            Args:
+                path: URL path to return in the redirect response.
+                cookie: Optional session cookie from the sign-in handler, rotated on MFA success.
+            """
             if path == "/app" and cookie:
                 self.site.secrets["cookie"] = uuid4().hex
                 self.site.role = f"reader-{uuid4().hex}"
                 cookie = "session=" + self.site.secrets["cookie"]
             return super().redirect(path, cookie)
 
-        def do_GET(self):
+        def do_GET(self) -> None:
             """Serve the ordinary signed-in landing and the separate recorded read view."""
             if not self.authenticated or self.path not in {"/app", RECORDS_VIEW, "/header-protected-records.js"}:
                 return super().do_GET()
@@ -396,19 +531,19 @@ def header_protected_app_handler():
     return HeaderProtectedAppHandler
 
 
-def header_protected_api_handler():
+def header_protected_api_handler() -> type[SiteRequestHandler]:
     """Authorize fixture queries only when the request has the cookie and current app headers."""
     from fixture_site import SiteRequestHandler
 
     class HeaderProtectedApiHandler(SiteRequestHandler):
         """Allow ordinary credentialed browser CORS and record the requests received by the API."""
 
-        def do_GET(self):
+        def do_GET(self) -> None:
             """Reject and record unexpected HTTP GETs at the API origin."""
             self.site.api_requests.append((self.command, self.path))
             self.send_error(405)
 
-        def do_OPTIONS(self):
+        def do_OPTIONS(self) -> None:
             """Permit the app's normal CORS preflight for the two known GraphQL operations."""
             self.site.api_requests.append((self.command, self.path))
             if self.path not in {LANDING_PATH, API_PATH} or self.headers.get("Origin") != self.site.app_origin:
@@ -420,7 +555,7 @@ def header_protected_api_handler():
             self.send_header("Access-Control-Allow-Headers", "content-type, apollographql-client-name, x-role-id, x-fixture-trace")
             self.end_headers()
 
-        def do_POST(self):
+        def do_POST(self) -> None:
             """Return the current records and log the exact operation, auth context and outcome."""
             self.site.api_requests.append((self.command, self.path))
             if self.path not in {LANDING_PATH, API_PATH}:
@@ -473,8 +608,13 @@ def header_protected_api_handler():
     return HeaderProtectedApiHandler
 
 
-def expected_cross_origin_read(site, *, browser):
-    """Describe the exact browser or installed request and the current independent backend data."""
+def expected_cross_origin_read(site: HeaderProtectedRecordsSite, *, browser: bool) -> dict[str, object]:
+    """Describe the exact browser or installed request and the current independent backend data.
+
+    Args:
+        site: Fixture that supplies the current role and expected backend records.
+        browser: Whether to expect browser-only request headers.
+    """
     return {
         "method": "POST",
         "url": site.api_origin + API_PATH,

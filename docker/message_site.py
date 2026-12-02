@@ -27,7 +27,7 @@ class MessageRequestHandler(SiteRequestHandler):
         else:
             self.send_json({"error": "Not found"}, 404)
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         """Dispatch message reads, dashboard assets and sign-in pages for the fixture."""
         target = urlsplit(self.path)
         if target.path == self.site.message_path:
@@ -48,17 +48,22 @@ class MessageRequestHandler(SiteRequestHandler):
         else:
             self.send_json({"error": "Not found"}, 404)
 
-    def serve_dashboard(self):
+    def serve_dashboard(self) -> None:
         """Serve and count an authenticated dashboard view, or redirect to sign-in."""
         if self.authenticated:
             self.site.counts["app"] += 1
             dashboard = Template((SITE_PAGES / "dashboard.html").read_text())
-            self.send_html(dashboard.substitute(query_parameter=self.site.query_parameter, message_path=self.site.message_path))
+            html = dashboard.substitute(query_parameter=self.site.query_parameter, message_path=self.site.message_path)
+            self.send_html(html)
         else:
             self.redirect("/login")
 
-    def serve_message(self, message_id):
-        """Record every message attempt and return its data, 401 or 404 as appropriate."""
+    def serve_message(self, message_id: str | None) -> None:
+        """Record every message attempt and return its data, 401 or 404 as appropriate.
+
+        Args:
+            message_id: Lookup key from the query string, or None when the request omits it.
+        """
         if not self.authenticated:
             status, body = 401, {"error": "Sign-in required"}
         elif message_id not in self.site.messages:

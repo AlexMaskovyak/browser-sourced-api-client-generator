@@ -11,11 +11,13 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import BrowserContext, Page, sync_playwright
 from test_existing_browser_attachment import CHROME, REPOSITORY, next_output_line, read_lines
 from test_native_profile_reads import BODY, FIXTURES, ProfileSite, install_captured_client
 
@@ -32,9 +34,17 @@ class HandoffSite(ProfileSite):
     sign_ins: int = 0
 
 
+HandoffBrowser = tuple[HandoffSite, Path, subprocess.Popen[bytes], BrowserContext, Page, Path]
+
+
 @pytest.fixture
-def handoff_browser(tmp_path, monkeypatch):
-    """Serve a private HTTPS app and launch only a disposable local Chrome profile."""
+def handoff_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[HandoffBrowser]:
+    """Serve a private HTTPS app and launch only a disposable local Chrome profile.
+
+    Args:
+        tmp_path: Directory for the fixture certificate and disposable Chrome profile.
+        monkeypatch: Fixture that restores the import path after loading local certificate helpers.
+    """
     monkeypatch.syspath_prepend(str(REPOSITORY / "docker"))
     from fixture_site import prepare_tls
 
@@ -73,7 +83,8 @@ def handoff_browser(tmp_path, monkeypatch):
             assert time.monotonic() < deadline, "Disposable Chrome did not publish DevToolsActivePort"
             time.sleep(0.05)
         with sync_playwright() as playwright:
-            browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{int(port_file.read_text().splitlines()[0])}")
+            port = int(port_file.read_text().splitlines()[0])
+            browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
             context = browser.contexts[0]
             page = context.pages[0]
             page.goto(site.url.removesuffix("/app") + "/sign-in")
@@ -89,8 +100,13 @@ def handoff_browser(tmp_path, monkeypatch):
         worker.join()
 
 
-def test_installed_handoff_refreshes_once_then_reads_after_chrome_exits(handoff_browser, tmp_path):
-    """Automatic capture preserves cookie and generic app context, detaches, and returns new backend records through the installed API after Chrome closes."""
+def test_installed_handoff_refreshes_once_then_reads_after_chrome_exits(handoff_browser: HandoffBrowser, tmp_path: Path) -> None:
+    """Automatic capture preserves cookie and generic app context, detaches, and returns new backend records through the installed API after Chrome closes.
+
+    Args:
+        handoff_browser: Disposable Chrome and its selected tab, test certificate, and backend request log.
+        tmp_path: Directory for the capture, generated client, and independent install.
+    """
     site, profile, chrome, context, page, ca = handoff_browser
     installed, consumer = install_captured_client(site, tmp_path)
     shutil.copyfile(FIXTURES / "consume_browser_session_handoff.py", consumer)
@@ -110,7 +126,9 @@ def test_installed_handoff_refreshes_once_then_reads_after_chrome_exits(handoff_
     reader = threading.Thread(target=read_lines, args=(process.stdout, output), daemon=True)
     reader.start()
     try:
-        assert next_output_line(process, output) == "CAPTURED"
+        handoff_milestone = next_output_line(process, output)
+
+        assert handoff_milestone == "CAPTURED"
         assert site.app_loads == previous_loads + 1, "Capture must refresh the selected application view once"
         assert len(site.receipts) == previous_requests + 1, "Capture must sample one native request without replaying it"
         assert chrome.poll() is None, "Capture must detach without closing user-owned Chrome"
@@ -148,16 +166,24 @@ def test_installed_handoff_refreshes_once_then_reads_after_chrome_exits(handoff_
             process.wait(timeout=10)
 
 
-def handoff_handler(site):
-    """Check the website's native cookie and context at the actual receiving backend."""
+def handoff_handler(site: HandoffSite) -> type[http.server.BaseHTTPRequestHandler]:
+    """Check the website's native cookie and context at the actual receiving backend.
+
+    Args:
+        site: Fixture state with current records and session values required by the backend.
+    """
 
     class Handler(http.server.BaseHTTPRequestHandler):
         """Serve a synthetic signed-in view without exposing any session through test output."""
 
-        def log_message(self, *_arguments):
-            """Suppress request and synthetic credential logging."""
+        def log_message(self, *_arguments: object) -> None:
+            """Suppress request and synthetic credential logging.
 
-        def do_GET(self):
+            Args:
+                *_arguments: HTTP server log format and values, left unused to avoid logging session details.
+            """
+
+        def do_GET(self) -> None:
             """Issue a secure HttpOnly session cookie and the application's own read code."""
             if self.path == "/sign-in":
                 site.sign_ins += 1
@@ -193,7 +219,7 @@ def handoff_handler(site):
             self.end_headers()
             self.wfile.write(content)
 
-        def do_POST(self):
+        def do_POST(self) -> None:
             """Reject absent session context and compare fresh reads with independent backend records."""
             raw_body = self.rfile.read(int(self.headers["Content-Length"]))
             body = json.loads(raw_body)

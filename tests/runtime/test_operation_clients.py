@@ -134,8 +134,13 @@ def test_generated_methods_send_exact_requests_and_guard_mutations(tmp_path, mon
     assert_generated_cli_help_and_write_confirmation(output)
 
 
-def test_generated_clients_reject_the_live_tab_override(tmp_path, monkeypatch):
-    """The generated Python and CLI interfaces do not accept the retired browser option."""
+def test_generated_clients_reject_the_live_tab_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The generated Python and CLI interfaces do not accept the retired browser option.
+
+    Args:
+        tmp_path: Temporary directory for the operation manifest and generated client.
+        monkeypatch: Makes the generated package importable for the duration of the test.
+    """
     output = tmp_path / "client"
     source = manifest(tmp_path, "query ListRecords { records { id } }")
     generate_bundle(source, output, "record-client")

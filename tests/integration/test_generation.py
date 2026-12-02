@@ -100,8 +100,12 @@ def command(project, package, args, stdin=None):
     )
 
 
-def test_real_upstream_generators_emit_standalone_packages(generated):
-    """REST and GraphQL generation bundle their runtime files without importing the generator package."""
+def test_real_upstream_generators_emit_standalone_packages(generated: tuple[Path, Path, dict[str, object], dict[str, object]]) -> None:
+    """REST and GraphQL generation bundle their runtime files without importing the generator package.
+
+    Args:
+        generated: Both generated projects and the result reports from the REST and GraphQL generators.
+    """
     rest_project, graphql_project, rest_report, graphql_report = generated
     assert rest_report["generator"] == "openapi-python-client"
     assert graphql_report["generator"] == "ariadne-codegen"

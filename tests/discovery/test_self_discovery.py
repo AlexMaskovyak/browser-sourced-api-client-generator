@@ -216,8 +216,14 @@ def test_authentication_paths_cannot_be_explicit_introspection_targets():
         ("definition", "GET", {"query": "private"}),
     ],
 )
-def test_schema_probe_adapter_rejects_other_methods_and_documents(kind, method, payload):
-    """The private discovery adapter cannot send an application operation or a schema-document body."""
+def test_schema_probe_adapter_rejects_other_methods_and_documents(kind: str, method: str, payload: dict[str, str]) -> None:
+    """The private discovery adapter cannot send an application operation or a schema-document body.
+
+    Args:
+        kind: Type of schema probe the adapter is allowed to send.
+        method: HTTP method the fixture asks the transport to send.
+        payload: JSON body supplied to the request under test.
+    """
     from website_client.self_discovery import _SchemaProbeTransport
 
     transport = _SchemaProbeTransport.for_probe(session(), kind, "https://example.test/schema", {})
@@ -229,7 +235,7 @@ def test_schema_probe_adapter_rejects_other_methods_and_documents(kind, method, 
     transport._session._connection.call.assert_not_called()
 
 
-def test_schema_probe_adapter_rejects_changed_endpoints_and_preserves_one_request_scope():
+def test_schema_probe_adapter_rejects_changed_endpoints_and_preserves_one_request_scope() -> None:
     """A fixed probe validates its exact endpoint and retains the parent's one-request permission."""
     from graphql import get_introspection_query
 
@@ -249,7 +255,7 @@ def test_schema_probe_adapter_rejects_changed_endpoints_and_preserves_one_reques
         transport.handle_request(request)
 
 
-def test_schema_probe_adapter_requires_its_repository_factory():
+def test_schema_probe_adapter_requires_its_repository_factory() -> None:
     """A transport not initialized as a selected schema probe rejects requests before browser activity."""
     from website_client.self_discovery import _SchemaProbeTransport
 

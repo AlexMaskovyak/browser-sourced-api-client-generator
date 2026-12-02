@@ -1,5 +1,6 @@
 """Check attachment scope and cleanup without contacting a real browser."""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -13,8 +14,16 @@ from website_client.session_handoff import BrowserSessionHandoff
 from website_client.session_http import BrowserLoginTransport
 
 
-def prepare_attachment(tmp_path, monkeypatch, urls=("https://app.example.test/home",)):
-    """Supply a fake published Chrome socket and user-owned contexts to the runtime."""
+def prepare_attachment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, urls: tuple[str, ...] = ("https://app.example.test/home",)
+) -> tuple[Path, list[Mock], Mock, Mock, Mock, Mock]:
+    """Supply a fake published Chrome socket and user-owned contexts to the runtime.
+
+    Args:
+        tmp_path: Temporary directory for Chrome's simulated profile and discovery file.
+        monkeypatch: Substitutes a fake browser driver so no Chrome connection is opened.
+        urls: URLs of the tabs Chrome reports for the selected browser context.
+    """
     profile = tmp_path / "profile"
     profile.mkdir()
     (profile / "DevToolsActivePort").write_text("9222\n/devtools/browser/12345678-1234-1234-1234-123456789abc\n")
@@ -35,8 +44,13 @@ def prepare_attachment(tmp_path, monkeypatch, urls=("https://app.example.test/ho
     return profile, pages, context, session, browser, driver
 
 
-def test_attachment_observes_before_return_and_preserves_user_resources(tmp_path, monkeypatch):
-    """Attach installs observation without navigation and detach never closes Chrome or tabs."""
+def test_attachment_observes_before_return_and_preserves_user_resources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Attach installs observation without navigation and detach never closes Chrome or tabs.
+
+    Args:
+        tmp_path: Temporary directory for Chrome's simulated profile and discovery file.
+        monkeypatch: Substitutes a fake browser driver so no Chrome connection is opened.
+    """
     profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
 
     transport = BrowserLoginTransport.attach("https://api.example.test/graphql", "POST", login_url="https://app.example.test", profile_directory=profile)
@@ -69,8 +83,14 @@ def test_attachment_observes_before_return_and_preserves_user_resources(tmp_path
         ("https://app.example.test/one", "https://app.example.test/two"),
     ],
 )
-def test_attachment_requires_one_matching_https_tab(tmp_path, monkeypatch, urls):
-    """No match and multiple matching tabs fail while keeping all user-owned resources open."""
+def test_attachment_requires_one_matching_https_tab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, urls: tuple[str, ...]) -> None:
+    """No match and multiple matching tabs fail while keeping all user-owned resources open.
+
+    Args:
+        tmp_path: Temporary directory for Chrome's simulated profile and discovery file.
+        monkeypatch: Substitutes a fake browser driver so no Chrome connection is opened.
+        urls: URLs of the tabs Chrome reports for the selected browser context.
+    """
     profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch, urls)
 
     with pytest.raises(BrowserError, match="exactly one"):
@@ -93,8 +113,14 @@ def test_attachment_requires_one_matching_https_tab(tmp_path, monkeypatch, urls)
         "x" * 1025,
     ],
 )
-def test_attachment_rejects_untrusted_discovery_before_connect(tmp_path, monkeypatch, contents):
-    """Malformed discovery files cannot select a remote host, extra endpoint or oversized input."""
+def test_attachment_rejects_untrusted_discovery_before_connect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contents: str) -> None:
+    """Malformed discovery files cannot select a remote host, extra endpoint or oversized input.
+
+    Args:
+        tmp_path: Temporary directory for Chrome's simulated profile and discovery file.
+        monkeypatch: Substitutes a fake browser driver so no Chrome connection is opened.
+        contents: Untrusted text stored in Chrome's discovery file.
+    """
     profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
     (profile / "DevToolsActivePort").write_text(contents)
 
@@ -104,8 +130,13 @@ def test_attachment_rejects_untrusted_discovery_before_connect(tmp_path, monkeyp
     driver.chromium.connect_over_cdp.assert_not_called()
 
 
-def test_attachment_startup_failure_detaches_without_closing(tmp_path, monkeypatch):
-    """Failure after creating a page session releases only that session and the local driver."""
+def test_attachment_startup_failure_detaches_without_closing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Failure after creating a page session releases only that session and the local driver.
+
+    Args:
+        tmp_path: Temporary directory for Chrome's simulated profile and discovery file.
+        monkeypatch: Substitutes a fake browser driver so no Chrome connection is opened.
+    """
     profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
     session.send.side_effect = RuntimeError("private diagnostics")
 
@@ -119,8 +150,14 @@ def test_attachment_startup_failure_detaches_without_closing(tmp_path, monkeypat
         resource.close.assert_not_called()
 
 
-def test_chrome_handoff_prints_safe_control_failure(tmp_path, monkeypatch, capsys):
-    """The existing Chrome handoff identifies the failed control step and keeps private diagnostics out of stderr."""
+def test_chrome_handoff_prints_safe_control_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The existing Chrome handoff identifies the failed control step and keeps private diagnostics out of stderr.
+
+    Args:
+        tmp_path: Temporary directory for Chrome's simulated profile and discovery file.
+        monkeypatch: Substitutes a fake browser driver so no Chrome connection is opened.
+        capsys: Captures the safe diagnostic printed to stderr.
+    """
     profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
     private_url = "https://private.example.test/records?token=fixture-private-token"
     session.send.side_effect = PlaywrightError(f"CDPSession.send: Target page, context or browser has been closed: {private_url}")
@@ -148,8 +185,13 @@ def test_chrome_handoff_prints_safe_control_failure(tmp_path, monkeypatch, capsy
         resource.close.assert_not_called()
 
 
-def test_attachment_rejects_writes_without_a_new_target(tmp_path, monkeypatch):
-    """An attached mutation fails before opening a tab or navigating the user's document."""
+def test_attachment_rejects_writes_without_a_new_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An attached mutation fails before opening a tab or navigating the user's document.
+
+    Args:
+        tmp_path: Temporary directory for Chrome's simulated profile and discovery file.
+        monkeypatch: Substitutes a fake browser driver so no Chrome connection is opened.
+    """
     profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
     transport = BrowserLoginTransport.attach("https://api.example.test/graphql", "POST", login_url="https://app.example.test", profile_directory=profile)
 
@@ -161,8 +203,13 @@ def test_attachment_rejects_writes_without_a_new_target(tmp_path, monkeypatch):
     session.detach.assert_called_once()
 
 
-def test_closed_attachment_cannot_reopen_a_temporary_browser(tmp_path, monkeypatch):
-    """Reentering after detach fails instead of launching an ordinary login browser."""
+def test_closed_attachment_cannot_reopen_a_temporary_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reentering after detach fails instead of launching an ordinary login browser.
+
+    Args:
+        tmp_path: Temporary directory for Chrome's simulated profile and discovery file.
+        monkeypatch: Substitutes a fake browser driver so no Chrome connection is opened.
+    """
     profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
     launch = Mock(side_effect=AssertionError("Must never launch"))
     monkeypatch.setattr("website_client.session_http.BrowserSession", launch)
@@ -177,8 +224,14 @@ def test_closed_attachment_cannot_reopen_a_temporary_browser(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("error", [KeyboardInterrupt(), TypeError("unsupported keyword"), RuntimeError("private socket details")])
-def test_attachment_connection_failure_stops_only_its_driver(tmp_path, monkeypatch, error):
-    """Cancellation and connection errors release the driver and never close user-owned Chrome."""
+def test_attachment_connection_failure_stops_only_its_driver(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: BaseException) -> None:
+    """Cancellation and connection errors release the driver and never close user-owned Chrome.
+
+    Args:
+        tmp_path: Temporary directory for Chrome's simulated profile and discovery file.
+        monkeypatch: Substitutes a fake browser driver so no Chrome connection is opened.
+        error: Driver exception to raise while connecting to the Chrome socket.
+    """
     profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
     driver.chromium.connect_over_cdp.side_effect = error
     expected_error = KeyboardInterrupt if isinstance(error, KeyboardInterrupt) else BrowserError
@@ -195,8 +248,13 @@ def test_attachment_connection_failure_stops_only_its_driver(tmp_path, monkeypat
         resource.close.assert_not_called()
 
 
-def test_attachment_missing_discovery_does_not_start_driver(tmp_path, monkeypatch):
-    """A missing Chrome discovery file fails before starting a driver or connecting."""
+def test_attachment_missing_discovery_does_not_start_driver(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing Chrome discovery file fails before starting a driver or connecting.
+
+    Args:
+        tmp_path: Temporary directory for Chrome's simulated profile and discovery file.
+        monkeypatch: Substitutes a fake browser driver so no Chrome connection is opened.
+    """
     profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
     (profile / "DevToolsActivePort").unlink()
 
@@ -207,8 +265,13 @@ def test_attachment_missing_discovery_does_not_start_driver(tmp_path, monkeypatc
     driver.stop.assert_not_called()
 
 
-def test_attachment_accepts_chrome_permission_socket_without_identifier(tmp_path, monkeypatch):
-    """Chrome's consent workflow can publish the bare browser socket instead of a UUID suffix."""
+def test_attachment_accepts_chrome_permission_socket_without_identifier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Chrome's consent workflow can publish the bare browser socket instead of a UUID suffix.
+
+    Args:
+        tmp_path: Temporary directory for Chrome's simulated profile and discovery file.
+        monkeypatch: Substitutes a fake browser driver so no Chrome connection is opened.
+    """
     profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
     (profile / "DevToolsActivePort").write_text("9222\n/devtools/browser\n")
 
@@ -221,8 +284,13 @@ def test_attachment_accepts_chrome_permission_socket_without_identifier(tmp_path
         resource.close.assert_not_called()
 
 
-def test_attachment_permission_timeout_explains_chrome_allow_and_keeps_browser_open(tmp_path, monkeypatch):
-    """A consent timeout gives bounded Allow instructions and releases only the local driver."""
+def test_attachment_permission_timeout_explains_chrome_allow_and_keeps_browser_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A consent timeout gives bounded Allow instructions and releases only the local driver.
+
+    Args:
+        tmp_path: Temporary directory for Chrome's simulated profile and discovery file.
+        monkeypatch: Substitutes a fake browser driver so no Chrome connection is opened.
+    """
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
     from website_client.browser import BROWSER_START_TIMEOUT_MILLISECONDS

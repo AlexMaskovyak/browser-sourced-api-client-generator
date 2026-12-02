@@ -2,6 +2,7 @@
 
 import json
 import re
+from pathlib import Path
 
 from tests.support.api_bundles import graphql_bundle
 from website_client.bundle_capture import capture_bundle
@@ -10,8 +11,12 @@ from website_client.discovery_manifest import write_bundle
 from website_client.pipeline import generate_bundle
 
 
-def test_captured_graphql_readme_starts_with_saved_session(tmp_path):
-    """Lead with installed saved-session reads and explain explicit endpoint commands separately."""
+def test_captured_graphql_readme_starts_with_saved_session(tmp_path: Path) -> None:
+    """Lead with installed saved-session reads and explain explicit endpoint commands separately.
+
+    Args:
+        tmp_path: Temporary directory for the API manifest and generated project.
+    """
     website = "https://portal.example.test/dashboard"
     endpoint = "https://records.example.test/graphql"
     discovery = Discovery()
@@ -43,8 +48,12 @@ def test_captured_graphql_readme_starts_with_saved_session(tmp_path):
     assert any("`ListRecords`" in section and "`--url`" in section and "`services[].endpoint`" in section for section in other_sections)
 
 
-def test_imported_graphql_readme_requires_an_explicit_endpoint(tmp_path):
-    """Keep saved profile sign-in out of instructions for an import with no recorded website."""
+def test_imported_graphql_readme_requires_an_explicit_endpoint(tmp_path: Path) -> None:
+    """Keep saved profile sign-in out of instructions for an import with no recorded website.
+
+    Args:
+        tmp_path: Temporary directory for the API manifest and generated project.
+    """
     manifest = tmp_path / "manifest.json"
     write_bundle(graphql_bundle(schema=False), manifest)
     output = tmp_path / "generated"
@@ -57,8 +66,12 @@ def test_imported_graphql_readme_requires_an_explicit_endpoint(tmp_path):
     assert "imported-client login" not in readme
 
 
-def test_single_word_capture_command_defaults_to_saved_session(tmp_path):
-    """A matching explicit operation name leaves one saved CLI command and needs no URL."""
+def test_single_word_capture_command_defaults_to_saved_session(tmp_path: Path) -> None:
+    """A matching explicit operation name leaves one saved CLI command and needs no URL.
+
+    Args:
+        tmp_path: Temporary directory for the API manifest and generated project.
+    """
     import os
     import subprocess
     import sys

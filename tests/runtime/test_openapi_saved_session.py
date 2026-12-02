@@ -17,8 +17,13 @@ API_BASE_URL = "https://api.example.test/v1"
         ("POST", "https://api.example.test/v1/record"),
     ],
 )
-def test_saved_openapi_transport_rejects_requests_outside_its_api(method, url):
-    """Reject foreign hosts, sibling paths, decoded traversal and writes before a request can start."""
+def test_saved_openapi_transport_rejects_requests_outside_its_api(method: str, url: str) -> None:
+    """Reject foreign hosts, sibling paths, decoded traversal and writes before a request can start.
+
+    Args:
+        method: HTTP method to check against the read-only transport.
+        url: Destination to check against the recorded API base URL.
+    """
     no_fetch_context = object()
     transport = OpenAPIProfileTransport(no_fetch_context, API_BASE_URL)
     request = httpx.Request(method, url)

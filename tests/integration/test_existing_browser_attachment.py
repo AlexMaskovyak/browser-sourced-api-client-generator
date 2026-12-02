@@ -10,10 +10,11 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import BrowserContext, Page, sync_playwright
 from test_browser_page_reads import APOLLO_CLIENT_NAME, FIXTURES, QUERY, LocalPageRead, assert_client_matches_website, page_read_handler
 
 from website_client.discovery_manifest import artifact, new_bundle, service, write_bundle
@@ -35,13 +36,21 @@ CHROME = next(
 pytestmark = pytest.mark.skipif(CHROME is None, reason="Requires the Docker Chromium wrapper or installed Chrome; uses a disposable headless test profile")
 
 
+ExistingBrowser = tuple[LocalPageRead, Path, subprocess.Popen[bytes], BrowserContext, Page]
+
+
 @pytest.fixture(scope="module")
-def installed_attachment_client(tmp_path_factory):
-    """Build and install the generated wheel without installing the generator into the consumer directory."""
+def installed_attachment_client(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """Build and install the generated wheel without installing the generator into the consumer directory.
+
+    Args:
+        tmp_path_factory: Module-scoped factory for the generated wheel and independent consumer directory.
+    """
     root = tmp_path_factory.mktemp("installed-attachment")
     document = artifact("read.graphql", "graphql-operations", QUERY, "external")
     manifest = root / "manifest.json"
-    write_bundle(new_bundle([document], [service("graphql", "https://example.test/graphql", operations=[document["id"]])]), manifest)
+    api = service("graphql", "https://example.test/graphql", operations=[document["id"]])
+    write_bundle(new_bundle([document], [api]), manifest)
     project = root / "generated"
     generate_bundle(manifest, project, "page-read-client")
     if DOCKER_CHROMIUM.is_file():
@@ -64,8 +73,13 @@ def installed_attachment_client(tmp_path_factory):
 
 
 @pytest.fixture
-def existing_local_browser(tmp_path, monkeypatch):
-    """Start a loopback-only HTTPS fixture and fresh Chrome publishing its own ephemeral DevTools port."""
+def existing_local_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ExistingBrowser]:
+    """Start a loopback-only HTTPS fixture and fresh Chrome publishing its own ephemeral DevTools port.
+
+    Args:
+        tmp_path: Directory for the disposable Chrome profile and test certificate.
+        monkeypatch: Fixture that restores the import path after loading local certificate helpers.
+    """
     monkeypatch.syspath_prepend(str(REPOSITORY / "docker"))
     from fixture_site import prepare_tls
 
@@ -120,8 +134,15 @@ def existing_local_browser(tmp_path, monkeypatch):
         worker.join()
 
 
-def test_installed_attach_observes_native_read_and_keeps_selected_session(installed_attachment_client, existing_local_browser):
-    """An installed read observes post-attachment headers, returns changed data, and leaves the selected tab and profile alive."""
+def test_installed_attach_observes_native_read_and_keeps_selected_session(
+    installed_attachment_client: tuple[Path, Path], existing_local_browser: ExistingBrowser
+) -> None:
+    """An installed read observes post-attachment headers, returns changed data, and leaves the selected tab and profile alive.
+
+    Args:
+        installed_attachment_client: Installed wheel location and independent consumer script.
+        existing_local_browser: Disposable browser with one matching app tab and one additional tab.
+    """
     installed, consumer = installed_attachment_client
     site, profile, chrome, context, page = existing_local_browser
     original_pages = list(context.pages)
@@ -174,8 +195,15 @@ def test_installed_attach_observes_native_read_and_keeps_selected_session(instal
             process.wait(timeout=10)
 
 
-def test_installed_attach_rejects_ambiguous_origin_without_changing_tabs(installed_attachment_client, existing_local_browser):
-    """Two matching HTTPS tabs fail before a native or generated request and leave every original document alive."""
+def test_installed_attach_rejects_ambiguous_origin_without_changing_tabs(
+    installed_attachment_client: tuple[Path, Path], existing_local_browser: ExistingBrowser
+) -> None:
+    """Two matching HTTPS tabs fail before a native or generated request and leave every original document alive.
+
+    Args:
+        installed_attachment_client: Installed wheel location and independent consumer script.
+        existing_local_browser: Disposable browser with one matching tab before the test introduces a second.
+    """
     installed, consumer = installed_attachment_client
     site, profile, chrome, context, page = existing_local_browser
     duplicate = context.new_page()
@@ -203,14 +231,24 @@ def test_installed_attach_rejects_ambiguous_origin_without_changing_tabs(install
     assert page.evaluate("window.selectionMarker") == "keep-this-document"
 
 
-def read_lines(stream, output):
-    """Collect consumer output without blocking the browser driver's event loop."""
+def read_lines(stream: Iterable[str], output: queue.Queue[str]) -> None:
+    """Collect consumer output without blocking the browser driver's event loop.
+
+    Args:
+        stream: Text stream from the installed consumer's stdout.
+        output: Shared queue receiving each line without its trailing newline.
+    """
     for line in stream:
         output.put(line.rstrip("\n"))
 
 
-def next_output_line(process, output):
-    """Return a consumer milestone or its first process failure within a bounded wait."""
+def next_output_line(process: subprocess.Popen[str], output: queue.Queue[str]) -> str:
+    """Return a consumer milestone or its first process failure within a bounded wait.
+
+    Args:
+        process: Installed consumer process whose stderr explains early exits.
+        output: Queue receiving the consumer's stdout lines.
+    """
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
         try:
