@@ -2,7 +2,7 @@
 
 import json
 import re
-from contextlib import ExitStack, closing
+from contextlib import closing
 from dataclasses import dataclass
 from functools import cache
 from importlib.resources import files
@@ -166,6 +166,15 @@ def validate_arguments(package, name, arguments):
     return validate_variables(contracts(package)[name].operation, arguments)
 
 
+@dataclass(frozen=True)
+class _SavedSession:
+    """Recorded sign-in website, API endpoint and optional profile directory."""
+
+    website: str
+    endpoint: str
+    profile: str | PathLike[str] | None
+
+
 class OperationClient:
     """Send captured operations with HTTPX, optionally using an injected transport.
 
@@ -190,24 +199,20 @@ class OperationClient:
             headers: Headers supplied by the caller for the API request.
             http_client: Existing HTTPX client. Its caller retains ownership.
             allow_writes: Permit mutation methods when explicitly set to True.
-            profile: Private saved-session directory. Omit to use the configured profile.
+            profile: Private saved-session directory. Used only when no explicit connection settings are supplied.
         """
         if type(allow_writes) is not bool:
             raise ValueError("Input must use a boolean write permission.")
         package = type(self).__module__.rpartition(".")[0]
-        self._website = None
-        self._recorded_endpoint = None
-        self._profile = profile
-        self._use_profile = False
+        recorded_session = None
         if url is None:
-            public_file = files(package).joinpath("_public.json")
-            if not public_file.is_file():
-                raise ValueError("Supply the service URL when this package has no recorded website profile.")
-            public_metadata = json.loads(public_file.read_text())
-            url = public_metadata["endpoint"]
-            self._recorded_endpoint = url
-            self._website = public_metadata["website"]
-            self._use_profile = headers is None and http_client is None
+            recorded_session = _recorded_session(package, profile)
+            url = recorded_session.endpoint
+
+        # The recorded address is a default. Explicit connection settings
+        # bypass the private credentials, even when they use that address.
+        self._saved_session = recorded_session if headers is None and http_client is None else None
+
         parsed = urlsplit(url)
         local = parsed.scheme == "http" and parsed.hostname in {
             "localhost",
@@ -281,56 +286,49 @@ class OperationClient:
             request_options["json"] = body
 
         request = self.http_client.build_request(request_contract.method, url, **request_options)
-        with ExitStack() as stack:
-            client = self.http_client
-            store = None
-            cookies = None
-            if self._use_profile:
-                from .public_runtime import ProfileTransport, SavedSessionCookies
-                from .runtime_profile import AUTHENTICATION_REQUIRED, LOGIN_REQUIRED_MESSAGE, ProfileStore, endpoint_route
+        response_payload = self._send_request(request, operation.kind)
 
-                if self.url != self._recorded_endpoint:
-                    raise OperationError("request_outside_supported_scope")
-                store = ProfileStore(self._website, self._profile, api_endpoint=self._recorded_endpoint)
-                stack.enter_context(store.locked())
-                request_route = endpoint_route(str(request.url))
-                recorded_route = endpoint_route(self._recorded_endpoint)
-                if operation.kind == "query" and request_route == recorded_route:
-                    browser_storage, saved_headers = store.load_endpoint(self._recorded_endpoint)
-                    request.headers.update(saved_headers)
-                else:
-                    browser_storage = store.load()
-
-                cookies = SavedSessionCookies(browser_storage, self.url)
-                transport = ProfileTransport(cookies, self.url, allowed_methods=("GET", "POST"))
-                client = stack.enter_context(httpx.Client(cookies=cookies.jar, transport=transport, follow_redirects=False, timeout=REQUEST_TIMEOUT_SECONDS))
-
-            response = stack.enter_context(closing(client.send(request, stream=True, follow_redirects=False)))
-            if self._use_profile and (response.status_code in {401, 403} or 300 <= response.status_code < 400):
-                raise OperationError(
-                    f"{AUTHENTICATION_REQUIRED}: {LOGIN_REQUIRED_MESSAGE}",
-                    http_status=response.status_code,
-                    code=AUTHENTICATION_REQUIRED,
-                )
-            if not 200 <= response.status_code < 300:
-                raise OperationError(
-                    "Endpoint returned a non-success status; no automatic retry occurred.",
-                    http_status=response.status_code,
-                )
-
-            response_bytes = read_response_bytes(response)
-            try:
-                response_payload = json.loads(response_bytes)
-            except Exception:
-                raise RuntimeError("Endpoint returned invalid JSON.") from None
-            if store is not None and cookies is not None:
-                store.save(cookies.storage_state())
         if not isinstance(response_payload, dict) or response_payload.get("errors") or not isinstance(response_payload.get("data"), dict):
             raise RuntimeError("GraphQL response failed; partial results were not marked successful.")
         data = response_payload["data"]
         if request_contract.download is None:
             return data
         return self._download(request_contract.download.response_url(self.url, data, variables))
+
+    def _send_request(self, request: httpx.Request, operation_kind: str) -> object:
+        """Send through the selected connection and renew private cookies when used.
+
+        Args:
+            request: Fully serialized operation request.
+            operation_kind: Declared GraphQL operation kind used to scope saved headers.
+        """
+        session = self._saved_session
+        if session is None:
+            return read_graphql_response(self.http_client, request)
+
+        from .public_runtime import ProfileTransport, SavedSessionCookies
+        from .runtime_profile import ProfileStore, endpoint_route
+
+        if self.url != session.endpoint:
+            raise OperationError("request_outside_supported_scope")
+
+        store = ProfileStore(session.website, session.profile, api_endpoint=session.endpoint)
+        with store.locked():
+            request_route = endpoint_route(str(request.url))
+            recorded_route = endpoint_route(session.endpoint)
+            if operation_kind == "query" and request_route == recorded_route:
+                browser_storage, saved_headers = store.load_endpoint(session.endpoint)
+                request.headers.update(saved_headers)
+            else:
+                browser_storage = store.load()
+
+            cookies = SavedSessionCookies(browser_storage, session.endpoint)
+            transport = ProfileTransport(cookies, session.endpoint, allowed_methods=("GET", "POST"))
+            with httpx.Client(cookies=cookies.jar, transport=transport, follow_redirects=False, timeout=REQUEST_TIMEOUT_SECONDS) as client:
+                response_payload = read_graphql_response(client, request, uses_saved_session=True)
+            store.save(cookies.storage_state())
+
+        return response_payload
 
     def _download(self, destination):
         """Fetch one validated selected-record PDF without redirects or retries."""
@@ -342,6 +340,44 @@ class OperationClient:
             if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/pdf":
                 raise RuntimeError("Download did not return a PDF.")
             return read_response_bytes(response)
+
+
+def _recorded_session(package: str, profile: str | PathLike[str] | None) -> _SavedSession:
+    """Read the connection recorded in a generated package.
+
+    Args:
+        package: Import name of the package that owns the operation metadata.
+        profile: Optional private session directory supplied by the caller.
+    """
+    public_file = files(package).joinpath("_public.json")
+    if not public_file.is_file():
+        raise ValueError("Supply the service URL when this package has no recorded website profile.")
+    connection = json.loads(public_file.read_text())
+    return _SavedSession(connection["website"], connection["endpoint"], profile)
+
+
+def read_graphql_response(client: httpx.Client, request: httpx.Request, *, uses_saved_session: bool = False) -> object:
+    """Read one GraphQL response and translate its HTTP or JSON failure.
+
+    Args:
+        client: HTTPX client that sends the request.
+        request: Fully serialized operation request.
+        uses_saved_session: Report a rejected private profile as a request to sign in.
+    """
+    with closing(client.send(request, stream=True, follow_redirects=False)) as response:
+        status = response.status_code
+        if uses_saved_session and (status in {401, 403} or 300 <= status < 400):
+            from .runtime_profile import AUTHENTICATION_REQUIRED, LOGIN_REQUIRED_MESSAGE
+
+            raise OperationError(f"{AUTHENTICATION_REQUIRED}: {LOGIN_REQUIRED_MESSAGE}", http_status=status, code=AUTHENTICATION_REQUIRED)
+        if not 200 <= status < 300:
+            raise OperationError("Endpoint returned a non-success status; no automatic retry occurred.", http_status=status)
+
+        response_bytes = read_response_bytes(response)
+    try:
+        return json.loads(response_bytes)
+    except (ValueError, RecursionError):
+        raise RuntimeError("Endpoint returned invalid JSON.") from None
 
 
 def read_response_bytes(response):

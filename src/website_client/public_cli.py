@@ -52,12 +52,12 @@ def add_query_argument(command: argparse.ArgumentParser, parameter: _QueryParame
     )
 
 
-def build_parser(operations: Mapping[str, _PublicOperation], legacy: Iterable[str]) -> argparse.ArgumentParser:
+def build_parser(operations: Mapping[str, _PublicOperation], explicit_address_commands: Iterable[str]) -> argparse.ArgumentParser:
     """Describe the available commands and parse only endpoint keywords into the namespace.
 
     Args:
         operations: Recorded public reads and their CLI query parameters, keyed by Python method name.
-        legacy: Explicit-address command names offered alongside the saved-session reads.
+        explicit_address_commands: Commands for callers supplying their own API address.
     """
     parser = argparse.ArgumentParser(description="Read the recorded website using your private login profile.")
     commands = parser.add_subparsers(required=True)
@@ -66,7 +66,7 @@ def build_parser(operations: Mapping[str, _PublicOperation], legacy: Iterable[st
         for parameter in operation["parameters"]:
             add_query_argument(command, parameter)
     saved_commands = {name.replace("_", "-") for name in operations}
-    for name in legacy:
+    for name in explicit_address_commands:
         if name == "login" or name in saved_commands:
             continue
         commands.add_parser(
@@ -83,7 +83,7 @@ def build_parser(operations: Mapping[str, _PublicOperation], legacy: Iterable[st
 
 
 def main(args: Sequence[str] | None = None) -> int:
-    """Dispatch login, legacy or typed read commands and print JSON with an exit status.
+    """Dispatch login, explicit-address commands or saved-session reads and print JSON with an exit status.
 
     Args:
         args: Command arguments without the program name. Omit to read the process arguments.
@@ -93,18 +93,18 @@ def main(args: Sequence[str] | None = None) -> int:
         from ._login import main as login_main
 
         return login_main(arguments)
-    legacy = json.loads(files(__package__).joinpath("_operations.json").read_text())
+    explicit_address_commands = json.loads(files(__package__).joinpath("_operations.json").read_text())
     metadata = json.loads(files(__package__).joinpath("_public.json").read_text())
     operations = metadata["operations"]
     if (
         arguments
-        and arguments[0] in legacy
+        and arguments[0] in explicit_address_commands
         and (arguments[0].replace("-", "_") not in operations or any(arg == "--url" or arg.startswith("--url=") for arg in arguments[1:]))
     ):
-        from ._cli import main as legacy_main
+        from ._cli import main as explicit_address_main
 
-        return legacy_main(arguments)
-    parser = build_parser(operations, legacy)
+        return explicit_address_main(arguments)
+    parser = build_parser(operations, explicit_address_commands)
     query_arguments = vars(parser.parse_args(arguments))
     # The first token is the validated command. Any keyword, including operation,
     # can therefore be used as an endpoint argument without affecting dispatch.

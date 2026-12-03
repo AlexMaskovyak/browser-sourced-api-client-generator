@@ -221,16 +221,14 @@ def _saved_header_values(headers: object) -> dict[str, str]:
     """
     if not isinstance(headers, dict):
         return {}
-    return {
-        name.lower(): value
-        for name, value in headers.items()
-        if isinstance(name, str)
-        and name.lower() in SAVED_HEADER_NAMES
-        and isinstance(value, str)
-        and 0 < len(value) <= MAX_SAVED_HEADER_VALUE_BYTES
-        and value == value.strip(" ")
-        and all(" " <= character <= "~" for character in value)
-    }
+    named_headers = ((name.lower(), value) for name, value in headers.items() if isinstance(name, str))
+    supported_headers = ((name, value) for name, value in named_headers if name in SAVED_HEADER_NAMES and isinstance(value, str))
+    printable_headers = (
+        (name, value)
+        for name, value in supported_headers
+        if 0 < len(value) <= MAX_SAVED_HEADER_VALUE_BYTES and value == value.strip(" ") and all(" " <= character <= "~" for character in value)
+    )
+    return dict(printable_headers)
 
 
 class ProfileStore:

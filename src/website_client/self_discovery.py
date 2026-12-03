@@ -357,10 +357,11 @@ class _SchemaProbeTransport(BrowserLoginTransport):
         if kind not in {"graphql", "definition"} or canonical(request.url) != getattr(self, "_probe_endpoint", None):
             raise BrowserError("Request is outside the selected schema probe.")
         body = super()._validate_request(request)
+        if kind == "definition" and (request.method != "GET" or body):
+            raise BrowserError("Schema documents require an empty GET request.")
         if kind == "definition":
-            if request.method != "GET" or body:
-                raise BrowserError("Schema documents require an empty GET request.")
             return body
+
         try:
             payload = json.loads(body)
         except Exception:

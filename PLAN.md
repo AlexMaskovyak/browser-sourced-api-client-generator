@@ -82,12 +82,16 @@ for browser-captured REST and GraphQL operations. Follow
    result and one matching authenticated request per process. Verify cookie
    scope and response cookie renewal in a later process. Check missing data and expired sessions
    separately.
-3. **Developer interface and examples.** Follow the README and generated guide
+3. **Request routing and test diagnostics.** Keep the saved-session connection
+   choice explicit in the GraphQL client. Verify that caller-managed connections
+   still bypass the private profile and that discovery only accepts its fixed
+   probes. Give fixture failures messages that identify the failed expectation.
+4. **Developer interface and examples.** Follow the README and generated guide
    using the installed help and package. Verify typed signatures, documented
    parameters, response types where the definition supports them, and the
    installed `py.typed` marker. Review the changed source, templates, fixtures
    and tests against the [contributor rules](AGENTS.md).
-4. **Regression and service verification.** Reproduce a confirmed product defect
+5. **Regression and service verification.** Reproduce a confirmed product defect
    in a synthetic test before editing its implementation. Use the
    [independent acceptance checks](tests/README.md#acceptance-tests), run the
    standards checker and full relevant Docker suite, and report live service
