@@ -80,8 +80,8 @@ def generate_record_client(
 
     report = generate_bundle(manifest, output, DISTRIBUTION)
 
-    assert report["generator"] == "ariadne-codegen"
-    assert report["lineage"]["service"]["endpoint"] == endpoint
+    assert report["generator"] == "ariadne-codegen", "Generation must use Ariadne when the capture includes a GraphQL schema."
+    assert report["lineage"]["service"]["endpoint"] == endpoint, "Generation must keep the captured API endpoint."
     return output
 
 
@@ -94,11 +94,11 @@ def test_browser_schema_client_documents_the_saved_session_commands(schema_appli
     script = console_script(schema_application)
     readme = (schema_application / "README.md").read_text()
 
-    assert script == f"{PACKAGE}.public_cli:entrypoint"
-    assert f"{DISTRIBUTION} login\n" in readme
-    assert f"{DISTRIBUTION} get-record --record-id" in readme
-    assert "from saved_schema_client import Client" in readme
-    assert "Client().get_record(record_id=" in readme
+    assert script == f"{PACKAGE}.public_cli:entrypoint", "The generated CLI must dispatch through the saved-session commands."
+    assert f"{DISTRIBUTION} login\n" in readme, "The generated README must show the argument-free login command."
+    assert f"{DISTRIBUTION} get-record --record-id" in readme, "The generated README must show how to select a record from the CLI."
+    assert "from saved_schema_client import Client" in readme, "The generated README must show how to import the Python client."
+    assert "Client().get_record(record_id=" in readme, "The generated README must show how to select a record from Python."
 
 
 def test_schema_client_signs_in_and_reads_current_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -109,30 +109,35 @@ def test_schema_client_signs_in_and_reads_current_records(tmp_path: Path, monkey
         monkeypatch: Restores the generated package's import path, profile settings and browser substitute.
         capsys: Captures the generated login and read commands' JSON output.
     """
-    server, records, requests, certificate = start_record_service(tmp_path)
+    server, records, api_requests, certificate = start_record_service(tmp_path)
     try:
-        website = WEBSITE
-        endpoint = f"https://127.0.0.1:{server.server_port}{API_PATH}"
-        output = generate_record_client(tmp_path, endpoint, website=website)
-        script = console_script(output)
-        monkeypatch.syspath_prepend(str(output))
+        api_endpoint = f"https://127.0.0.1:{server.server_port}{API_PATH}"
+        generated_project = generate_record_client(tmp_path, api_endpoint)
+        installed_command = console_script(generated_project)
+        monkeypatch.syspath_prepend(str(generated_project))
         monkeypatch.setenv("WEBSITE_CLIENT_PROFILE", str(tmp_path / "private-profile"))
         monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(certificate))
         monkeypatch.setenv("SSL_CERT_FILE", str(certificate))
         browser_module = importlib.import_module(f"{PACKAGE}.browser")
-        browser = confirmed_browser()
-        monkeypatch.setattr(browser_module, "BrowserSession", browser)
+        sign_in_browser = confirmed_browser()
+        monkeypatch.setattr(browser_module, "BrowserSession", sign_in_browser)
 
-        run_console_script(script, ["login"], monkeypatch)
-        assert json.loads(capsys.readouterr().out) == {"authentication": "user-confirmed", "sessionClosed": True}
-        assert browser.call_args.args[0] == website
-        assert requests == []
-        browser.side_effect = AssertionError("A saved-session read opened a browser")
+        run_console_script(installed_command, ["login"], monkeypatch)
+        login_report = json.loads(capsys.readouterr().out)
+        expected_login_report = {"authentication": "user-confirmed", "sessionClosed": True}
+
+        assert login_report == expected_login_report, "Installed login must confirm sign-in and report that Chrome closed."
+        assert sign_in_browser.call_args.args[0] == WEBSITE, "Installed login must open the recorded sign-in website."
+        assert not api_requests, "Installed login must finish without calling the recorded GraphQL operation."
+        sign_in_browser.side_effect = AssertionError("A saved-session read opened a browser.")
 
         records["cli-choice"] = "Current CLI title"
-        run_console_script(script, ["get-record", "--record-id", "cli-choice"], monkeypatch)
+        expected_cli_result = {"record": {"id": "cli-choice", "title": records["cli-choice"]}}
+
+        run_console_script(installed_command, ["get-record", "--record-id", "cli-choice"], monkeypatch)
         cli_result = json.loads(capsys.readouterr().out)
-        assert cli_result == {"record": {"id": "cli-choice", "title": records["cli-choice"]}}
+
+        assert cli_result == expected_cli_result, "The CLI must return the current record for the supplied --record-id."
 
         records["python-choice"] = "Current Python title"
         package = importlib.import_module(PACKAGE)
@@ -144,17 +149,18 @@ def test_schema_client_signs_in_and_reads_current_records(tmp_path: Path, monkey
 
         result = read_record(record_id="python-choice")
 
-        assert method_annotations["record_id"] is str
-        assert method_annotations["return"] is upstream_model
-        assert "record_id: Value for $recordId (ID!)." in read_record.__doc__
-        assert isinstance(result, upstream_model)
-        assert (result.record.id, result.record.title) == expected_record
+        assert method_annotations.get("record_id") is str, "The public Python method must annotate record_id as str."
+        assert method_annotations.get("return") is upstream_model, "The public Python method must declare the generated GetRecord response type."
+        assert "record_id: Value for $recordId (ID!)." in (read_record.__doc__ or ""), "The Python method must document its GraphQL record ID argument."
+        assert isinstance(result, upstream_model), "The Python method must return a validated GetRecord model."
+        assert (result.record.id, result.record.title) == expected_record, "The Python method must return the current record for the supplied record_id."
 
-        assert requests == [
+        expected_api_requests = [
             (API_PATH, SESSION_COOKIE, "GetRecord", {"recordId": "cli-choice"}),
             (API_PATH, SESSION_COOKIE, "GetRecord", {"recordId": "python-choice"}),
         ]
-        browser.assert_called_once()
+        assert api_requests == expected_api_requests, "Each interface must send one authenticated GetRecord request with its own ID, in call order."
+        assert sign_in_browser.call_count == 1, "Only the installed login command may open a browser."
     finally:
         server.shutdown()
         server.server_close()
@@ -173,7 +179,7 @@ def test_schema_saved_read_preserves_required_response_type_discriminator(tmp_pa
     query = "query Search { result { ... on Record { id } ... on Folder { name } } }"
     output = generate_record_client(tmp_path, ENDPOINT, schema=schema, query=query, operation_name="Search")
     operation = json.loads((output / PACKAGE / "_operations.json").read_text())["Search"]
-    assert "__typename" in operation["document"]
+    assert "__typename" in operation["document"], "The saved query must include the type field Ariadne needs to parse union results."
 
 
 def test_schema_documents_names_that_collide_with_sdk_locals(tmp_path: Path) -> None:
@@ -190,9 +196,9 @@ def test_schema_documents_names_that_collide_with_sdk_locals(tmp_path: Path) -> 
     client_source = (output / PACKAGE / "client.py").read_text()
     method = next(node for node in ast.walk(ast.parse(client_source)) if isinstance(node, ast.FunctionDef) and node.name == "list_")
     method_docstring = ast.get_docstring(method)
-    assert method_docstring is not None
-    assert "query: Value for $query" in method_docstring
-    assert "variables: Value for $variables" in method_docstring
+    assert method_docstring is not None, "The generated Python method must document the captured arguments."
+    assert "query: Value for $query" in method_docstring, "The captured $query variable must keep its own Python argument description."
+    assert "variables: Value for $variables" in method_docstring, "The captured $variables variable must keep its own Python argument description."
 
 
 def console_script(output: Path) -> str:
@@ -215,11 +221,11 @@ def run_console_script(script: str, arguments: list[str], monkeypatch: pytest.Mo
         monkeypatch: Temporarily installs the command name and arguments in sys.argv.
     """
     module, separator, entrypoint = script.partition(":")
-    assert separator
+    assert separator, "The console script must identify its module and callable using module:callable syntax."
     monkeypatch.setattr(sys, "argv", [DISTRIBUTION, *arguments])
     with pytest.raises(SystemExit) as exit_status:
         getattr(importlib.import_module(module), entrypoint)()
-    assert exit_status.value.code == 0
+    assert exit_status.value.code == 0, f"The generated CLI must succeed for {arguments!r}."
 
 
 def confirmed_browser() -> Mock:

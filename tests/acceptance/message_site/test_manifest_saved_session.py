@@ -53,8 +53,8 @@ def test_manifest_rest_client_signs_in_and_reads_current_data(
         str(project),
     )
     application = install_application(GeneratedApplication(project, profile), tmp_path)
-    assert not profile.exists()
-    assert site.sign_in_page_visits == 1
+    assert not profile.exists(), "Discovery and offline generation must leave the installed profile unset."
+    assert site.sign_in_page_visits == 1, "Discovery must visit the recorded sign-in page once."
     site.secrets["cookie"] = uuid4().hex
 
     report = run_browser_sign_in(
@@ -65,20 +65,20 @@ def test_manifest_rest_client_signs_in_and_reads_current_data(
     )
 
     assert site.sign_in_page_visits == 2, "Installed login must open the recorded starting page."
-    assert report["authentication"] == "user-confirmed"
-    assert report["sessionClosed"] is True
+    assert report["authentication"] == "user-confirmed", "Installed login must report the user-confirmed sign-in."
+    assert report["sessionClosed"] is True, "Installed login must close Chrome before any API read."
     guard_environment = forbid_playwright_start()
     application.environment.update(guard_environment)
 
     site.rotate_api_session = True
     initial_session = site.secrets["cookie"]
     assert_installed_read_returns_fresh_subject(application, site, interface)
-    assert site.message_requests[-1]["browser_fetch"] is False
+    assert site.message_requests[-1]["has_fetch_metadata_header"] is False, "The installed read must omit Chrome's Sec-Fetch-Mode header."
     assert site.secrets["cookie"] != initial_session, "The server must invalidate the original cookie"
 
     assert_installed_read_returns_fresh_subject(application, site, interface)
-    assert site.message_requests[-1]["browser_fetch"] is False
-    assert site.out_of_scope_cookie_seen is False
+    assert site.message_requests[-1]["has_fetch_metadata_header"] is False, "The installed read must omit Chrome's Sec-Fetch-Mode header."
+    assert site.out_of_scope_cookie_seen is False, "A cookie scoped to /other must stay off requests to the recorded message API."
 
 
 def publish_prefixed_api(site: MessageSite) -> str:
@@ -161,36 +161,44 @@ def capture_dashboard(site: MessageSite, destination: Path) -> None:
     from terminal_command import Command, eventually
     from test_login import assert_no_credentials, complete_login
 
-    command = Command(site, discover_output=destination)
+    discovery_command = Command(site, discover_output=destination)
     try:
-        eventually(command.ready)
-        command.connect()
-        complete_login(command, site)
-        os.write(command.terminal, b"\n")
+        eventually(discovery_command.ready)
+        discovery_command.connect()
+        complete_login(discovery_command, site)
+        os.write(discovery_command.terminal, b"\n")
 
         def capture_ready() -> bool:
             """Report when the capture command is ready to record browser actions."""
-            command.pump()
-            return "Capture started." in command.output
+            discovery_command.pump()
+            return "Capture started." in discovery_command.output
 
         eventually(capture_ready)
-        page = command.connection.page
-        with page.expect_response(lambda response: site.message_path + "?" in response.url) as exchange:
+        page = discovery_command.connection.page
+        message_request_prefix = site.message_path + "?"
+
+        with page.expect_response(lambda response: message_request_prefix in response.url) as message_exchange:
             page.reload()
-        assert exchange.value.json() == site.messages["m1"]
+
+        dashboard_message = message_exchange.value.json()
+        assert dashboard_message == site.messages["m1"], "The dashboard must fetch the fixture's first message during discovery."
+
         definition_url = site.url.rsplit("/", 1)[0] + "/openapi.json"
-        definition = page.goto(definition_url)
-        assert definition.ok
+        definition_response = page.goto(definition_url)
+        assert definition_response is not None and definition_response.ok, "Discovery must see the site's published OpenAPI document."
         page.wait_for_load_state("networkidle")
-        os.write(command.terminal, b"\n")
-        assert command.wait() == 0, command.output
-        command.cleanup_verified()
-        assert_no_credentials(command.output, site)
-        discovery = json.loads((destination / "discovery.json").read_text())
-        assert discovery["source"] == "browser"
-        assert discovery["website"] == site.url
+        os.write(discovery_command.terminal, b"\n")
+        exit_status = discovery_command.wait()
+        assert exit_status == 0, f"Discovery must finish successfully after confirmation. Output: {discovery_command.output}"
+        discovery_command.cleanup_verified()
+        assert_no_credentials(discovery_command.output, site)
+        discovery_report_path = destination / "discovery.json"
+        discovery_report = json.loads(discovery_report_path.read_text())
+
+        assert discovery_report["source"] == "browser", "The discovery report must identify the browser as the capture source."
+        assert discovery_report["website"] == site.url, "The discovery report must retain the recorded sign-in URL."
     finally:
-        command.stop()
+        discovery_command.stop()
 
 
 def run_generator(*arguments: str) -> None:
@@ -205,4 +213,4 @@ def run_generator(*arguments: str) -> None:
         text=True,
         timeout=120,
     )
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 0, f"The offline generator command {arguments[0]!r} failed: {result.stderr or result.stdout}"
