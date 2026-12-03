@@ -1,5 +1,7 @@
 """Enforce the recorded REST API's scope before loading request cookies."""
 
+import gzip
+
 import httpx
 import pytest
 
@@ -118,3 +120,39 @@ def test_saved_request_derives_host_and_cookie_headers_from_the_recorded_api(mon
     assert len(outgoing_requests) == 1
     assert outgoing_requests[0].headers["host"] == "xn--bcher-kva.example:8443"
     assert outgoing_requests[0].headers["cookie"] == "session=saved"
+
+
+@pytest.mark.parametrize("exceeds_limit", ["transfer", "decoded"])
+def test_saved_request_checks_transfer_and_decompressed_sizes(exceeds_limit: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject an oversized transfer and a small compressed transfer that expands beyond the limit.
+
+    Args:
+        exceeds_limit: Identifies whether the transfer or only its decoded body exceeds the limit.
+        monkeypatch: Supplies the HTTPX transport's raw response without making a network request.
+    """
+    from website_client.http_response import MAX_RESPONSE_BYTES
+
+    if exceeds_limit == "transfer":
+        response_headers = {"Content-Length": str(MAX_RESPONSE_BYTES + 1)}
+        response_stream = httpx.ByteStream(b"")
+    else:
+        encoded_body = gzip.compress(b"x" * (MAX_RESPONSE_BYTES + 1))
+        response_headers = {"Content-Encoding": "gzip", "Content-Length": str(len(encoded_body))}
+        response_stream = httpx.ByteStream(encoded_body)
+
+    def respond(_transport: httpx.HTTPTransport, _request: httpx.Request) -> httpx.Response:
+        """Return the raw response for the selected size case.
+
+        Args:
+            _transport: HTTPX network transport bypassed by the fixture.
+            _request: HTTPS request to which the fixture responds.
+        """
+        return httpx.Response(200, headers=response_headers, stream=response_stream)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", respond)
+    cookies = SavedSessionCookies({"cookies": [], "origins": []}, API_BASE_URL)
+    request = httpx.Request("GET", f"{API_BASE_URL}/message")
+
+    with OpenAPIProfileTransport(cookies, API_BASE_URL) as transport:
+        with pytest.raises(OperationError, match="^response_too_large$"):
+            transport.handle_request(request)

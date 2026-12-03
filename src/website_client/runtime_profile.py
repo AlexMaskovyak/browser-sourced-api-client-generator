@@ -160,10 +160,16 @@ class EndpointHeaderObserver:
             return
         try:
             frame = request.frame
+            # Only the sign-in website's top-level page may supply session headers.
+            # An iframe or a page on another origin can send different credentials.
             if frame != frame.page.main_frame or service_origin(frame.url) != self._website_origin:
                 return
+
+            # This profile can replay headers only to the recorded API route.
+            # A request to a different path on that API may use a different role.
             if endpoint_route(request.url) != self._endpoint:
                 return
+
             headers = request.all_headers()
         except (PlaywrightError, ProfileError):
             return

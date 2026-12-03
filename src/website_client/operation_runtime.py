@@ -13,7 +13,8 @@ from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsp
 
 import httpx
 
-from .operation_contracts import MAX_DOCUMENT_BYTES, Operation, compile_operations, validate_variables
+from .http_response import read_decoded_response_body
+from .operation_contracts import Operation, compile_operations, validate_variables
 
 REQUEST_TIMEOUT_SECONDS = 30
 DEFAULT_POST_FIELDS = ("operationName", "query", "variables")
@@ -339,7 +340,7 @@ class OperationClient:
                 raise RuntimeError("Download did not return a complete PDF.")
             if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/pdf":
                 raise RuntimeError("Download did not return a PDF.")
-            return read_response_bytes(response)
+            return read_decoded_response_body(response)
 
 
 def _recorded_session(package: str, profile: str | PathLike[str] | None) -> _SavedSession:
@@ -373,19 +374,9 @@ def read_graphql_response(client: httpx.Client, request: httpx.Request, *, uses_
         if not 200 <= status < 300:
             raise OperationError("Endpoint returned a non-success status; no automatic retry occurred.", http_status=status)
 
-        response_bytes = read_response_bytes(response)
+        # The saved-session transport has already bounded and buffered the body.
+        response_bytes = response.content if uses_saved_session else read_decoded_response_body(response)
     try:
         return json.loads(response_bytes)
     except (ValueError, RecursionError):
         raise RuntimeError("Endpoint returned invalid JSON.") from None
-
-
-def read_response_bytes(response):
-    """Read decoded response bytes once within the shared 8 MiB memory limit."""
-    chunks, size_bytes = [], 0
-    for chunk in response.iter_bytes():
-        size_bytes += len(chunk)
-        if size_bytes > MAX_DOCUMENT_BYTES:
-            raise RuntimeError("Endpoint response exceeds the 8 MiB limit.")
-        chunks.append(chunk)
-    return b"".join(chunks)

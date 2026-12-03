@@ -11,11 +11,10 @@ from urllib.request import Request
 
 import httpx
 
-from .http_response import decoded_response
+from .http_response import MAX_RESPONSE_BYTES, ResponseTooLarge, decoded_response, read_decoded_response_body
 from .runtime_profile import AUTHENTICATION_REQUIRED, LOGIN_REQUIRED_MESSAGE, ProfileStore, StorageState, cookie_applies_to_host, service_origin
 
 REQUEST_TIMEOUT_SECONDS = 30
-MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 TRANSPORT_HEADERS = {"host", "cookie", "content-length", "connection", "accept-encoding", "transfer-encoding"}
 
 
@@ -48,6 +47,8 @@ class SavedSessionCookies(httpx.Cookies):
         self.state = state
         api_url = httpx.URL(endpoint)
         self.host = api_url.raw_host.decode("ascii")
+        # CookieJar uses an effective host name for host-only cookies, such as
+        # localhost.local for localhost. The saved profile keeps the real host.
         _, self.cookie_jar_host = eff_request_host(Request(str(api_url)))
         self.other_cookies = []
         policy = DefaultCookiePolicy(strict_ns_domain=DefaultCookiePolicy.DomainStrictNonDomain)
@@ -56,9 +57,13 @@ class SavedSessionCookies(httpx.Cookies):
         for saved_cookie in state.get("cookies", []):
             saved_domain = saved_cookie["domain"]
             if not cookie_applies_to_host(saved_domain, self.host):
+                # Preserve cookies used by the sign-in site without loading them
+                # into the cookie jar that sends requests to the API.
                 self.other_cookies.append(saved_cookie)
                 continue
 
+            # Login stores domain cookies with a leading dot. Host-only
+            # cookies stay on the exact host even when its subdomains match.
             domain_cookie = saved_domain.startswith(".")
             domain = saved_domain.lower() if domain_cookie else self.cookie_jar_host
             expiration = saved_cookie.get("expires", -1)
@@ -138,22 +143,24 @@ class ProfileTransport(httpx.HTTPTransport):
 
         # Derive Host and framing from the validated URL and body. Apply the
         # strict jar here because HTTPX can copy cookies without their policy.
-        headers = [(name, value) for name, value in request.headers.multi_items() if name not in TRANSPORT_HEADERS]
+        forwarded_headers = ((name, value) for name, value in request.headers.multi_items() if name not in TRANSPORT_HEADERS)
+        outgoing_headers = list(forwarded_headers)
         try:
-            outgoing_request = httpx.Request(request.method, request.url, headers=headers, content=request.read() or None, extensions=request.extensions)
+            request_body = request.read() or None
+            outgoing_request = httpx.Request(request.method, request.url, headers=outgoing_headers, content=request_body, extensions=request.extensions)
             self.cookies.set_cookie_header(outgoing_request)
             with closing(super().handle_request(outgoing_request)) as response:
-                length = response.headers.get("content-length")
-                if length and int(length) > MAX_RESPONSE_BYTES:
+                # Content-Length describes the transfer on the wire. A compressed
+                # response can pass this check and still exceed the decoded limit.
+                declared_length = response.headers.get("content-length")
+                if declared_length and int(declared_length) > MAX_RESPONSE_BYTES:
                     raise OperationError("response_too_large")
-                body = bytearray()
-                for chunk in response.iter_bytes():
-                    if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
-                        raise OperationError("response_too_large")
-                    body.extend(chunk)
 
-                response_headers = [{"name": name, "value": value} for name, value in response.headers.multi_items()]
-                return decoded_response(request, response.status_code, response_headers, bytes(body))
+                response_body = read_decoded_response_body(response)
+                response_headers = ({"name": name, "value": value} for name, value in response.headers.multi_items())
+                return decoded_response(request, response.status_code, response_headers, response_body)
+        except ResponseTooLarge:
+            raise OperationError("response_too_large") from None
         except httpx.HTTPError:
             # HTTP client errors can include private request details.
             pass

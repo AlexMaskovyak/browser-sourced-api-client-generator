@@ -89,18 +89,23 @@ def main(args: Sequence[str] | None = None) -> int:
         args: Command arguments without the program name. Omit to read the process arguments.
     """
     arguments = list(sys.argv[1:] if args is None else args)
-    if arguments and arguments[0] == "login":
+    command_name = arguments[0] if arguments else ""
+    if command_name == "login":
         from ._login import main as login_main
 
         return login_main(arguments)
     explicit_address_commands = json.loads(files(__package__).joinpath("_operations.json").read_text())
     metadata = json.loads(files(__package__).joinpath("_public.json").read_text())
     operations = metadata["operations"]
-    if (
-        arguments
-        and arguments[0] in explicit_address_commands
-        and (arguments[0].replace("-", "_") not in operations or any(arg == "--url" or arg.startswith("--url=") for arg in arguments[1:]))
-    ):
+    method_name = command_name.replace("-", "_")
+    supports_saved_session = method_name in operations
+    url_options = (argument for argument in arguments[1:] if argument == "--url" or argument.startswith("--url="))
+    caller_supplied_url = any(url_options)
+
+    # A command can support both entry points. An explicit URL selects the
+    # caller-configured connection instead of the saved profile.
+    use_explicit_address = command_name in explicit_address_commands and (caller_supplied_url or not supports_saved_session)
+    if use_explicit_address:
         from ._cli import main as explicit_address_main
 
         return explicit_address_main(arguments)
@@ -108,10 +113,9 @@ def main(args: Sequence[str] | None = None) -> int:
     query_arguments = vars(parser.parse_args(arguments))
     # The first token is the validated command. Any keyword, including operation,
     # can therefore be used as an endpoint argument without affecting dispatch.
-    name = arguments[0].replace("-", "_")
     try:
         client = importlib.import_module(__package__).Client()
-        result = getattr(client, name)(**query_arguments)
+        result = getattr(client, method_name)(**query_arguments)
         print(json.dumps(serialize(result)))
         return 0
     except Exception as error:
