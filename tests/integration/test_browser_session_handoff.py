@@ -38,14 +38,18 @@ HandoffBrowser = tuple[HandoffSite, Path, subprocess.Popen[bytes], BrowserContex
 
 
 @pytest.fixture
-def handoff_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[HandoffBrowser]:
+def handoff_browser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, chrome_executable: Path | None = CHROME, repository_directory: Path = REPOSITORY
+) -> Iterator[HandoffBrowser]:
     """Serve a private HTTPS app and launch only a disposable local Chrome profile.
 
     Args:
         tmp_path: Directory for the fixture certificate and disposable Chrome profile.
         monkeypatch: Fixture that restores the import path after loading local certificate helpers.
+        chrome_executable: Path to the installed test Chrome, if available.
+        repository_directory: Repository root used for local test helpers.
     """
-    monkeypatch.syspath_prepend(str(REPOSITORY / "docker"))
+    monkeypatch.syspath_prepend(str(repository_directory / "docker"))
     from fixture_site import prepare_tls
 
     certificate, key = prepare_tls(tmp_path, trust_browser_ca=False)
@@ -61,7 +65,7 @@ def handoff_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator
     profile = tmp_path / "chrome-profile"
     chrome = subprocess.Popen(
         [
-            str(CHROME),
+            str(chrome_executable),
             "--headless=new",
             "--no-first-run",
             "--no-default-browser-check",
@@ -100,16 +104,20 @@ def handoff_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator
         worker.join()
 
 
-def test_installed_handoff_refreshes_once_then_reads_after_chrome_exits(handoff_browser: HandoffBrowser, tmp_path: Path) -> None:
+def test_installed_handoff_refreshes_once_then_reads_after_chrome_exits(
+    handoff_browser: HandoffBrowser, tmp_path: Path, *, recorded_body: dict[str, object] = BODY, fixtures_directory: Path = FIXTURES
+) -> None:
     """Automatic capture preserves cookie and generic app context, detaches, and returns new backend records through the installed API after Chrome closes.
 
     Args:
         handoff_browser: Disposable Chrome and its selected tab, test certificate, and backend request log.
         tmp_path: Directory for the capture, generated client, and independent install.
+        recorded_body: GraphQL request body recorded by the synthetic application.
+        fixtures_directory: Directory holding the synthetic application and consumer files.
     """
     site, profile, chrome, context, page, ca = handoff_browser
     installed, consumer = install_captured_client(site, tmp_path)
-    shutil.copyfile(FIXTURES / "consume_browser_session_handoff.py", consumer)
+    shutil.copyfile(fixtures_directory / "consume_browser_session_handoff.py", consumer)
     original_pages = list(context.pages)
     previous_loads = site.app_loads
     previous_requests = len(site.receipts)
@@ -155,7 +163,7 @@ def test_installed_handoff_refreshes_once_then_reads_after_chrome_exits(handoff_
         assert site.app_loads == previous_loads + 1, "An API read must not refresh the application after capture"
         assert len(site.receipts) == previous_requests + 2, "The installed method must issue one independent backend read"
         api_receipt = site.receipts[-1]
-        expected_body = json.dumps(BODY, separators=(",", ":")).encode()
+        expected_body = json.dumps(recorded_body, separators=(",", ":")).encode()
         assert api_receipt["target"] == native_receipt["target"] == "/graphql?operationName=ListRecords"
         assert api_receipt["bytes"] == native_receipt["bytes"] == expected_body
         assert api_receipt["authorized"] is True
@@ -183,8 +191,13 @@ def handoff_handler(site: HandoffSite) -> type[http.server.BaseHTTPRequestHandle
                 *_arguments: HTTP server log format and values, left unused to avoid logging session details.
             """
 
-        def do_GET(self) -> None:
-            """Issue a secure HttpOnly session cookie and the application's own read code."""
+        def do_GET(self, *, recorded_body: dict[str, object] = BODY, fixtures_directory: Path = FIXTURES) -> None:
+            """Issue a secure HttpOnly session cookie and the application's own read code.
+
+            Args:
+                recorded_body: GraphQL request body recorded by the synthetic application.
+                fixtures_directory: Directory holding the synthetic application and consumer files.
+            """
             if self.path == "/sign-in":
                 site.sign_ins += 1
                 self.send_response(302)
@@ -197,14 +210,14 @@ def handoff_handler(site: HandoffSite) -> type[http.server.BaseHTTPRequestHandle
                 if self.headers.get("Cookie") != site.cookie:
                     self.send_error(401)
                     return
-                content = (FIXTURES / "browser-session-handoff.html").read_bytes()
+                content = (fixtures_directory / "browser-session-handoff.html").read_bytes()
                 media_type = "text/html"
             elif self.path == "/app.js":
                 content = (
-                    (FIXTURES / "browser-session-handoff.js")
+                    (fixtures_directory / "browser-session-handoff.js")
                     .read_text()
                     .replace("__ENDPOINT__", json.dumps(site.endpoint))
-                    .replace("__BODY__", json.dumps(BODY, separators=(",", ":")))
+                    .replace("__BODY__", json.dumps(recorded_body, separators=(",", ":")))
                     .replace("__CONTEXT__", json.dumps(site.context_token))
                     .replace("__APOLLO__", json.dumps(site.apollo_name))
                     .encode()
@@ -219,8 +232,12 @@ def handoff_handler(site: HandoffSite) -> type[http.server.BaseHTTPRequestHandle
             self.end_headers()
             self.wfile.write(content)
 
-        def do_POST(self) -> None:
-            """Reject absent session context and compare fresh reads with independent backend records."""
+        def do_POST(self, *, recorded_body: dict[str, object] = BODY) -> None:
+            """Reject absent session context and compare fresh reads with independent backend records.
+
+            Args:
+                recorded_body: GraphQL request body recorded by the synthetic application.
+            """
             raw_body = self.rfile.read(int(self.headers["Content-Length"]))
             body = json.loads(raw_body)
             authorized = (
@@ -228,7 +245,7 @@ def handoff_handler(site: HandoffSite) -> type[http.server.BaseHTTPRequestHandle
                 and self.headers.get("X-Profile-Context") == site.context_token
                 and self.headers.get("apollographql-client-name") == site.apollo_name
             )
-            exact_read = self.path == "/graphql?operationName=ListRecords" and body == BODY
+            exact_read = self.path == "/graphql?operationName=ListRecords" and body == recorded_body
             status = 200 if authorized and exact_read else 403
             response = {"data": {"records": site.records["employee"]}} if status == 200 else {"errors": [{"message": "Read rejected"}]}
             site.receipts.append(

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 @pytest.mark.parametrize("interface", ["cli", "python"])
 def test_manifest_rest_client_signs_in_and_reads_current_data(
-    site: MessageSite, tmp_path: Path, interface: str, forbid_playwright_start: Callable[[], dict[str, str]]
+    site: MessageSite, tmp_path: Path, interface: str, forbid_playwright_start: Callable[[], dict[str, str]], *, browser_arguments: Sequence[str] = BROWSER
 ) -> None:
     """After Chrome closes, each interface reads the prefixed API with the initial and renewed cookies.
 
@@ -30,6 +30,7 @@ def test_manifest_rest_client_signs_in_and_reads_current_data(
         tmp_path: Workspace for the capture, generated project, installed wheel, and saved profile.
         interface: Installed Python or CLI entry point used for the read.
         forbid_playwright_start: Guard activated after installed login finishes.
+        browser_arguments: Arguments for launching the test browser.
     """
     captured = tmp_path / "capture"
     manifest = tmp_path / "normalized.json"
@@ -59,7 +60,7 @@ def test_manifest_rest_client_signs_in_and_reads_current_data(
 
     report = run_browser_sign_in(
         site,
-        ["login", *BROWSER],
+        ["login", *browser_arguments],
         executable=str(application.cli_executable),
         environment={"WEBSITE_CLIENT_PROFILE": str(profile)},
     )

@@ -8,7 +8,7 @@ import os
 import ssl
 import subprocess
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, closing, contextmanager
 from pathlib import Path
 from string import Template
@@ -124,13 +124,24 @@ def test_installed_python_and_cli_read_fresh_records_after_mfa_login_without_vis
 
 
 @pytest.mark.parametrize("interface", ["python", "cli"])
-def test_installed_read_uses_app_headers_observed_at_recorded_api_origin(interface: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_installed_read_uses_app_headers_observed_at_recorded_api_origin(
+    interface: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    api_path: str = API_PATH,
+    expected_client_name: str = CLIENT_NAME,
+    landing_path: str = LANDING_PATH,
+) -> None:
     """Each installed interface returns fresh records with one HTTPS POST after login observes the API headers during landing.
 
     Args:
         interface: Installed Python or CLI entry point selected by pytest.
         tmp_path: Directory for the fixture certificates, installed package, and saved profile.
         monkeypatch: Fixture that restores the host environment and imports after the test.
+        api_path: Fixture path that serves the recorded API operation.
+        expected_client_name: Application identity required by the synthetic API.
+        landing_path: Fixture API path used by the sign-in landing page.
     """
     prepare_installed_client_environment(tmp_path, monkeypatch)
     with header_protected_records_site(tmp_path) as site:
@@ -156,11 +167,11 @@ def test_installed_read_uses_app_headers_observed_at_recorded_api_origin(interfa
         assert site.record_visits == 0
         assert site.read_receipts == [], "Login must not request the recorded GraphQL query"
         assert site.role != captured_role, "The installed login must supply a new session role"
-        assert site.api_requests == [("OPTIONS", LANDING_PATH), ("POST", LANDING_PATH)]
+        assert site.api_requests == [("OPTIONS", landing_path), ("POST", landing_path)]
         (landing_receipt,) = site.landing_receipts
         assert landing_receipt == {
             "origin": site.app_origin,
-            "client_name": CLIENT_NAME,
+            "client_name": expected_client_name,
             "role": site.role,
             "status": 200,
         }
@@ -173,7 +184,7 @@ def test_installed_read_uses_app_headers_observed_at_recorded_api_origin(interfa
         result = run_installed_read(installed, interface, profile, tmp_path)
 
         actual_requests = site.api_requests[requests_before:]
-        assert actual_requests == [("POST", API_PATH)], "Expected one direct request at the recorded API origin"
+        assert actual_requests == [("POST", api_path)], "Expected one direct request at the recorded API origin"
         (receipt,) = site.read_receipts
         assert receipt["method"] == "POST"
         assert receipt["authenticated"] is True, "The saved session cookie must reach the recorded API"
@@ -265,14 +276,15 @@ def installed_public_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         yield site, installed
 
 
-def prepare_installed_client_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def prepare_installed_client_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, repository_directory: Path = REPOSITORY) -> None:
     """Use the Docker browser and isolate browser state and imports from the host.
 
     Args:
         tmp_path: Directory assigned as the test browser's home.
         monkeypatch: Fixture that restores host imports and environment values after the test.
+        repository_directory: Repository root used for local test helpers.
     """
-    monkeypatch.syspath_prepend(str(REPOSITORY / "docker"))
+    monkeypatch.syspath_prepend(str(repository_directory / "docker"))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("PYTHONPATH", raising=False)
 
@@ -301,18 +313,22 @@ def capture_and_install_record_client(site: RecordsSite, tmp_path: Path, *, wait
     return installed
 
 
-def capture_record_read(site: RecordsSite, output: Path, *, wait_for_landing: bool = False) -> None:
+def capture_record_read(
+    site: RecordsSite, output: Path, *, wait_for_landing: bool = False, browser_arguments: Sequence[str] = BROWSER, records_view: str = RECORDS_VIEW
+) -> None:
     """Run normal discovery, sign in through MFA, and open the read view once so discovery captures the query.
 
     Args:
         site: Fixture app exposing a normal sign-in page and the record view.
         output: Directory that receives the browser observations.
         wait_for_landing: Whether the landing query must finish before opening the read view.
+        browser_arguments: Arguments for launching the test browser.
+        records_view: Path of the synthetic application's records view.
     """
     from terminal_command import Command, eventually
     from test_login import complete_login
 
-    args = ["discover", "--url", site.url, "--output", str(output), *BROWSER]
+    args = ["discover", "--url", site.url, "--output", str(output), *browser_arguments]
     command = Command(site, args=args)
     try:
         eventually(command.ready)
@@ -323,7 +339,7 @@ def capture_record_read(site: RecordsSite, output: Path, *, wait_for_landing: bo
         os.write(command.terminal, b"\n")
         eventually(lambda: capture_started(command))
         page = command.connection.page
-        page.goto(site.url.removesuffix("/app") + RECORDS_VIEW)
+        page.goto(site.url.removesuffix("/app") + records_view)
         page.locator("#records").filter(has_text="before-generation").wait_for()
         os.write(command.terminal, b"\n")
         assert command.wait() == 0, command.output
@@ -342,7 +358,9 @@ def capture_started(command: Command) -> bool:
     return "Capture started" in command.output
 
 
-def run_installed_login(executable: Path, site: RecordsSite, profile: Path, *, wait_for_landing: bool = False) -> None:
+def run_installed_login(
+    executable: Path, site: RecordsSite, profile: Path, *, wait_for_landing: bool = False, browser_arguments: Sequence[str] = BROWSER
+) -> None:
     """Sign in once through record-client login without URL flags and verify Chrome closes cleanly.
 
     Args:
@@ -350,12 +368,13 @@ def run_installed_login(executable: Path, site: RecordsSite, profile: Path, *, w
         site: Fixture app supplying sign-in inputs and the expected landing URL.
         profile: Destination for the newly saved browser session.
         wait_for_landing: Whether to wait for the landing query that supplies API session context.
+        browser_arguments: Arguments for launching the test browser.
     """
     from terminal_command import Command, eventually
     from test_login import complete_login
 
     environment = {**os.environ, "WEBSITE_CLIENT_PROFILE": str(profile)}
-    command = Command(site, executable=str(executable), args=["login", *BROWSER], env=environment)
+    command = Command(site, executable=str(executable), args=["login", *browser_arguments], env=environment)
     try:
         eventually(command.ready)
         command.connect()
@@ -416,28 +435,37 @@ def auth_only_records_site(tmp_path: Path) -> AbstractContextManager[AuthOnlyRec
     class AuthOnlyRecordHandler(SiteRequestHandler):
         """Authenticate the API with the active MFA session cookie and log every request."""
 
-        def do_GET(self) -> None:
-            """Serve the read view during discovery and track any unexpected read-view visit during installed use."""
-            if self.path not in {RECORDS_VIEW, "/records.js"}:
+        def do_GET(self, *, fixtures_directory: Path = FIXTURES, records_view: str = RECORDS_VIEW) -> None:
+            """Serve the read view during discovery and track any unexpected read-view visit during installed use.
+
+            Args:
+                fixtures_directory: Directory holding the synthetic application and consumer files.
+                records_view: Path of the synthetic application's records view.
+            """
+            if self.path not in {records_view, "/records.js"}:
                 return super().do_GET()
             if not self.authenticated:
                 return self.redirect("/login")
-            if self.path == RECORDS_VIEW:
+            if self.path == records_view:
                 self.site.record_visits += 1
                 if self.site.disable_read_view:
                     self.send_error(404)
                     return
-                self.send_html((FIXTURES / "auth-only-records.html").read_text())
+                self.send_html((fixtures_directory / "auth-only-records.html").read_text())
                 return
-            script = (FIXTURES / "auth-only-records.js").read_text()
+            script = (fixtures_directory / "auth-only-records.js").read_text()
             self.send_response(200)
             self.send_header("Content-Type", "application/javascript")
             self.end_headers()
             self.wfile.write(script.encode())
 
-        def do_POST(self) -> None:
-            """Log each API call and enforce active MFA session authorization."""
-            if self.path != API_PATH:
+        def do_POST(self, *, api_path: str = API_PATH) -> None:
+            """Log each API call and enforce active MFA session authorization.
+
+            Args:
+                api_path: Fixture path that serves the recorded API operation.
+            """
+            if self.path != api_path:
                 return super().do_POST()
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             authorized = self.authenticated and self.site.sessions_active
@@ -533,15 +561,20 @@ def header_protected_app_handler() -> type[SiteRequestHandler]:
                 cookie = "session=" + self.site.secrets["cookie"]
             return super().redirect(path, cookie)
 
-        def do_GET(self) -> None:
-            """Serve the ordinary signed-in landing and the separate recorded read view."""
-            if not self.authenticated or self.path not in {"/app", RECORDS_VIEW, "/header-protected-records.js"}:
+        def do_GET(self, *, fixtures_directory: Path = FIXTURES, records_view: str = RECORDS_VIEW) -> None:
+            """Serve the ordinary signed-in landing and the separate recorded read view.
+
+            Args:
+                fixtures_directory: Directory holding the synthetic application and consumer files.
+                records_view: Path of the synthetic application's records view.
+            """
+            if not self.authenticated or self.path not in {"/app", records_view, "/header-protected-records.js"}:
                 return super().do_GET()
             if self.path == "/header-protected-records.js":
                 self.send_response(200)
                 self.send_header("Content-Type", "application/javascript")
                 self.end_headers()
-                self.wfile.write((FIXTURES / "header-protected-records.js").read_bytes())
+                self.wfile.write((fixtures_directory / "header-protected-records.js").read_bytes())
                 return
 
             if self.path == "/app":
@@ -550,7 +583,7 @@ def header_protected_app_handler() -> type[SiteRequestHandler]:
             else:
                 self.site.record_visits += 1
                 view = "records"
-            template = Template((FIXTURES / "header-protected-records.html").read_text())
+            template = Template((fixtures_directory / "header-protected-records.html").read_text())
             self.send_html(template.substitute(view=view, api_origin=self.site.api_origin, role=self.site.role))
 
     return HeaderProtectedAppHandler
@@ -568,10 +601,15 @@ def header_protected_api_handler() -> type[SiteRequestHandler]:
             self.site.api_requests.append((self.command, self.path))
             self.send_error(405)
 
-        def do_OPTIONS(self) -> None:
-            """Permit the app's normal CORS preflight for the two known GraphQL operations."""
+        def do_OPTIONS(self, *, api_path: str = API_PATH, landing_path: str = LANDING_PATH) -> None:
+            """Permit the app's normal CORS preflight for the two known GraphQL operations.
+
+            Args:
+                api_path: Fixture path that serves the recorded API operation.
+                landing_path: Fixture API path used by the sign-in landing page.
+            """
             self.site.api_requests.append((self.command, self.path))
-            if self.path not in {LANDING_PATH, API_PATH} or self.headers.get("Origin") != self.site.app_origin:
+            if self.path not in {landing_path, api_path} or self.headers.get("Origin") != self.site.app_origin:
                 return self.send_error(403)
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", self.site.app_origin)
@@ -580,10 +618,24 @@ def header_protected_api_handler() -> type[SiteRequestHandler]:
             self.send_header("Access-Control-Allow-Headers", "content-type, apollographql-client-name, x-role-id, x-fixture-trace")
             self.end_headers()
 
-        def do_POST(self) -> None:
-            """Return the current records and log the exact operation, auth context and outcome."""
+        def do_POST(
+            self,
+            *,
+            api_path: str = API_PATH,
+            expected_client_name: str = CLIENT_NAME,
+            landing_path: str = LANDING_PATH,
+            expected_read_body: dict[str, object] = READ_BODY,
+        ) -> None:
+            """Return the current records and log the exact operation, auth context and outcome.
+
+            Args:
+                api_path: Fixture path that serves the recorded API operation.
+                expected_client_name: Application identity required by the synthetic API.
+                landing_path: Fixture API path used by the sign-in landing page.
+                expected_read_body: JSON request body expected for the synthetic read.
+            """
             self.site.api_requests.append((self.command, self.path))
-            if self.path not in {LANDING_PATH, API_PATH}:
+            if self.path not in {landing_path, api_path}:
                 return self.send_error(404)
 
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -592,16 +644,16 @@ def header_protected_api_handler() -> type[SiteRequestHandler]:
             role = self.headers.get("x-role-id")
             if not self.authenticated:
                 status = 401
-            elif client_name != CLIENT_NAME or role != self.site.role:
+            elif client_name != expected_client_name or role != self.site.role:
                 status = 403
             else:
                 status = 200
 
-            if self.path == LANDING_PATH:
+            if self.path == landing_path:
                 self.site.landing_receipts.append({"origin": origin, "client_name": client_name, "role": role, "status": status})
                 data = {"landing": "ready"}
             else:
-                if status == 200 and body != READ_BODY:
+                if status == 200 and body != expected_read_body:
                     status = 400
                 data = {"records": self.site.records}
                 self.site.read_receipts.append(
@@ -633,22 +685,32 @@ def header_protected_api_handler() -> type[SiteRequestHandler]:
     return HeaderProtectedApiHandler
 
 
-def expected_cross_origin_read(site: HeaderProtectedRecordsSite, *, browser: bool) -> dict[str, object]:
+def expected_cross_origin_read(
+    site: HeaderProtectedRecordsSite,
+    *,
+    browser: bool,
+    api_path: str = API_PATH,
+    expected_client_name: str = CLIENT_NAME,
+    expected_read_body: dict[str, object] = READ_BODY,
+) -> dict[str, object]:
     """Describe the exact browser or installed request and the current independent backend data.
 
     Args:
         site: Fixture that supplies the current role and expected backend records.
         browser: Whether to expect browser-only request headers.
+        api_path: Fixture path that serves the recorded API operation.
+        expected_client_name: Application identity required by the synthetic API.
+        expected_read_body: JSON request body expected for the synthetic read.
     """
     return {
         "method": "POST",
-        "url": site.api_origin + API_PATH,
+        "url": site.api_origin + api_path,
         "authenticated": True,
         "browser": browser,
         "origin": site.app_origin if browser else None,
-        "body": READ_BODY,
+        "body": expected_read_body,
         "content_type": "application/json",
-        "client_name": CLIENT_NAME,
+        "client_name": expected_client_name,
         "role": site.role,
         "trace": "browser-only" if browser else None,
         "status": 200,

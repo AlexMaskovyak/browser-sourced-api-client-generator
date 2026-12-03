@@ -21,12 +21,15 @@ GRAPHQL_QUERY = """query FindRecord($recordId: ID!, $label: String, $limit: Int!
 """
 
 
-def test_openapi_saved_read_keeps_published_parameter_help_and_response_type(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_openapi_saved_read_keeps_published_parameter_help_and_response_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, website_url: str = WEBSITE
+) -> None:
     """The exported REST read describes the two query arguments and returns its SDK model.
 
     Args:
         tmp_path: Temporary destination for the generated REST project.
         monkeypatch: Makes the generated package importable for the duration of the test.
+        website_url: Recorded sign-in URL of the synthetic website.
     """
     definition_path = Path(__file__).resolve().parents[1] / "fixtures/query-parameter-order.openapi.json"
     definition = json.loads(definition_path.read_text())
@@ -48,7 +51,7 @@ def test_openapi_saved_read_keeps_published_parameter_help_and_response_type(tmp
     response_content["schema"] = {"$ref": "#/components/schemas/Unset"}
     output = tmp_path / "generated"
 
-    generate_openapi_client(output, "rest-typing-client", json.dumps(definition), website=WEBSITE)
+    generate_openapi_client(output, "rest-typing-client", json.dumps(definition), website=website_url)
 
     monkeypatch.syspath_prepend(str(output))
     client = importlib.import_module("rest_typing_client").Client
@@ -80,14 +83,16 @@ def test_openapi_saved_read_keeps_published_parameter_help_and_response_type(tmp
 
 
 @pytest.fixture(scope="module")
-def graphql_project(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def graphql_project(tmp_path_factory: pytest.TempPathFactory, *, api_endpoint: str = ENDPOINT, graphql_query: str = GRAPHQL_QUERY) -> Path:
     """Generate from a GraphQL query with no schema or field descriptions.
 
     Args:
         tmp_path_factory: Creates the workspace shared by the GraphQL typing tests.
+        api_endpoint: Recorded HTTPS endpoint in the synthetic client.
+        graphql_query: GraphQL query recorded by the fixture.
     """
-    document = artifact("records.graphql", "graphql-operations", GRAPHQL_QUERY, "external")
-    target = service("graphql", ENDPOINT, operations=[document["id"]])
+    document = artifact("records.graphql", "graphql-operations", graphql_query, "external")
+    target = service("graphql", api_endpoint, operations=[document["id"]])
     workspace = tmp_path_factory.mktemp("operation-document-typing")
     manifest = workspace / "manifest.json"
     write_bundle(new_bundle([document], [target]), manifest)
@@ -125,12 +130,15 @@ def test_operation_document_read_types_distinguish_omission_and_null(graphql_pro
     assert "dictionary" in help_text
 
 
-def test_operation_document_read_sends_explicit_null_only_when_supplied(graphql_project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_operation_document_read_sends_explicit_null_only_when_supplied(
+    graphql_project: Path, monkeypatch: pytest.MonkeyPatch, *, api_endpoint: str = ENDPOINT
+) -> None:
     """Omitting nullable and defaulted arguments leaves them out of the GraphQL request.
 
     Args:
         graphql_project: Generated operation-document client project with no server schema.
         monkeypatch: Makes the generated package importable for the duration of the test.
+        api_endpoint: Recorded HTTPS endpoint in the synthetic client.
     """
     monkeypatch.syspath_prepend(str(graphql_project))
     client = importlib.import_module("graphql_typing_client").Client
@@ -146,7 +154,7 @@ def test_operation_document_read_sends_explicit_null_only_when_supplied(graphql_
         return httpx.Response(200, json={"data": {"record": {"id": "7"}}})
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as http:
-        with client(ENDPOINT, http_client=http) as reader:
+        with client(api_endpoint, http_client=http) as reader:
             without_label = reader.find_record(recordId=7)
             with_null_label = reader.find_record(recordId="7", label=None)
 

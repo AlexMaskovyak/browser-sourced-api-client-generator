@@ -47,14 +47,18 @@ NativeProfileBrowser = tuple[ProfileSite, Path, subprocess.Popen[bytes], Browser
 
 
 @pytest.fixture
-def native_profile_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[NativeProfileBrowser]:
+def native_profile_browser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, chrome_executable: Path | None = CHROME, repository_directory: Path = REPOSITORY
+) -> Iterator[NativeProfileBrowser]:
     """Open a synthetic admin view in disposable Chrome, then select employee through the website.
 
     Args:
         tmp_path: Directory for the disposable browser profile and fixture certificate.
         monkeypatch: Fixture that restores the import path after loading local certificate helpers.
+        chrome_executable: Path to the installed test Chrome, if available.
+        repository_directory: Repository root used for local test helpers.
     """
-    monkeypatch.syspath_prepend(str(REPOSITORY / "docker"))
+    monkeypatch.syspath_prepend(str(repository_directory / "docker"))
     from fixture_site import prepare_tls
 
     certificate, key = prepare_tls(tmp_path, trust_browser_ca=False)
@@ -70,7 +74,7 @@ def native_profile_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> I
     profile = tmp_path / "chrome-profile"
     chrome = subprocess.Popen(
         [
-            str(CHROME),
+            str(chrome_executable),
             "--headless=new",
             "--no-first-run",
             "--no-default-browser-check",
@@ -110,18 +114,22 @@ def native_profile_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> I
         worker.join()
 
 
-def test_installed_read_refreshes_selected_profile_and_matches_fresh_native_response(native_profile_browser: NativeProfileBrowser, tmp_path: Path) -> None:
+def test_installed_read_refreshes_selected_profile_and_matches_fresh_native_response(
+    native_profile_browser: NativeProfileBrowser, tmp_path: Path, *, recorded_body: dict[str, object] = BODY
+) -> None:
     """A parameterless captured read refreshes the employee view twice, ignores decoys and returns current ordered IDs without replaying profile selection.
 
     Args:
         native_profile_browser: Disposable browser with the selected employee tab and its backend request log.
         tmp_path: Directory for the generated project, installed wheel, and consumer script.
+        recorded_body: GraphQL request body recorded by the synthetic application.
     """
     site, profile, chrome, context, page = native_profile_browser
     installed, consumer = install_captured_client(site, tmp_path)
     original_pages = list(context.pages)
     bare_result = page.evaluate(
-        "async body => (await (await fetch('/graphql', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json())", BODY
+        "async body => (await (await fetch('/graphql', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json())",
+        recorded_body,
     )
     assert bare_result == {"data": {"records": None}}, "A bare fetch must reproduce the reported profile-context failure"
     receipt_count = len(site.receipts)
@@ -159,7 +167,7 @@ def test_installed_read_refreshes_selected_profile_and_matches_fresh_native_resp
             native_requests = site.receipts[prior_count:]
             assert len(native_requests) == 5, "Only the application's native request sequence may run"
             matching_requests = [
-                request for request in native_requests if request["method"] == "POST" and request["path"] == "/graphql" and request["body"] == BODY
+                request for request in native_requests if request["method"] == "POST" and request["path"] == "/graphql" and request["body"] == recorded_body
             ]
             assert len(matching_requests) == 1
             (actual_read,) = matching_requests
@@ -183,15 +191,28 @@ def test_installed_read_refreshes_selected_profile_and_matches_fresh_native_resp
             process.wait(timeout=10)
 
 
-def install_captured_client(site: ProfileSite, root: Path, *, additional_observations: Iterable[dict[str, object]] = ()) -> tuple[Path, Path]:
+def install_captured_client(
+    site: ProfileSite,
+    root: Path,
+    *,
+    additional_observations: Iterable[dict[str, object]] = (),
+    recorded_body: dict[str, object] = BODY,
+    docker_chromium: Path = DOCKER_CHROMIUM,
+    fixtures_directory: Path = FIXTURES,
+) -> tuple[Path, Path]:
     """Generate from the actual employee request, sanitize its evidence and install its wheel outside source.
 
     Args:
         site: Backend log containing the native request and corresponding response.
         root: Directory for the discovery manifest, generated project, and installed wheel.
         additional_observations: Optional capture entries appended after the native request.
+        recorded_body: GraphQL request body recorded by the synthetic application.
+        docker_chromium: Path to the test Chromium launcher in Docker.
+        fixtures_directory: Directory holding the synthetic application and consumer files.
     """
-    native_reads = (request for request in reversed(site.receipts) if request["method"] == "POST" and request["path"] == "/graphql" and request["body"] == BODY)
+    native_reads = (
+        request for request in reversed(site.receipts) if request["method"] == "POST" and request["path"] == "/graphql" and request["body"] == recorded_body
+    )
     receipt = next(native_reads)
     request_body = {"text": json.dumps(receipt["body"])}
     response_body = {"mimeType": "application/json", "text": json.dumps(receipt["response"])}
@@ -208,7 +229,7 @@ def install_captured_client(site: ProfileSite, root: Path, *, additional_observa
     write_bundle(capture_bundle(discovery, discovery.files("browser")), manifest)
     project = root / "generated"
     generate_bundle(manifest, project, "native-profile-client")
-    if DOCKER_CHROMIUM.is_file():
+    if docker_chromium.is_file():
         command = ["poetry", "--directory", str(project), "build", "--format", "wheel"]
     else:
         command = [sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-build-isolation", "--wheel-dir", str(project / "dist"), str(project)]
@@ -219,7 +240,7 @@ def install_captured_client(site: ProfileSite, root: Path, *, additional_observa
     consumer = root / "outside-source"
     consumer.mkdir()
     script = consumer / "read.py"
-    shutil.copyfile(FIXTURES / "consume_native_profile_read.py", script)
+    shutil.copyfile(fixtures_directory / "consume_native_profile_read.py", script)
     return installed, script
 
 
@@ -240,8 +261,12 @@ def profile_handler(site: ProfileSite) -> type[http.server.BaseHTTPRequestHandle
                 *_arguments: HTTP server log format and values, left unused to suppress fixture logs.
             """
 
-        def do_GET(self) -> None:
-            """Serve the app or issue the selected profile's next native request context."""
+        def do_GET(self, *, fixtures_directory: Path = FIXTURES) -> None:
+            """Serve the app or issue the selected profile's next native request context.
+
+            Args:
+                fixtures_directory: Directory holding the synthetic application and consumer files.
+            """
             path = urlsplit(self.path).path
             if path == "/graphql":
                 site.receipts.append({"method": "GET", "path": path, "body": None})
@@ -265,10 +290,14 @@ def profile_handler(site: ProfileSite) -> type[http.server.BaseHTTPRequestHandle
             self.send_header("Content-Type", media_type)
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            self.wfile.write((FIXTURES / filename).read_bytes())
+            self.wfile.write((fixtures_directory / filename).read_bytes())
 
-        def do_POST(self) -> None:
-            """Return fresh records only for the native employee context and exact captured payload."""
+        def do_POST(self, *, recorded_query: str = QUERY) -> None:
+            """Return fresh records only for the native employee context and exact captured payload.
+
+            Args:
+                recorded_query: Query document used by the synthetic application.
+            """
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             token = self.headers.get("X-Profile-Context")
             profile = site.contexts.get(token)
@@ -277,7 +306,7 @@ def profile_handler(site: ProfileSite) -> type[http.server.BaseHTTPRequestHandle
                 records = None
             elif self.path != "/graphql":
                 records = [{"id": "wrong-endpoint"}]
-            elif body["query"] != QUERY:
+            elif body["query"] != recorded_query:
                 records = [{"id": "wrong-query"}]
             elif body["variables"] != {}:
                 records = [{"id": "wrong-variables"}]

@@ -40,20 +40,25 @@ ExistingBrowser = tuple[LocalPageRead, Path, subprocess.Popen[bytes], BrowserCon
 
 
 @pytest.fixture(scope="module")
-def installed_attachment_client(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+def installed_attachment_client(
+    tmp_path_factory: pytest.TempPathFactory, *, docker_chromium: Path = DOCKER_CHROMIUM, fixtures_directory: Path = FIXTURES, recorded_query: str = QUERY
+) -> tuple[Path, Path]:
     """Build and install the generated wheel without installing the generator into the consumer directory.
 
     Args:
         tmp_path_factory: Module-scoped factory for the generated wheel and independent consumer directory.
+        docker_chromium: Path to the test Chromium launcher in Docker.
+        fixtures_directory: Directory holding the synthetic application and consumer files.
+        recorded_query: Query document used by the synthetic application.
     """
     root = tmp_path_factory.mktemp("installed-attachment")
-    document = artifact("read.graphql", "graphql-operations", QUERY, "external")
+    document = artifact("read.graphql", "graphql-operations", recorded_query, "external")
     manifest = root / "manifest.json"
     api = service("graphql", "https://example.test/graphql", operations=[document["id"]])
     write_bundle(new_bundle([document], [api]), manifest)
     project = root / "generated"
     generate_bundle(manifest, project, "page-read-client")
-    if DOCKER_CHROMIUM.is_file():
+    if docker_chromium.is_file():
         build_command = ["poetry", "--directory", str(project), "build", "--format", "wheel"]
     else:
         build_command = [sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-build-isolation", "--wheel-dir", str(project / "dist"), str(project)]
@@ -68,19 +73,23 @@ def installed_attachment_client(tmp_path_factory: pytest.TempPathFactory) -> tup
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-deps", "--target", str(installed), str(wheel)], check=True, capture_output=True, text=True)
     consumer = root / "outside-source"
     consumer.mkdir()
-    shutil.copyfile(FIXTURES / "consume_browser_attachment.py", consumer / "read.py")
+    shutil.copyfile(fixtures_directory / "consume_browser_attachment.py", consumer / "read.py")
     return installed, consumer / "read.py"
 
 
 @pytest.fixture
-def existing_local_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ExistingBrowser]:
+def existing_local_browser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, chrome_executable: Path | None = CHROME, repository_directory: Path = REPOSITORY
+) -> Iterator[ExistingBrowser]:
     """Start a loopback-only HTTPS fixture and fresh Chrome publishing its own ephemeral DevTools port.
 
     Args:
         tmp_path: Directory for the disposable Chrome profile and test certificate.
         monkeypatch: Fixture that restores the import path after loading local certificate helpers.
+        chrome_executable: Path to the installed test Chrome, if available.
+        repository_directory: Repository root used for local test helpers.
     """
-    monkeypatch.syspath_prepend(str(REPOSITORY / "docker"))
+    monkeypatch.syspath_prepend(str(repository_directory / "docker"))
     from fixture_site import prepare_tls
 
     certificate, key = prepare_tls(tmp_path, trust_browser_ca=False)
@@ -96,7 +105,7 @@ def existing_local_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> I
     profile = tmp_path / "chrome-profile"
     browser = subprocess.Popen(
         [
-            str(CHROME),
+            str(chrome_executable),
             "--headless=new",
             "--no-first-run",
             "--no-default-browser-check",
@@ -135,13 +144,14 @@ def existing_local_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> I
 
 
 def test_installed_attach_observes_native_read_and_keeps_selected_session(
-    installed_attachment_client: tuple[Path, Path], existing_local_browser: ExistingBrowser
+    installed_attachment_client: tuple[Path, Path], existing_local_browser: ExistingBrowser, *, apollo_client_name: str = APOLLO_CLIENT_NAME
 ) -> None:
     """An installed read observes post-attachment headers, returns changed data, and leaves the selected tab and profile alive.
 
     Args:
         installed_attachment_client: Installed wheel location and independent consumer script.
         existing_local_browser: Disposable browser with one matching app tab and one additional tab.
+        apollo_client_name: Client identity required by the synthetic GraphQL API.
     """
     installed, consumer = installed_attachment_client
     site, profile, chrome, context, page = existing_local_browser
@@ -182,7 +192,7 @@ def test_installed_attach_observes_native_read_and_keeps_selected_session(
         assert json.loads(result_line.removeprefix("CLIENT_RESULT ")) == {"status": site.status}
         assert "DETACHED" in lines
         assert_client_matches_website(site)
-        assert site.posts[1].headers.get("apollographql-client-name") == APOLLO_CLIENT_NAME
+        assert site.posts[1].headers.get("apollographql-client-name") == apollo_client_name
         assert chrome.poll() is None
         assert context.pages == original_pages
         assert page.url == site.url

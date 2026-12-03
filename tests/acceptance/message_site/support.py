@@ -121,8 +121,14 @@ class InstalledApplication:
     environment: dict
 
 
-def install_application(generated_application, tmp_path, *, consumer_filename="consume_message.py"):
-    """Install the wheel in isolation and prepare a consumer with only its saved profile."""
+def install_application(generated_application: GeneratedApplication, tmp_path: Path, *, consumer_filename: str = "consume_message.py") -> InstalledApplication:
+    """Install the wheel in isolation and prepare a consumer with only its saved profile.
+
+    Args:
+        generated_application: Generated project and the private profile to give its consumer.
+        tmp_path: Temporary directory for installation and the separate consumer workspace.
+        consumer_filename: Fixture script to copy into the consumer workspace.
+    """
     from test_login import install_generated_wheel
 
     environment_directory = tmp_path / "installed-application"

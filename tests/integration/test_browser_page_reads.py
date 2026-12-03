@@ -9,7 +9,7 @@ import secrets
 import shutil
 import ssl
 import threading
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -57,14 +57,18 @@ class LocalPageRead:
 
 
 @pytest.fixture(scope="module")
-def installed_page_read_client(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+def installed_page_read_client(
+    tmp_path_factory: pytest.TempPathFactory, *, fixtures_directory: Path = FIXTURES, recorded_query: str = QUERY
+) -> tuple[Path, Path]:
     """Build and independently install a generated read with no embedded session values.
 
     Args:
         tmp_path_factory: Module-scoped factory for the independent install and consumer directory.
+        fixtures_directory: Directory holding the synthetic application and consumer files.
+        recorded_query: Query document used by the synthetic application.
     """
     root = tmp_path_factory.mktemp("installed-page-read")
-    document = artifact("read.graphql", "graphql-operations", QUERY, "external")
+    document = artifact("read.graphql", "graphql-operations", recorded_query, "external")
     manifest = root / "manifest.json"
     api = service("graphql", "https://example.test/graphql", operations=[document["id"]])
     write_bundle(new_bundle([document], [api]), manifest)
@@ -79,7 +83,7 @@ def installed_page_read_client(tmp_path_factory: pytest.TempPathFactory) -> tupl
         install_generated_wheel(project, environment)
     consumer = root / "outside-source"
     consumer.mkdir()
-    shutil.copyfile(FIXTURES / "consume_browser_page_read.py", consumer / "read.py")
+    shutil.copyfile(fixtures_directory / "consume_browser_page_read.py", consumer / "read.py")
     return environment / "bin/python", consumer / "read.py"
 
 
@@ -236,15 +240,24 @@ def read_from_website(command: Command, site: LocalPageRead) -> Page:
     return page
 
 
-def assert_client_matches_website(site: LocalPageRead) -> None:
+def assert_client_matches_website(
+    site: LocalPageRead,
+    *,
+    apollo_client_name: str = APOLLO_CLIENT_NAME,
+    fetch_context_headers: Collection[str] = FETCH_CONTEXT_HEADERS,
+    recorded_query: str = QUERY,
+) -> None:
     """Compare session, request bytes and fetch context at the receiving API.
 
     Args:
         site: App that records the native POST first and the installed client's POST second.
+        apollo_client_name: Client identity required by the synthetic GraphQL API.
+        fetch_context_headers: Browser request headers compared with the native page request.
+        recorded_query: Query document used by the synthetic application.
     """
     assert len(site.posts) == 2, "The generated read must send exactly one request without retry"
     page_request, client_request = site.posts
-    expected_operation = {"operationName": "ReadStatus", "query": QUERY, "variables": {}}
+    expected_operation = {"operationName": "ReadStatus", "query": recorded_query, "variables": {}}
     expected_body = json.dumps(expected_operation, separators=(",", ":")).encode()
     assert page_request.method == client_request.method == "POST"
     assert page_request.path == client_request.path == "/graphql"
@@ -253,10 +266,10 @@ def assert_client_matches_website(site: LocalPageRead) -> None:
     same_csrf = page_request.headers.get("x-csrf-token") == client_request.headers.get("x-csrf-token") == site.csrf
     assert same_cookie, "The browser must supply the same synthetic session cookie"
     assert same_csrf, "The generated read must retain the selected session's CSRF value"
-    assert page_request.headers.get("apollographql-client-name") == APOLLO_CLIENT_NAME
-    assert client_request.headers.get("apollographql-client-name") == APOLLO_CLIENT_NAME
-    expected_context = {name: page_request.headers.get(name) for name in FETCH_CONTEXT_HEADERS}
-    observed_context = {name: client_request.headers.get(name) for name in FETCH_CONTEXT_HEADERS}
+    assert page_request.headers.get("apollographql-client-name") == apollo_client_name
+    assert client_request.headers.get("apollographql-client-name") == apollo_client_name
+    expected_context = {name: page_request.headers.get(name) for name in fetch_context_headers}
+    observed_context = {name: client_request.headers.get(name) for name in fetch_context_headers}
     assert observed_context == expected_context
 
 
@@ -277,17 +290,22 @@ def page_read_handler(site: LocalPageRead) -> type[http.server.BaseHTTPRequestHa
                 *_arguments: HTTP server log format and values, left unused to suppress fixture logs.
             """
 
-        def do_GET(self) -> None:
-            """Issue a fixture session on the app page and serve its own fetch code."""
+        def do_GET(self, *, apollo_client_name: str = APOLLO_CLIENT_NAME, fixtures_directory: Path = FIXTURES) -> None:
+            """Issue a fixture session on the app page and serve its own fetch code.
+
+            Args:
+                apollo_client_name: Client identity required by the synthetic GraphQL API.
+                fixtures_directory: Directory holding the synthetic application and consumer files.
+            """
             if self.path == "/app":
-                content = (FIXTURES / "browser-page-read.html").read_bytes()
+                content = (fixtures_directory / "browser-page-read.html").read_bytes()
                 content_type = "text/html"
             elif self.path == "/app.js":
-                script = (FIXTURES / "browser-page-read.js").read_text()
+                script = (fixtures_directory / "browser-page-read.js").read_text()
                 content = (
                     script.replace("__API_URL__", json.dumps(site.endpoint))
                     .replace("__CSRF_TOKEN__", json.dumps(site.csrf))
-                    .replace("__APOLLO_CLIENT_NAME__", json.dumps(APOLLO_CLIENT_NAME))
+                    .replace("__APOLLO_CLIENT_NAME__", json.dumps(apollo_client_name))
                     .encode()
                 )
                 content_type = "text/javascript"
@@ -309,13 +327,17 @@ def page_read_handler(site: LocalPageRead) -> type[http.server.BaseHTTPRequestHa
             self.cors_headers()
             self.end_headers()
 
-        def do_POST(self) -> None:
-            """Require the real browser's session and return the fixture's current status."""
+        def do_POST(self, *, apollo_client_name: str = APOLLO_CLIENT_NAME) -> None:
+            """Require the real browser's session and return the fixture's current status.
+
+            Args:
+                apollo_client_name: Client identity required by the synthetic GraphQL API.
+            """
             body = self.rfile.read(int(self.headers["Content-Length"]))
             headers = {name.lower(): value for name, value in self.headers.items()}
             site.posts.append(Receipt(self.command, self.path, body, headers))
             authenticated = headers.get("cookie") == site.cookie and headers.get("x-csrf-token") == site.csrf
-            has_client_name = headers.get("apollographql-client-name") == APOLLO_CLIENT_NAME
+            has_client_name = headers.get("apollographql-client-name") == apollo_client_name
             if not authenticated:
                 status = 401
             elif not has_client_name:

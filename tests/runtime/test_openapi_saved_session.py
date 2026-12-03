@@ -20,23 +20,28 @@ API_BASE_URL = "https://api.example.test/v1"
         ("POST", "https://api.example.test/v1/record"),
     ],
 )
-def test_saved_openapi_transport_rejects_requests_outside_its_api(method: str, url: str) -> None:
+def test_saved_openapi_transport_rejects_requests_outside_its_api(method: str, url: str, *, api_base_url: str = API_BASE_URL) -> None:
     """Reject foreign hosts, sibling paths, decoded traversal and writes before a request can start.
 
     Args:
         method: HTTP method to check against the read-only transport.
         url: Destination to check against the recorded API base URL.
+        api_base_url: Base URL of the synthetic OpenAPI service.
     """
-    cookies = SavedSessionCookies({"cookies": [], "origins": []}, API_BASE_URL)
+    cookies = SavedSessionCookies({"cookies": [], "origins": []}, api_base_url)
     request = httpx.Request(method, url)
 
-    with OpenAPIProfileTransport(cookies, API_BASE_URL) as transport:
+    with OpenAPIProfileTransport(cookies, api_base_url) as transport:
         with pytest.raises(OperationError, match="^request_outside_supported_scope$"):
             transport.handle_request(request)
 
 
-def test_profile_cookies_retain_host_path_secure_and_expiration_rules() -> None:
-    """Send only cookies whose domain, path, Secure flag and expiration permit the request."""
+def test_profile_cookies_retain_host_path_secure_and_expiration_rules(*, api_base_url: str = API_BASE_URL) -> None:
+    """Send only cookies whose domain, path, Secure flag and expiration permit the request.
+
+    Args:
+        api_base_url: Base URL of the synthetic OpenAPI service.
+    """
     cookies = SavedSessionCookies(
         {
             "cookies": [
@@ -47,9 +52,9 @@ def test_profile_cookies_retain_host_path_secure_and_expiration_rules() -> None:
             ],
             "origins": [],
         },
-        API_BASE_URL,
+        api_base_url,
     )
-    api_request = httpx.Request("GET", f"{API_BASE_URL}/record")
+    api_request = httpx.Request("GET", f"{api_base_url}/record")
     sibling_path = httpx.Request("GET", "https://api.example.test/v10/record")
     insecure_request = httpx.Request("GET", "http://api.example.test/v1/record")
 
@@ -61,14 +66,18 @@ def test_profile_cookies_retain_host_path_secure_and_expiration_rules() -> None:
     assert insecure_request.headers["cookie"] == "api_only=current"
 
 
-def test_profile_cookies_apply_removals_without_discarding_login_state() -> None:
-    """Carry response cookie removal across reads while leaving the login host and storage intact."""
+def test_profile_cookies_apply_removals_without_discarding_login_state(*, api_base_url: str = API_BASE_URL) -> None:
+    """Carry response cookie removal across reads while leaving the login host and storage intact.
+
+    Args:
+        api_base_url: Base URL of the synthetic OpenAPI service.
+    """
     login_cookie = {"name": "session", "value": "login", "domain": "example.test", "path": "/"}
     api_cookie = {"name": "session", "value": "old", "domain": "api.example.test", "path": "/"}
     origins = [{"origin": "https://example.test", "localStorage": [{"name": "fixture", "value": "saved"}]}]
-    cookies = SavedSessionCookies({"cookies": [login_cookie, api_cookie], "origins": origins}, API_BASE_URL)
+    cookies = SavedSessionCookies({"cookies": [login_cookie, api_cookie], "origins": origins}, api_base_url)
 
-    request = httpx.Request("GET", f"{API_BASE_URL}/record")
+    request = httpx.Request("GET", f"{api_base_url}/record")
     response = httpx.Response(
         200,
         request=request,
@@ -79,8 +88,8 @@ def test_profile_cookies_apply_removals_without_discarding_login_state() -> None
     )
     cookies.extract_cookies(response)
     refreshed_state = cookies.storage_state()
-    reopened = SavedSessionCookies(refreshed_state, API_BASE_URL)
-    next_request = httpx.Request("GET", f"{API_BASE_URL}/record")
+    reopened = SavedSessionCookies(refreshed_state, api_base_url)
+    next_request = httpx.Request("GET", f"{api_base_url}/record")
     reopened.set_cookie_header(next_request)
 
     assert next_request.headers["cookie"] == "renewed=fresh"
@@ -124,12 +133,13 @@ def test_saved_request_derives_host_and_cookie_headers_from_the_recorded_api(mon
 
 
 @pytest.mark.parametrize("exceeds_limit", ["transfer", "decoded"])
-def test_saved_request_checks_transfer_and_decompressed_sizes(exceeds_limit: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_saved_request_checks_transfer_and_decompressed_sizes(exceeds_limit: str, monkeypatch: pytest.MonkeyPatch, *, api_base_url: str = API_BASE_URL) -> None:
     """Reject an oversized transfer and a small compressed transfer that expands beyond the limit.
 
     Args:
         exceeds_limit: Identifies whether the transfer or only its decoded body exceeds the limit.
         monkeypatch: Supplies the HTTPX transport's raw response without making a network request.
+        api_base_url: Base URL of the synthetic OpenAPI service.
     """
     max_response_bytes = 64
     if exceeds_limit == "transfer":
@@ -150,17 +160,21 @@ def test_saved_request_checks_transfer_and_decompressed_sizes(exceeds_limit: str
         return httpx.Response(200, headers=response_headers, stream=response_stream)
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", respond)
-    cookies = SavedSessionCookies({"cookies": [], "origins": []}, API_BASE_URL)
-    request = httpx.Request("GET", f"{API_BASE_URL}/message")
+    cookies = SavedSessionCookies({"cookies": [], "origins": []}, api_base_url)
+    request = httpx.Request("GET", f"{api_base_url}/message")
 
-    with OpenAPIProfileTransport(cookies, API_BASE_URL, max_response_bytes=max_response_bytes) as transport:
+    with OpenAPIProfileTransport(cookies, api_base_url, max_response_bytes=max_response_bytes) as transport:
         with pytest.raises(OperationError, match="^response_too_large$"):
             transport.handle_request(request)
 
 
-def test_decoded_response_uses_the_supplied_wire_header_policy() -> None:
-    """A caller-supplied header policy drops the selected field and keeps repeated cookies."""
-    request = httpx.Request("GET", f"{API_BASE_URL}/message")
+def test_decoded_response_uses_the_supplied_wire_header_policy(*, api_base_url: str = API_BASE_URL) -> None:
+    """A caller-supplied header policy drops the selected field and keeps repeated cookies.
+
+    Args:
+        api_base_url: Base URL of the synthetic OpenAPI service.
+    """
+    request = httpx.Request("GET", f"{api_base_url}/message")
     response_headers = [
         {"name": "X-Encoded-Fixture", "value": "remove"},
         {"name": "Set-Cookie", "value": "first=1"},
