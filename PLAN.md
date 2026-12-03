@@ -34,8 +34,9 @@ for browser-captured REST and GraphQL operations. Follow
   a GraphQL schema use the operation's declared variables and supported response shapes.
 - Installed login establishes the private session. It can finish from the signed-in
   site without opening the recorded view or waiting for its read.
-- A saved-session read uses the recorded destination and sends one direct HTTPS
-  request with normal TLS verification. Opening, attaching to, navigating or
+- A saved-session read uses HTTPX and the recorded destination to send one direct
+  HTTPS request with normal TLS verification. Playwright runs only during sign-in
+  or an explicitly browser-backed workflow. Opening, attaching to, navigating or
   running a fetch in Chrome is outside this workflow. Follow no redirects and
   perform no automatic retries. Use saved cookies and headers only within their
   allowed scope. If the session is missing or rejected, tell the caller to run
@@ -77,8 +78,9 @@ for browser-captured REST and GraphQL operations. Follow
    Verify separate `login` and read commands. Use disposable HTTPS fixtures for
    REST and GraphQL, including a separate API origin. Complete login without
    visiting the recorded read view. After Chrome closes, run the CLI and Python
-   in separate processes. Require the expected result and one matching
-   authenticated request per process. Check missing data and expired sessions
+   in separate processes with Playwright startup blocked. Require the expected
+   result and one matching authenticated request per process. Verify cookie
+   scope and response cookie renewal in a later process. Check missing data and expired sessions
    separately.
 3. **Developer interface and examples.** Follow the README and generated guide
    using the installed help and package. Verify typed signatures, documented

@@ -5,9 +5,13 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 from uuid import uuid4
+
+import pytest
 
 from .support import BROWSER, GeneratedApplication, assert_installed_read_returns_fresh_subject, install_application, run_browser_sign_in
 
@@ -15,12 +19,17 @@ if TYPE_CHECKING:
     from docker.message_site import MessageSite
 
 
-def test_manifest_rest_client_signs_in_and_reads_current_data(site: MessageSite, tmp_path: Path) -> None:
-    """A manifest-built wheel signs in at the recorded page and reads its prefixed API once per interface.
+@pytest.mark.parametrize("interface", ["cli", "python"])
+def test_manifest_rest_client_signs_in_and_reads_current_data(
+    site: MessageSite, tmp_path: Path, interface: str, forbid_playwright_start: Callable[[], dict[str, str]]
+) -> None:
+    """After Chrome closes, each interface reads the prefixed API with the initial and renewed cookies.
 
     Args:
         site: Disposable message app and its authoritative request log.
         tmp_path: Workspace for the capture, generated project, installed wheel, and saved profile.
+        interface: Installed Python or CLI entry point used for the read.
+        forbid_playwright_start: Guard activated after installed login finishes.
     """
     captured = tmp_path / "capture"
     manifest = tmp_path / "normalized.json"
@@ -58,9 +67,18 @@ def test_manifest_rest_client_signs_in_and_reads_current_data(site: MessageSite,
     assert site.sign_in_page_visits == 2, "Installed login must open the recorded starting page."
     assert report["authentication"] == "user-confirmed"
     assert report["sessionClosed"] is True
-    for interface in ("cli", "python"):
-        assert_installed_read_returns_fresh_subject(application, site, interface)
-        assert site.message_requests[-1]["browser_fetch"] is False
+    guard_environment = forbid_playwright_start()
+    application.environment.update(guard_environment)
+
+    site.rotate_api_session = True
+    initial_session = site.secrets["cookie"]
+    assert_installed_read_returns_fresh_subject(application, site, interface)
+    assert site.message_requests[-1]["browser_fetch"] is False
+    assert site.secrets["cookie"] != initial_session, "The server must invalidate the original cookie"
+
+    assert_installed_read_returns_fresh_subject(application, site, interface)
+    assert site.message_requests[-1]["browser_fetch"] is False
+    assert site.out_of_scope_cookie_seen is False
 
 
 def publish_prefixed_api(site: MessageSite) -> str:
@@ -74,6 +92,8 @@ def publish_prefixed_api(site: MessageSite) -> str:
     api_base = site.url.rsplit("/", 1)[0] + "/api/v1"
     site.message_path = "/api/v1/message"
     site.sign_in_page_visits = 0
+    site.rotate_api_session = False
+    site.out_of_scope_cookie_seen = False
 
     class PublishedAPIHandler(MessageRequestHandler):
         """Extend the fixture to publish the OpenAPI definition over HTTPS."""
@@ -84,7 +104,19 @@ def publish_prefixed_api(site: MessageSite) -> str:
                 self.site.sign_in_page_visits += 1
             if self.path == "/openapi.json" and self.authenticated:
                 return self.send_json(message_definition(api_base))
+            if urlsplit(self.path).path == self.site.message_path and "off_path=" in self.headers.get("Cookie", ""):
+                self.site.out_of_scope_cookie_seen = True
             return super().do_GET()
+
+        def end_headers(self) -> None:
+            """Rotate the valid session on the first selected API response."""
+            if self.site.rotate_api_session and urlsplit(self.path).path == self.site.message_path and self.authenticated:
+                self.site.rotate_api_session = False
+                self.site.secrets["cookie"] = uuid4().hex
+                new_cookie = f"session={self.site.secrets['cookie']}; Path=/; Secure; HttpOnly"
+                self.send_header("Set-Cookie", new_cookie)
+                self.send_header("Set-Cookie", "off_path=synthetic; Path=/other; Secure")
+            super().end_headers()
 
     site.server.RequestHandlerClass = PublishedAPIHandler
     return api_base

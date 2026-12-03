@@ -3,20 +3,20 @@
 import importlib
 import json
 from collections.abc import Iterable, Mapping
-from contextlib import ExitStack
+from contextlib import closing
+from http.cookiejar import Cookie, CookieJar, DefaultCookiePolicy, eff_request_host
 from importlib.resources import files
 from os import PathLike
+from urllib.request import Request
 
 import httpx
-from playwright.sync_api import APIRequestContext
-from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import sync_playwright
 
 from .http_response import decoded_response
-from .runtime_profile import AUTHENTICATION_REQUIRED, LOGIN_REQUIRED_MESSAGE, ProfileStore, service_origin
+from .runtime_profile import AUTHENTICATION_REQUIRED, LOGIN_REQUIRED_MESSAGE, ProfileStore, StorageState, cookie_applies_to_host, service_origin
 
-REQUEST_TIMEOUT_MILLISECONDS = 30_000
+REQUEST_TIMEOUT_SECONDS = 30
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+TRANSPORT_HEADERS = {"host", "cookie", "content-length", "connection", "accept-encoding", "transfer-encoding"}
 
 
 class OperationError(RuntimeError):
@@ -35,56 +35,127 @@ class OperationError(RuntimeError):
         self.http_status = status
 
 
-class ProfileTransport(httpx.BaseTransport):
-    """Let Playwright manage the cookie jar without starting a browser."""
+class SavedSessionCookies(httpx.Cookies):
+    """Use the API's scoped cookies while retaining the rest of the saved profile."""
 
-    def __init__(self, context: APIRequestContext, endpoint: str, *, allowed_methods: Iterable[str] = ("GET",)) -> None:
-        """Use an existing Playwright request context for one validated HTTPS origin.
+    def __init__(self, state: StorageState, endpoint: str) -> None:
+        """Load cookies for the recorded API into a strict HTTP cookie jar.
 
         Args:
-            context: Playwright HTTP request context holding the private cookie jar.
+            state: Private storage state previously saved by login or a successful read.
+            endpoint: Recorded HTTPS API address for this read.
+        """
+        self.state = state
+        api_url = httpx.URL(endpoint)
+        self.host = api_url.raw_host.decode("ascii")
+        _, self.cookie_jar_host = eff_request_host(Request(str(api_url)))
+        self.other_cookies = []
+        policy = DefaultCookiePolicy(strict_ns_domain=DefaultCookiePolicy.DomainStrictNonDomain)
+        super().__init__(CookieJar(policy=policy))
+
+        for saved_cookie in state.get("cookies", []):
+            saved_domain = saved_cookie["domain"]
+            if not cookie_applies_to_host(saved_domain, self.host):
+                self.other_cookies.append(saved_cookie)
+                continue
+
+            domain_cookie = saved_domain.startswith(".")
+            domain = saved_domain.lower() if domain_cookie else self.cookie_jar_host
+            expiration = saved_cookie.get("expires", -1)
+            attributes: dict[str, str | None] = {"SameSite": saved_cookie.get("sameSite", "Lax")}
+            if saved_cookie.get("httpOnly"):
+                attributes["HttpOnly"] = None
+            self.jar.set_cookie(
+                Cookie(
+                    version=0,
+                    name=saved_cookie["name"],
+                    value=saved_cookie["value"],
+                    port=None,
+                    port_specified=False,
+                    domain=domain,
+                    domain_specified=domain_cookie,
+                    domain_initial_dot=domain_cookie,
+                    path=saved_cookie.get("path") or "/",
+                    path_specified=True,
+                    secure=saved_cookie.get("secure", False),
+                    expires=int(expiration) if expiration >= 0 else None,
+                    discard=expiration < 0,
+                    comment=None,
+                    comment_url=None,
+                    rest=attributes,
+                )
+            )
+
+    def storage_state(self) -> StorageState:
+        """Keep unchanged browser state and export renewed cookies in login's format."""
+        self.jar.clear_expired_cookies()
+        updated_cookies = []
+        for cookie in self.jar:
+            domain = "." + cookie.domain.lstrip(".") if cookie.domain_specified else self.host
+            # CookieJar's attribute accessors are case-sensitive, but Set-Cookie
+            # attribute names and SameSite values are case-insensitive.
+            attributes = {name.lower(): value for name, value in cookie._rest.items()}
+            same_site = (attributes.get("samesite") or "").title()
+            updated_cookies.append(
+                {
+                    "name": cookie.name,
+                    "value": cookie.value,
+                    "domain": domain,
+                    "path": cookie.path,
+                    "expires": cookie.expires if cookie.expires is not None else -1,
+                    "secure": cookie.secure,
+                    "httpOnly": "httponly" in attributes,
+                    "sameSite": same_site if same_site in {"Strict", "None"} else "Lax",
+                }
+            )
+        return {**self.state, "cookies": self.other_cookies + updated_cookies}
+
+
+class ProfileTransport(httpx.HTTPTransport):
+    """Send saved-session requests through HTTPX within a recorded HTTPS origin."""
+
+    def __init__(self, cookies: SavedSessionCookies, endpoint: str, *, allowed_methods: Iterable[str] = ("GET",)) -> None:
+        """Configure the scoped cookie jar and a verified HTTPS transport with no retries.
+
+        Args:
+            cookies: Profile cookies selected for the recorded API.
             endpoint: HTTPS address whose origin may receive requests.
             allowed_methods: HTTP methods the transport is allowed to send.
         """
-        self.context = context
+        self.cookies = cookies
         self.origin = service_origin(endpoint)
         self.allowed_methods = frozenset(allowed_methods)
+        super().__init__()
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        """Forward one same-origin request without redirects and return a size-bounded HTTPX response.
+        """Send one authorized request and return a response bounded by decoded size.
 
         Args:
-            request: HTTPX request to validate and send through the cookie jar.
+            request: HTTPX request to validate before sending profile cookies.
         """
         if request.method not in self.allowed_methods or service_origin(str(request.url)) != self.origin:
             raise OperationError("request_outside_supported_scope")
-        headers = {
-            name: value
-            for name, value in request.headers.items()
-            if name.lower() not in {"host", "cookie", "content-length", "connection", "accept-encoding", "transfer-encoding"}
-        }
-        body = request.read()
+
+        # Derive Host and framing from the validated URL and body. Apply the
+        # strict jar here because HTTPX can copy cookies without their policy.
+        headers = [(name, value) for name, value in request.headers.multi_items() if name not in TRANSPORT_HEADERS]
         try:
-            response = self.context.fetch(
-                str(request.url),
-                method=request.method,
-                headers=headers or None,
-                data=body or None,
-                max_redirects=0,
-                timeout=REQUEST_TIMEOUT_MILLISECONDS,
-            )
-            try:
+            outgoing_request = httpx.Request(request.method, request.url, headers=headers, content=request.read() or None, extensions=request.extensions)
+            self.cookies.set_cookie_header(outgoing_request)
+            with closing(super().handle_request(outgoing_request)) as response:
                 length = response.headers.get("content-length")
                 if length and int(length) > MAX_RESPONSE_BYTES:
                     raise OperationError("response_too_large")
-                content = response.body()
-                if len(content) > MAX_RESPONSE_BYTES:
-                    raise OperationError("response_too_large")
-                return decoded_response(request, response.status, response.headers_array, content)
-            finally:
-                response.dispose()
-        except PlaywrightError:
-            # Playwright's call log can include private request headers.
+                body = bytearray()
+                for chunk in response.iter_bytes():
+                    if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
+                        raise OperationError("response_too_large")
+                    body.extend(chunk)
+
+                response_headers = [{"name": name, "value": value} for name, value in response.headers.multi_items()]
+                return decoded_response(request, response.status_code, response_headers, bytes(body))
+        except httpx.HTTPError:
+            # HTTP client errors can include private request details.
             pass
         raise OperationError("request_failed") from None
 
@@ -92,19 +163,19 @@ class ProfileTransport(httpx.BaseTransport):
 class OpenAPIProfileTransport(ProfileTransport):
     """Keep saved-session REST requests inside the selected API base path."""
 
-    def __init__(self, context: APIRequestContext, endpoint: str) -> None:
+    def __init__(self, cookies: SavedSessionCookies, endpoint: str) -> None:
         """Keep the base path with a trailing slash to check complete path segments.
 
         Args:
-            context: Playwright HTTP request context holding the private cookie jar.
+            cookies: Profile cookies selected for the recorded API.
             endpoint: HTTPS API base address, including the allowed path prefix.
         """
-        super().__init__(context, endpoint)
+        super().__init__(cookies, endpoint)
         path = httpx.URL(endpoint).raw_path
         self.base_path = path if path.endswith(b"/") else path + b"/"
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        """Reject paths that leave the recorded API before Playwright sends cookies.
+        """Reject paths that leave the recorded API before sending cookies.
 
         Args:
             request: HTTPX request whose path must stay under the saved API base.
@@ -141,21 +212,19 @@ class PublicClient:
         module = importlib.import_module(operation["module"])
         upstream = importlib.import_module(__package__ + ".client").Client
         store = ProfileStore(website, self._profile, api_endpoint=endpoint)
-        with store.locked(), ExitStack() as stack:
-            state = store.load()
-            playwright = stack.enter_context(sync_playwright())
-            context = playwright.request.new_context(storage_state=state, ignore_https_errors=False)
-            stack.callback(context.dispose)
-            http = stack.enter_context(
-                httpx.Client(
-                    base_url=endpoint,
-                    transport=OpenAPIProfileTransport(context, endpoint),
-                    follow_redirects=False,
-                )
-            )
-            client = upstream(base_url=endpoint, follow_redirects=False)
-            client.set_httpx_client(http)
-            response = module.sync_detailed(client=client, **arguments)
+        with store.locked():
+            cookies = SavedSessionCookies(store.load(), endpoint)
+            transport = OpenAPIProfileTransport(cookies, endpoint)
+            with httpx.Client(
+                base_url=endpoint,
+                cookies=cookies.jar,
+                transport=transport,
+                follow_redirects=False,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            ) as http:
+                client = upstream(base_url=endpoint, follow_redirects=False)
+                client.set_httpx_client(http)
+                response = module.sync_detailed(client=client, **arguments)
             status_code = int(response.status_code)
             if status_code in {401, 403} or 300 <= status_code < 400:
                 raise OperationError(AUTHENTICATION_REQUIRED, status_code)
@@ -166,5 +235,5 @@ class PublicClient:
             if response.parsed is None:
                 raise OperationError("unsupported_response", status_code)
 
-            store.save(context.storage_state())
+            store.save(cookies.storage_state())
             return response.parsed

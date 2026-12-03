@@ -139,6 +139,7 @@ def install_application(generated_application, tmp_path, *, consumer_filename="c
             # API execution must not start another browser or prompt for credentials.
             "WEBSITE_CLIENT_BROWSER_PATH": str(tmp_path / "no-browser-executable"),
             "NODE_EXTRA_CA_CERTS": str(tmp_path / "ca.crt"),
+            "SSL_CERT_FILE": str(tmp_path / "ca.crt"),
         }
     )
     return InstalledApplication(

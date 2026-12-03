@@ -8,7 +8,7 @@ import os
 import ssl
 import subprocess
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, closing, contextmanager
 from pathlib import Path
 from string import Template
@@ -50,6 +50,7 @@ class AuthOnlyReadReceipt(TypedDict):
     browser: bool
     body: dict[str, object]
     ids: list[str]
+    out_of_scope_cookie_seen: bool
 
 
 class AuthOnlyRecordsSite(RecordsSite, Protocol):
@@ -59,6 +60,7 @@ class AuthOnlyRecordsSite(RecordsSite, Protocol):
     api_writes: int
     disable_read_view: bool
     sessions_active: bool
+    rotate_api_session: bool
 
 
 class HeaderProtectedRecordsSite(RecordsSite, Protocol):
@@ -72,14 +74,17 @@ class HeaderProtectedRecordsSite(RecordsSite, Protocol):
     api_requests: list[tuple[str, str]]
 
 
+@pytest.mark.parametrize("interface", ["python", "cli"])
 def test_installed_python_and_cli_read_fresh_records_after_mfa_login_without_visiting_read_view(
-    installed_public_client: tuple[AuthOnlyRecordsSite, Path], tmp_path: Path
+    interface: str, installed_public_client: tuple[AuthOnlyRecordsSite, Path], tmp_path: Path, forbid_playwright_start: Callable[[], dict[str, str]]
 ) -> None:
-    """After record-client login completes MFA and closes Chrome, Python and CLI each send one authorized request without URL flags.
+    """After MFA and Chrome closure, each interface reads without Playwright and reuses its renewed cookie.
 
     Args:
+        interface: Installed Python or CLI entry point used for the read.
         installed_public_client: Running fixture app and its installed client wheel after discovery.
         tmp_path: Directory for the new saved profile and independent consumer working directory.
+        forbid_playwright_start: Guard activated after installed login finishes.
     """
     site, installed = installed_public_client
     profile = tmp_path / "private-profile"
@@ -90,8 +95,11 @@ def test_installed_python_and_cli_read_fresh_records_after_mfa_login_without_vis
     assert site.record_visits == 0, "Login must not visit the recorded read view"
     assert site.api_receipts == [], "Login must not send the application API query"
 
-    for interface in ("python", "cli"):
-        fresh_ids = [f"{interface}-z-{uuid4().hex[:6]}", f"{interface}-a-{uuid4().hex[:6]}"]
+    forbid_playwright_start()
+    site.rotate_api_session = True
+    initial_session = site.secrets["cookie"]
+    for session_stage in ("initial", "renewed"):
+        fresh_ids = [f"{interface}-{session_stage}-z", f"{interface}-{session_stage}-a"]
         site.records = [{"id": value} for value in fresh_ids]
         receipts_before = len(site.api_receipts)
 
@@ -99,7 +107,8 @@ def test_installed_python_and_cli_read_fresh_records_after_mfa_login_without_vis
 
         assert result.returncode == 0, result.stdout + result.stderr
         returned = json.loads(result.stdout)
-        assert [record["id"] for record in returned["records"]] == fresh_ids
+        returned_ids = [record["id"] for record in returned["records"]]
+        assert returned_ids == fresh_ids
         assert site.counts == {"password": 1, "mfa": 1, "app": 1}, "Read must not reopen browser login"
         assert site.record_visits == 0, "Read must not visit the recorded read view"
         assert site.api_writes == 0
@@ -107,9 +116,11 @@ def test_installed_python_and_cli_read_fresh_records_after_mfa_login_without_vis
         assert len(new_receipts) == 1, "Expected exactly one backend request per installed read"
         receipt = new_receipts[0]
         assert receipt["authorized"] is True
-        assert receipt["browser"] is False, "Expected the generated Python client, not Chrome, to send the API request"
+        assert receipt["browser"] is False, "Expected the generated Python client to send the API request"
+        assert receipt["out_of_scope_cookie_seen"] is False
         assert receipt["body"]["operationName"] == "ReadRecords"
         assert receipt["ids"] == fresh_ids
+        assert site.secrets["cookie"] != initial_session, "The server must invalidate the original cookie"
 
 
 @pytest.mark.parametrize("interface", ["python", "cli"])
@@ -437,6 +448,7 @@ def auth_only_records_site(tmp_path: Path) -> AbstractContextManager[AuthOnlyRec
                     "browser": browser,
                     "body": body,
                     "ids": [record["id"] for record in self.site.records],
+                    "out_of_scope_cookie_seen": "off_path=" in self.headers.get("Cookie", ""),
                 }
             )
             if body.get("query", "").lstrip().startswith("mutation"):
@@ -444,9 +456,22 @@ def auth_only_records_site(tmp_path: Path) -> AbstractContextManager[AuthOnlyRec
                 return self.send_json({"errors": [{"message": "Writes disabled"}]}, 405)
             if not authorized:
                 return self.send_json({"errors": [{"message": "Sign-in required"}]}, 401)
+            if self.site.rotate_api_session:
+                self.site.rotate_api_session = False
+                self.site.secrets["cookie"] = uuid4().hex
+                new_cookie = f"session={self.site.secrets['cookie']}; Path=/; Secure; HttpOnly"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Set-Cookie", new_cookie)
+                self.send_header("Set-Cookie", "off_path=synthetic; Path=/other; Secure")
+                self.end_headers()
+                self.wfile.write(json.dumps({"data": {"records": self.site.records}}).encode())
+                return
+
             self.send_json({"data": {"records": self.site.records}})
 
     site = Site(tmp_path, handler=AuthOnlyRecordHandler)
+    site.rotate_api_session = False
     site.records = [{"id": "before-generation"}]
     site.sessions_active = True
     site.api_receipts = []

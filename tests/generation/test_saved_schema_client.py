@@ -118,6 +118,7 @@ def test_schema_client_signs_in_and_reads_current_records(tmp_path: Path, monkey
         monkeypatch.syspath_prepend(str(output))
         monkeypatch.setenv("WEBSITE_CLIENT_PROFILE", str(tmp_path / "private-profile"))
         monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(certificate))
+        monkeypatch.setenv("SSL_CERT_FILE", str(certificate))
         browser_module = importlib.import_module(f"{PACKAGE}.browser")
         browser = confirmed_browser()
         monkeypatch.setattr(browser_module, "BrowserSession", browser)

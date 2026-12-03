@@ -284,11 +284,9 @@ class OperationClient:
         with ExitStack() as stack:
             client = self.http_client
             store = None
-            request_context = None
+            cookies = None
             if self._use_profile:
-                from playwright.sync_api import sync_playwright
-
-                from .public_runtime import ProfileTransport
+                from .public_runtime import ProfileTransport, SavedSessionCookies
                 from .runtime_profile import AUTHENTICATION_REQUIRED, LOGIN_REQUIRED_MESSAGE, ProfileStore, endpoint_route
 
                 if self.url != self._recorded_endpoint:
@@ -303,11 +301,9 @@ class OperationClient:
                 else:
                     browser_storage = store.load()
 
-                playwright = stack.enter_context(sync_playwright())
-                request_context = playwright.request.new_context(storage_state=browser_storage, ignore_https_errors=False)
-                stack.callback(request_context.dispose)
-                transport = ProfileTransport(request_context, self.url, allowed_methods=("GET", "POST"))
-                client = stack.enter_context(httpx.Client(transport=transport, follow_redirects=False))
+                cookies = SavedSessionCookies(browser_storage, self.url)
+                transport = ProfileTransport(cookies, self.url, allowed_methods=("GET", "POST"))
+                client = stack.enter_context(httpx.Client(cookies=cookies.jar, transport=transport, follow_redirects=False, timeout=REQUEST_TIMEOUT_SECONDS))
 
             response = stack.enter_context(closing(client.send(request, stream=True, follow_redirects=False)))
             if self._use_profile and (response.status_code in {401, 403} or 300 <= response.status_code < 400):
@@ -327,8 +323,8 @@ class OperationClient:
                 response_payload = json.loads(response_bytes)
             except Exception:
                 raise RuntimeError("Endpoint returned invalid JSON.") from None
-            if store is not None and request_context is not None:
-                store.save(request_context.storage_state())
+            if store is not None and cookies is not None:
+                store.save(cookies.storage_state())
         if not isinstance(response_payload, dict) or response_payload.get("errors") or not isinstance(response_payload.get("data"), dict):
             raise RuntimeError("GraphQL response failed; partial results were not marked successful.")
         data = response_payload["data"]

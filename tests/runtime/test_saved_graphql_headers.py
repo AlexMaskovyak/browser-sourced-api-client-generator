@@ -9,11 +9,9 @@ from typing import NoReturn
 
 import httpx
 import pytest
-from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import StorageState
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from website_client.public_runtime import OperationError, ProfileTransport
+from website_client.public_runtime import OperationError, ProfileTransport, SavedSessionCookies
 from website_client.runtime_profile import (
     MAX_SAVED_HEADER_VALUE_BYTES,
     EndpointHeaderObserver,
@@ -202,33 +200,32 @@ def test_missing_profile_directs_the_caller_to_explicit_login(tmp_path: Path) ->
     assert failure.value.code == "authentication_required"
 
 
-@pytest.mark.parametrize("error_type", [PlaywrightError, PlaywrightTimeoutError])
-def test_profile_request_failure_hides_playwright_header_log(error_type: type[PlaywrightError]) -> None:
-    """A Playwright call log can expose private headers, so callers receive only a fixed diagnostic.
+@pytest.mark.parametrize("error_type", [httpx.ConnectError, httpx.ReadTimeout])
+def test_profile_request_failure_hides_private_headers(error_type: type[httpx.HTTPError], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Even if an HTTP transport error contains a header value, the caller sees a fixed diagnostic.
 
     Args:
-        error_type: Playwright exception class raised by the simulated request.
+        error_type: HTTPX exception class raised by the simulated request.
+        monkeypatch: Installs the simulated failure at the HTTPX transport boundary.
     """
     private_role = "synthetic-private-role"
 
-    class BrowserContext:
-        """Simulate Playwright including outgoing headers in a failed call log."""
+    def fail_request(_transport: httpx.HTTPTransport, request: httpx.Request) -> NoReturn:
+        """Raise an HTTP client error that includes the API's header value.
 
-        def fetch(self, _url: str, *, headers: dict[str, str], **_options: object) -> NoReturn:
-            """Raise a driver's error containing the sent role value.
+        Args:
+            _transport: HTTPX transport bypassed by the simulated failure.
+            request: Outgoing request whose header must not reach the caller.
+        """
+        raise error_type(f"x-role-id: {request.headers['x-role-id']}")
 
-            Args:
-                _url: Request destination, unused because the fixture always raises.
-                headers: Outgoing request headers included in the simulated call log.
-                _options: Other fetch options, unused by this fixture.
-            """
-            raise error_type(f"Call log: x-role-id: {headers['x-role-id']}")
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", fail_request)
+    cookies = SavedSessionCookies({"cookies": [], "origins": []}, ENDPOINT)
+    request_to_api = httpx.Request("POST", ENDPOINT, headers={"x-role-id": private_role})
 
-    transport = ProfileTransport(BrowserContext(), ENDPOINT, allowed_methods=("POST",))
-    request = httpx.Request("POST", ENDPOINT, headers={"x-role-id": private_role})
-
-    with pytest.raises(OperationError, match="^request_failed$") as failure:
-        transport.handle_request(request)
+    with ProfileTransport(cookies, ENDPOINT, allowed_methods=("POST",)) as transport:
+        with pytest.raises(OperationError, match="^request_failed$") as failure:
+            transport.handle_request(request_to_api)
 
     assert private_role not in "".join(traceback.format_exception(failure.value))
     assert failure.value.__context__ is None

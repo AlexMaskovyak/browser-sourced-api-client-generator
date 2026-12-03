@@ -298,6 +298,11 @@ runtime sends requests over HTTPS to the selected address, without redirect
 or retry. Imports without browser sign-in provenance take an explicit address
 and runtime credentials.
 
+The saved-session runtime loads the profile into an HTTPX cookie jar and sends
+the request directly. The jar checks host, path, Secure and expiration rules
+and applies the server's cookie updates. A successful read saves the renewed
+cookies under the existing profile lock, preserving other profile state.
+
 The profile store writes the observed values and scoped cookies atomically,
 outside the generated package. The read transport can use saved headers only
 for the recorded HTTPS endpoint. Cookie domain matching remains independent of

@@ -3,7 +3,7 @@
 import httpx
 import pytest
 
-from website_client.public_runtime import OpenAPIProfileTransport, OperationError
+from website_client.public_runtime import OpenAPIProfileTransport, OperationError, SavedSessionCookies
 
 API_BASE_URL = "https://api.example.test/v1"
 
@@ -24,9 +24,97 @@ def test_saved_openapi_transport_rejects_requests_outside_its_api(method: str, u
         method: HTTP method to check against the read-only transport.
         url: Destination to check against the recorded API base URL.
     """
-    no_fetch_context = object()
-    transport = OpenAPIProfileTransport(no_fetch_context, API_BASE_URL)
+    cookies = SavedSessionCookies({"cookies": [], "origins": []}, API_BASE_URL)
     request = httpx.Request(method, url)
 
-    with pytest.raises(OperationError, match="^request_outside_supported_scope$"):
+    with OpenAPIProfileTransport(cookies, API_BASE_URL) as transport:
+        with pytest.raises(OperationError, match="^request_outside_supported_scope$"):
+            transport.handle_request(request)
+
+
+def test_profile_cookies_retain_host_path_secure_and_expiration_rules() -> None:
+    """Send only cookies whose domain, path, Secure flag and expiration permit the request."""
+    cookies = SavedSessionCookies(
+        {
+            "cookies": [
+                {"name": "login_only", "value": "private", "domain": "example.test", "path": "/"},
+                {"name": "parent", "value": "shared", "domain": ".example.test", "path": "/v1", "secure": True},
+                {"name": "api_only", "value": "current", "domain": "api.example.test", "path": "/v1"},
+                {"name": "expired", "value": "old", "domain": "api.example.test", "path": "/", "expires": 1},
+            ],
+            "origins": [],
+        },
+        API_BASE_URL,
+    )
+    api_request = httpx.Request("GET", f"{API_BASE_URL}/record")
+    sibling_path = httpx.Request("GET", "https://api.example.test/v10/record")
+    insecure_request = httpx.Request("GET", "http://api.example.test/v1/record")
+
+    for request in (api_request, sibling_path, insecure_request):
+        cookies.set_cookie_header(request)
+
+    assert api_request.headers["cookie"] == "parent=shared; api_only=current"
+    assert "cookie" not in sibling_path.headers
+    assert insecure_request.headers["cookie"] == "api_only=current"
+
+
+def test_profile_cookies_apply_removals_without_discarding_login_state() -> None:
+    """Carry response cookie removal across reads while leaving the login host and storage intact."""
+    login_cookie = {"name": "session", "value": "login", "domain": "example.test", "path": "/"}
+    api_cookie = {"name": "session", "value": "old", "domain": "api.example.test", "path": "/"}
+    origins = [{"origin": "https://example.test", "localStorage": [{"name": "fixture", "value": "saved"}]}]
+    cookies = SavedSessionCookies({"cookies": [login_cookie, api_cookie], "origins": origins}, API_BASE_URL)
+
+    request = httpx.Request("GET", f"{API_BASE_URL}/record")
+    response = httpx.Response(
+        200,
+        request=request,
+        headers=[
+            ("Set-Cookie", "session=; Max-Age=0; Path=/"),
+            ("Set-Cookie", "renewed=fresh; Secure; HTTPONLY; SAMESITE=none; Path=/"),
+        ],
+    )
+    cookies.extract_cookies(response)
+    refreshed_state = cookies.storage_state()
+    reopened = SavedSessionCookies(refreshed_state, API_BASE_URL)
+    next_request = httpx.Request("GET", f"{API_BASE_URL}/record")
+    reopened.set_cookie_header(next_request)
+
+    assert next_request.headers["cookie"] == "renewed=fresh"
+    assert refreshed_state["cookies"][0] == login_cookie
+    assert refreshed_state["cookies"][1]["domain"] == "api.example.test"
+    assert refreshed_state["cookies"][1]["httpOnly"]
+    assert refreshed_state["cookies"][1]["sameSite"] == "None"
+    assert refreshed_state["origins"] == origins
+
+
+def test_saved_request_derives_host_and_cookie_headers_from_the_recorded_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Send cookies only with the recorded API's Host header, including for internationalized names.
+
+    Args:
+        monkeypatch: Records the request HTTPX's network transport would send.
+    """
+    endpoint = "https://xn--bcher-kva.example:8443/v1"
+    state = {"cookies": [{"name": "session", "value": "saved", "domain": "xn--bcher-kva.example", "path": "/v1"}]}
+    cookies = SavedSessionCookies(state, endpoint)
+    outgoing_requests: list[httpx.Request] = []
+
+    def record_request(_transport: httpx.HTTPTransport, outgoing_request: httpx.Request) -> httpx.Response:
+        """Save the final outgoing request and return a successful fixture response.
+
+        Args:
+            _transport: HTTPX network transport replaced by this recorder.
+            outgoing_request: Request after applying the recorded destination and cookies.
+        """
+        outgoing_requests.append(outgoing_request)
+        return httpx.Response(200, content=b"{}")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", record_request)
+    supplied_headers = {"Host": "other.example", "Cookie": "session=supplied"}
+    request = httpx.Request("GET", f"{endpoint}/record", headers=supplied_headers)
+    with OpenAPIProfileTransport(cookies, endpoint) as transport:
         transport.handle_request(request)
+
+    assert len(outgoing_requests) == 1
+    assert outgoing_requests[0].headers["host"] == "xn--bcher-kva.example:8443"
+    assert outgoing_requests[0].headers["cookie"] == "session=saved"
