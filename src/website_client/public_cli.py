@@ -4,11 +4,12 @@ import argparse
 import importlib
 import json
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from importlib.resources import files
 from typing import Literal, TypedDict
 
 from ._cli import serialize
+from .http_response import AUTHENTICATION_REQUIRED
 
 
 def boolean(value):
@@ -35,19 +36,22 @@ class _PublicOperation(TypedDict):
     parameters: list[_QueryParameter]
 
 
-def add_query_argument(command: argparse.ArgumentParser, parameter: _QueryParameter) -> None:
+def add_query_argument(
+    command: argparse.ArgumentParser, parameter: _QueryParameter, *, query_types: Mapping[str, Callable[[str], object]] = QUERY_TYPES
+) -> None:
     """Map a CLI flag to its Python keyword and omit it when unsupplied.
 
     Args:
         command: Parser for the saved-session read.
         parameter: Recorded keyword, scalar type and requiredness.
+        query_types: CLI value converters keyed by OpenAPI scalar type.
     """
     name = parameter["python"]
     command.add_argument(
         "--" + name.replace("_", "-"),
         dest=name,
         required=parameter["required"],
-        type=QUERY_TYPES[parameter["type"]],
+        type=query_types[parameter["type"]],
         default=argparse.SUPPRESS,
     )
 
@@ -82,11 +86,12 @@ def build_parser(operations: Mapping[str, _PublicOperation], explicit_address_co
     return parser
 
 
-def main(args: Sequence[str] | None = None) -> int:
+def main(args: Sequence[str] | None = None, *, authentication_required_code: str = AUTHENTICATION_REQUIRED) -> int:
     """Dispatch login, explicit-address commands or saved-session reads and print JSON with an exit status.
 
     Args:
         args: Command arguments without the program name. Omit to read the process arguments.
+        authentication_required_code: Diagnostic code for a missing or expired private session.
     """
     arguments = list(sys.argv[1:] if args is None else args)
     command_name = arguments[0] if arguments else ""
@@ -119,12 +124,12 @@ def main(args: Sequence[str] | None = None) -> int:
         print(json.dumps(serialize(result)))
         return 0
     except Exception as error:
-        from .runtime_profile import AUTHENTICATION_REQUIRED, ProfileError
+        from .runtime_profile import ProfileError
 
         details = {"error": "request_failed"}
         if isinstance(error, ProfileError) or type(error).__name__ == "OperationError":
             details["error"] = str(error)
-            if getattr(error, "code", None) == AUTHENTICATION_REQUIRED:
+            if getattr(error, "code", None) == authentication_required_code:
                 details["error"] = error.diagnostic
                 details["next_step"] = f"Run {parser.prog} login."
         print(json.dumps(details), file=sys.stderr)

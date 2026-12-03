@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from collections.abc import Collection, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -114,7 +115,7 @@ def generated_request_route(tree: ast.Module) -> tuple[str | None, str | None]:
     return None, None
 
 
-def operation_metadata(project: Path, package: str) -> dict[str, dict[str, Any]]:
+def operation_metadata(project: Path, package: str, *, read_only_http_methods: Collection[str] = READ_ONLY_HTTP_METHODS) -> dict[str, dict[str, Any]]:
     """Inspect generated OpenAPI endpoint modules to build the CLI operation inventory.
 
     Read the verb for write guards and the literal path for matching typed reads.
@@ -123,6 +124,7 @@ def operation_metadata(project: Path, package: str) -> dict[str, dict[str, Any]]
     Args:
         project: Staged package root.
         package: Import name of the generated SDK.
+        read_only_http_methods: HTTP methods classified as reads.
     """
     operations = {}
     for path in sorted((project / package / "api").rglob("*.py")):
@@ -141,7 +143,7 @@ def operation_metadata(project: Path, package: str) -> dict[str, dict[str, Any]]
             "module": module,
             "httpMethod": method,
             "httpPath": request_path,
-            "write": method not in READ_ONLY_HTTP_METHODS,
+            "write": method not in read_only_http_methods,
             "description": method + " endpoint",
         }
 
@@ -470,15 +472,16 @@ def generate_graphql_project(stage: Path, name: str, package: str, source: str, 
     return GeneratedProject(project, package, operations, "ariadne-codegen")
 
 
-def write_runtime_files(project: GeneratedProject) -> None:
+def write_runtime_files(project: GeneratedProject, *, runtime_sources: Mapping[str, str] = RUNTIME_SOURCES) -> None:
     """Copy only the standalone runtime, never the generator implementation.
 
     Args:
         project: Staged SDK with its package path and generated operation metadata.
+        runtime_sources: Generated runtime filenames paired with their source filenames.
     """
     target = project.directory / project.package_name
     target.joinpath("py.typed").write_text("")
-    for output_name, source_name in RUNTIME_SOURCES.items():
+    for output_name, source_name in runtime_sources.items():
         target.joinpath(output_name).write_text(Path(__file__).with_name(source_name).read_text())
     write_json(target / "_operations.json", project.operations)
 

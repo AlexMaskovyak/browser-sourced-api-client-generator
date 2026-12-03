@@ -1,7 +1,7 @@
 """Hand one authenticated GraphQL read from an open Chrome tab to Python HTTP."""
 
 import ssl
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from os import PathLike
 from typing import Self
 
@@ -35,7 +35,7 @@ class BrowserSessionHandoff(httpx.BaseTransport):
     """Send a single captured query over HTTPS independently of Chrome."""
 
     @classmethod
-    def capture(cls, *, endpoint: str, login_url: str, profile_directory: str | PathLike[str], body: bytes) -> Self:
+    def capture(cls, *, endpoint: str, login_url: str, profile_directory: str | PathLike[str], body: bytes, max_body_bytes: int = MAX_BODY_BYTES) -> Self:
         """Observe the matching signed-in request and detach before returning.
 
         Args:
@@ -43,9 +43,10 @@ class BrowserSessionHandoff(httpx.BaseTransport):
             login_url: HTTPS website whose origin matches the existing Chrome tab.
             profile_directory: Absolute Chrome user-data directory containing DevToolsActivePort.
             body: Exact JSON request bytes for the generated GraphQL query.
+            max_body_bytes: Maximum permitted body size in bytes.
         """
         origin(endpoint)
-        if not isinstance(body, bytes) or not 0 < len(body) <= MAX_BODY_BYTES:
+        if not isinstance(body, bytes) or not 0 < len(body) <= max_body_bytes:
             raise BrowserError("Supply the bounded JSON body of the generated GraphQL query.")
         request = httpx.Request("POST", endpoint, content=body)
         try:
@@ -67,11 +68,13 @@ class BrowserSessionHandoff(httpx.BaseTransport):
         self._body = body
         self._headers = headers
 
-    def handle_request(self, request: httpx.Request) -> httpx.Response:
+    def handle_request(self, request: httpx.Request, *, max_body_bytes: int = MAX_BODY_BYTES, timeout_seconds: float = TIMEOUT_SECONDS) -> httpx.Response:
         """Consume the matching request and send it with verified TLS and no redirects.
 
         Args:
             request: HTTPX request that must match the captured method, URL and body.
+            max_body_bytes: Maximum permitted body size in bytes.
+            timeout_seconds: Timeout in seconds for the handoff request or observation.
         """
         if self._headers is None:
             raise BrowserError("Capture a new session handoff before sending another request.")
@@ -80,11 +83,11 @@ class BrowserSessionHandoff(httpx.BaseTransport):
         headers = self._headers
         self.close()
 
-        with httpx.Client(verify=ssl.create_default_context(), trust_env=False, timeout=TIMEOUT_SECONDS) as client:
+        with httpx.Client(verify=ssl.create_default_context(), trust_env=False, timeout=timeout_seconds) as client:
             with client.stream("POST", self._endpoint, headers=headers, content=request.content, follow_redirects=False) as response:
                 body = bytearray()
                 for chunk in response.iter_bytes(chunk_size=64 * 1024):
-                    if len(body) + len(chunk) > MAX_BODY_BYTES:
+                    if len(body) + len(chunk) > max_body_bytes:
                         raise BrowserError("HTTP response exceeds the 8 MiB limit.")
                     body.extend(chunk)
                 response_headers = [{"name": name, "value": value} for name, value in response.headers.multi_items()]
@@ -96,16 +99,25 @@ class BrowserSessionHandoff(httpx.BaseTransport):
         self._body = None
 
 
-def _capture_headers(session: AttachedBrowserSession, request: httpx.Request, login_origin: tuple[str, int]) -> dict[str, str]:
+def _capture_headers(
+    session: AttachedBrowserSession,
+    request: httpx.Request,
+    login_origin: tuple[str, int],
+    *,
+    max_body_bytes: int = MAX_BODY_BYTES,
+    timeout_seconds: float = TIMEOUT_SECONDS,
+) -> dict[str, str]:
     """Read headers from the website request only after the scoped read succeeds.
 
     Args:
         session: Attached Chrome session containing the selected application document.
         request: Generated HTTPX request to match against the browser's request.
         login_origin: Lowercase HTTPS hostname and effective port of the selected application.
+        max_body_bytes: Maximum permitted body size in bytes.
+        timeout_seconds: Timeout in seconds for the handoff request or observation.
     """
     page = session._page
-    observer = NativePageRead(session, request, request.content, login_origin, TIMEOUT_SECONDS, MAX_BODY_BYTES)
+    observer = NativePageRead(session, request, request.content, login_origin, timeout_seconds, max_body_bytes)
     matching_request = None
     ambiguous = False
 
@@ -134,15 +146,19 @@ def _capture_headers(session: AttachedBrowserSession, request: httpx.Request, lo
     return _application_headers(captured)
 
 
-def _application_headers(captured: Mapping[str, str]) -> dict[str, str]:
+def _application_headers(
+    captured: Mapping[str, str], *, http_managed_headers: Collection[str] = HTTP_MANAGED_HEADERS, max_header_bytes: int = MAX_HEADER_BYTES
+) -> dict[str, str]:
     """Keep bounded end-to-end application headers and let HTTPX manage its connection.
 
     Args:
         captured: Headers from the matching Playwright request, keyed by lowercase name.
+        http_managed_headers: Lowercase header names managed by the HTTP client.
+        max_header_bytes: Maximum combined header size in bytes.
     """
-    excluded = HTTP_MANAGED_HEADERS | {name.strip().lower() for name in captured.get("connection", "").split(",")}
+    excluded = http_managed_headers | {name.strip().lower() for name in captured.get("connection", "").split(",")}
     headers = {name: value for name, value in captured.items() if name not in excluded and not name.startswith((":", "sec-", "proxy-"))}
     size = sum(len(name.encode()) + len(value.encode()) for name, value in headers.items())
-    if size > MAX_HEADER_BYTES:
+    if size > max_header_bytes:
         raise BrowserError("Chrome's request headers exceed the handoff limit.")
     return headers

@@ -3,6 +3,7 @@
 import hashlib
 import importlib.metadata
 import tempfile
+from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, TypedDict
@@ -37,21 +38,22 @@ class SavedRead(TypedDict):
     parameters: list[SavedParameter]
 
 
-def variable_annotation(type_node: TypeNode, *, nullable: bool = True) -> str:
+def variable_annotation(type_node: TypeNode, *, nullable: bool = True, python_scalars: Mapping[str, str] = PYTHON_SCALARS) -> str:
     """Describe scalar, list and singleton inputs accepted by the runtime.
 
     Args:
         type_node: Parsed API variable type.
         nullable: Whether this level of the input permits None.
+        python_scalars: Python annotation text keyed by GraphQL scalar name.
     """
     if type_node.kind == "non_null_type":
-        return variable_annotation(type_node.type, nullable=False)
+        return variable_annotation(type_node.type, nullable=False, python_scalars=python_scalars)
     if type_node.kind == "list_type":
-        element = variable_annotation(type_node.type)
-        singleton = variable_annotation(type_node.type, nullable=False)
+        element = variable_annotation(type_node.type, python_scalars=python_scalars)
+        singleton = variable_annotation(type_node.type, nullable=False, python_scalars=python_scalars)
         annotation = f"list[{element}] | {singleton}"
     else:
-        annotation = PYTHON_SCALARS.get(type_node.name.value, "Any")
+        annotation = python_scalars.get(type_node.name.value, "Any")
     return f"{annotation} | None" if nullable else annotation
 
 

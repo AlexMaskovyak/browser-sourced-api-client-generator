@@ -188,11 +188,15 @@ def describe_operation_inputs(operation: _OperationMetadata, function: Callable[
     )
 
 
-def add_operation_arguments(command: argparse.ArgumentParser) -> None:
+def add_operation_arguments(
+    command: argparse.ArgumentParser, *, bytes_per_kibibyte: int = BYTES_PER_KIBIBYTE, max_runtime_headers_bytes: int = MAX_RUNTIME_HEADERS_BYTES
+) -> None:
     """Add runtime input, authentication, output and write-confirmation flags.
 
     Args:
         command: Parser for one generated API operation.
+        bytes_per_kibibyte: Number of bytes used to express limits in KiB.
+        max_runtime_headers_bytes: Maximum JSON header input size in bytes.
     """
     command.add_argument(
         "--url",
@@ -203,7 +207,7 @@ def add_operation_arguments(command: argparse.ArgumentParser) -> None:
     command.add_argument(
         "--headers-stdin",
         action="store_true",
-        help=("Read temporary header values as a JSON object from standard input, " f"up to {MAX_RUNTIME_HEADERS_BYTES // BYTES_PER_KIBIBYTE} KiB."),
+        help=("Read temporary header values as a JSON object from standard input, " f"up to {max_runtime_headers_bytes // bytes_per_kibibyte} KiB."),
     )
     command.add_argument(
         "--login",
@@ -520,11 +524,12 @@ def show_failure(error, state):
     )
 
 
-def main(args: Sequence[str] | None = None) -> int:
+def main(args: Sequence[str] | None = None, *, cancelled_exit_code: int = CANCELLED_EXIT_CODE) -> int:
     """Run browser login or a generated endpoint and return its exit status.
 
     Args:
         args: Command arguments without the program name. Omit to read the process arguments.
+        cancelled_exit_code: Process exit code reported when the user cancels.
     """
     operations = json.loads(files(__package__).joinpath("_operations.json").read_text())
     parser, functions = build_parser(operations)
@@ -553,7 +558,7 @@ def main(args: Sequence[str] | None = None) -> int:
                 "The request may have succeeded; check the service before retrying.",
                 file=sys.stderr,
             )
-        return CANCELLED_EXIT_CODE
+        return cancelled_exit_code
     except Exception as error:
         show_failure(error, state)
         return 1

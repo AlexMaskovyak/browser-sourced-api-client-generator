@@ -215,11 +215,20 @@ class BrowserSession:
         """Return a fixed session description without URLs or authentication state."""
         return "<BrowserSession temporary; credentials not exported>"
 
-    def __enter__(self) -> Self:
+    def __enter__(
+        self,
+        *,
+        browser_start_timeout_milliseconds: int = BROWSER_START_TIMEOUT_MILLISECONDS,
+        navigation_timeout_milliseconds: int = NAVIGATION_TIMEOUT_MILLISECONDS,
+    ) -> Self:
         """Launch an isolated visible browser, attach observation and navigate to the website.
 
         Block downloads and optionally service workers. On startup failure, release the
         profile, driver and signal handlers before reporting a bounded error.
+
+        Args:
+            browser_start_timeout_milliseconds: Time in milliseconds allowed for Chrome to start.
+            navigation_timeout_milliseconds: Time in milliseconds allowed for browser navigation.
         """
         try:
             if threading.current_thread() is threading.main_thread():
@@ -235,7 +244,7 @@ class BrowserSession:
                 chromium_sandbox=True,
                 accept_downloads=False,
                 service_workers="block" if self._block_service_workers else "allow",
-                timeout=BROWSER_START_TIMEOUT_MILLISECONDS,
+                timeout=browser_start_timeout_milliseconds,
                 handle_sigint=False,
                 handle_sigterm=False,
                 handle_sighup=False,
@@ -254,7 +263,7 @@ class BrowserSession:
             self._page.goto(
                 self._url,
                 wait_until="domcontentloaded",
-                timeout=NAVIGATION_TIMEOUT_MILLISECONDS,
+                timeout=navigation_timeout_milliseconds,
             )
             return self
         except (KeyboardInterrupt, BrowserError):
@@ -434,14 +443,18 @@ class AttachedBrowserSession:
         self._on_event = on_event
         self._playwright = self._context = self._page = self._connection = None
 
-    def __enter__(self) -> Self:
-        """Select one existing HTTPS tab and install observation before returning."""
+    def __enter__(self, *, attachment_permission_timeout_milliseconds: int = ATTACHMENT_PERMISSION_TIMEOUT_MILLISECONDS) -> Self:
+        """Select one existing HTTPS tab and install observation before returning.
+
+        Args:
+            attachment_permission_timeout_milliseconds: Time in milliseconds to wait for Chrome attachment permission.
+        """
         try:
             self._playwright = sync_playwright().start()
             try:
                 browser = self._playwright.chromium.connect_over_cdp(
                     self._endpoint,
-                    timeout=ATTACHMENT_PERMISSION_TIMEOUT_MILLISECONDS,
+                    timeout=attachment_permission_timeout_milliseconds,
                     no_defaults=True,
                 )
             except PlaywrightTimeoutError:
@@ -491,11 +504,12 @@ class AttachedBrowserSession:
         self.close()
 
 
-def _published_browser_socket(profile_directory: str | os.PathLike[str]) -> str:
+def _published_browser_socket(profile_directory: str | os.PathLike[str], *, max_devtools_discovery_bytes: int = MAX_DEVTOOLS_DISCOVERY_BYTES) -> str:
     """Read only Chrome's bounded discovery file and construct a loopback-only socket.
 
     Args:
         profile_directory: Absolute Chrome user-data directory containing DevToolsActivePort.
+        max_devtools_discovery_bytes: Maximum readable size of Chrome's endpoint discovery file in bytes.
     """
     try:
         directory = Path(profile_directory).expanduser()
@@ -505,8 +519,8 @@ def _published_browser_socket(profile_directory: str | os.PathLike[str]) -> str:
         if discovery.is_symlink() or not discovery.is_file():
             raise ValueError()
         with discovery.open("rb") as source:
-            contents = source.read(MAX_DEVTOOLS_DISCOVERY_BYTES + 1)
-        if len(contents) > MAX_DEVTOOLS_DISCOVERY_BYTES:
+            contents = source.read(max_devtools_discovery_bytes + 1)
+        if len(contents) > max_devtools_discovery_bytes:
             raise ValueError()
         lines = contents.decode("ascii").splitlines()
         if len(lines) != 2 or not re.fullmatch(r"[0-9]{1,5}", lines[0]):

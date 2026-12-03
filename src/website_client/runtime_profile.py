@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import tempfile
+from collections.abc import Collection
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from ipaddress import ip_address
@@ -18,13 +19,14 @@ from playwright.sync_api import BrowserContext
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Request, StorageState
 
+from .http_response import AUTHENTICATION_REQUIRED as AUTHENTICATION_REQUIRED
+from .http_response import LOGIN_REQUIRED_MESSAGE as LOGIN_REQUIRED_MESSAGE
+
 # A profile contains browser credentials; limit reads and serialize renewals so
 # concurrent calls cannot replace each other's refreshed state.
 MAX_PROFILE_BYTES = 8 * 1024 * 1024
 PROFILE_LOCK_TIMEOUT_SECONDS = 30
 ASCII_SPACE_CODEPOINT = 32
-AUTHENTICATION_REQUIRED = "authentication_required"
-LOGIN_REQUIRED_MESSAGE = "Run the installed client's login command."
 SAVED_HEADER_NAMES = frozenset({"apollographql-client-name", "x-role-id"})
 MAX_SAVED_HEADER_VALUE_BYTES = 4 * 1024
 # Older installed clients use this field in the same private profile.
@@ -50,21 +52,24 @@ class _Profile(TypedDict):
 class ProfileError(ValueError):
     """A bounded profile diagnostic safe to display."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, authentication_required_code: str = AUTHENTICATION_REQUIRED, login_required_message: str = LOGIN_REQUIRED_MESSAGE) -> None:
         """Keep the profile error code available while explaining how to sign in.
 
         Args:
             code: Fixed profile error code safe to display.
+            authentication_required_code: Diagnostic code for a missing or expired private session.
+            login_required_message: Recovery text that tells the caller how to renew sign-in.
         """
         self.code = self.diagnostic = code
-        super().__init__(f"{code}: {LOGIN_REQUIRED_MESSAGE}" if code == AUTHENTICATION_REQUIRED else code)
+        super().__init__(f"{code}: {login_required_message}" if code == authentication_required_code else code)
 
 
-def service_origin(url: str) -> str:
+def service_origin(url: str, *, ascii_space_codepoint: int = ASCII_SPACE_CODEPOINT) -> str:
     """Validate an HTTPS URL and return its lowercase host and explicit port.
 
     Args:
         url: HTTPS service URL to check.
+        ascii_space_codepoint: Highest ASCII control or space code point rejected in an HTTPS URL.
     """
     try:
         parsed = urlsplit(url)
@@ -74,7 +79,7 @@ def service_origin(url: str) -> str:
             or parsed.username is not None
             or parsed.password is not None
             or parsed.fragment
-            or any(ord(c) <= ASCII_SPACE_CODEPOINT for c in url)
+            or any(ord(c) <= ascii_space_codepoint for c in url)
         ):
             raise ValueError()
         host = parsed.hostname.lower()
@@ -219,20 +224,24 @@ class EndpointProfileHeaders:
             return None
 
 
-def _saved_header_values(headers: object) -> dict[str, str]:
+def _saved_header_values(
+    headers: object, *, max_saved_header_value_bytes: int = MAX_SAVED_HEADER_VALUE_BYTES, saved_header_names: Collection[str] = SAVED_HEADER_NAMES
+) -> dict[str, str]:
     """Select the two supported names and reject values unsafe to send over HTTP.
 
     Args:
         headers: Header values from a browser request or decoded profile.
+        max_saved_header_value_bytes: Maximum byte length of one saved header value.
+        saved_header_names: Allowlisted lowercase names for saved application headers.
     """
     if not isinstance(headers, dict):
         return {}
     named_headers = ((name.lower(), value) for name, value in headers.items() if isinstance(name, str))
-    supported_headers = ((name, value) for name, value in named_headers if name in SAVED_HEADER_NAMES and isinstance(value, str))
+    supported_headers = ((name, value) for name, value in named_headers if name in saved_header_names and isinstance(value, str))
     printable_headers = (
         (name, value)
         for name, value in supported_headers
-        if 0 < len(value) <= MAX_SAVED_HEADER_VALUE_BYTES and value == value.strip(" ") and all(" " <= character <= "~" for character in value)
+        if 0 < len(value) <= max_saved_header_value_bytes and value == value.strip(" ") and all(" " <= character <= "~" for character in value)
     )
     return dict(printable_headers)
 
@@ -279,22 +288,28 @@ class ProfileStore:
         """Read the private browser storage state without application headers."""
         return self._read()["storage_state"]
 
-    def load_endpoint(self, endpoint: str) -> tuple[StorageState, dict[str, str]]:
+    def load_endpoint(self, endpoint: str, *, profile_endpoint_headers_key: str = PROFILE_ENDPOINT_HEADERS_KEY) -> tuple[StorageState, dict[str, str]]:
         """Return storage state and any saved headers scoped to this exact HTTPS route.
 
         Args:
             endpoint: HTTPS API route that will receive any saved headers.
+            profile_endpoint_headers_key: Name of the stored field for API endpoint headers.
         """
         profile = self._read()
-        saved = EndpointProfileHeaders.from_profile(profile.get(PROFILE_ENDPOINT_HEADERS_KEY))
+        saved = EndpointProfileHeaders.from_profile(profile.get(profile_endpoint_headers_key))
         headers = saved.values if saved is not None and saved.endpoint == endpoint_route(endpoint) else {}
         return profile["storage_state"], headers
 
-    def _read(self) -> _Profile:
-        """Read a bounded private profile, rejecting missing, malformed or foreign-origin state."""
+    def _read(self, *, authentication_required_code: str = AUTHENTICATION_REQUIRED, max_profile_bytes: int = MAX_PROFILE_BYTES) -> _Profile:
+        """Read a bounded private profile, rejecting missing, malformed or foreign-origin state.
+
+        Args:
+            authentication_required_code: Diagnostic code for a missing or expired private session.
+            max_profile_bytes: Maximum readable size of a saved profile in bytes.
+        """
         try:
             private_path(self.path)
-            if self.path.stat().st_size > MAX_PROFILE_BYTES:
+            if self.path.stat().st_size > max_profile_bytes:
                 raise ProfileError("invalid_profile")
             value = json.loads(self.path.read_text())
             if value["origin"] != self.origin:
@@ -303,22 +318,29 @@ class ProfileStore:
                 raise ProfileError("invalid_profile")
             return value
         except FileNotFoundError:
-            raise ProfileError(AUTHENTICATION_REQUIRED) from None
+            raise ProfileError(authentication_required_code, authentication_required_code=authentication_required_code) from None
         except (KeyError, TypeError, json.JSONDecodeError):
             raise ProfileError("invalid_profile") from None
 
-    def save(self, state: StorageState, *, endpoint_headers: EndpointProfileHeaders | _KeepEndpointHeaders | None = _KEEP_ENDPOINT_HEADERS) -> None:
+    def save(
+        self,
+        state: StorageState,
+        *,
+        endpoint_headers: EndpointProfileHeaders | _KeepEndpointHeaders | None = _KEEP_ENDPOINT_HEADERS,
+        profile_endpoint_headers_key: str = PROFILE_ENDPOINT_HEADERS_KEY,
+    ) -> None:
         """Atomically store scoped state, keeping saved headers during cookie renewal.
 
         Args:
             state: Playwright storage state to filter and store under the profile lock.
             endpoint_headers: Replacement application headers. Pass None to clear them or omit this argument to preserve them.
+            profile_endpoint_headers_key: Name of the stored field for API endpoint headers.
         """
         previous = {}
         if self.path.exists() or self.path.is_symlink():
             previous = self._read()
-        if endpoint_headers is _KEEP_ENDPOINT_HEADERS:
-            endpoint_headers = EndpointProfileHeaders.from_profile(previous.get(PROFILE_ENDPOINT_HEADERS_KEY))
+        if isinstance(endpoint_headers, _KeepEndpointHeaders):
+            endpoint_headers = EndpointProfileHeaders.from_profile(previous.get(profile_endpoint_headers_key))
         scoped_cookies = [
             cookie for cookie in state.get("cookies", []) if any(cookie_applies_to_host(cookie.get("domain", ""), host) for host in self.cookie_hosts)
         ]
@@ -326,7 +348,7 @@ class ProfileStore:
         scoped_state: StorageState = {"cookies": scoped_cookies, "origins": scoped_origins}
         profile: _Profile = {"version": 1, "origin": self.origin, "storage_state": scoped_state}
         if endpoint_headers is not None and endpoint_headers.values:
-            profile[PROFILE_ENDPOINT_HEADERS_KEY] = {"endpoint": endpoint_headers.endpoint, "headers": endpoint_headers.values}
+            profile[profile_endpoint_headers_key] = {"endpoint": endpoint_headers.endpoint, "headers": endpoint_headers.values}
         descriptor, temporary = tempfile.mkstemp(prefix=".state-", dir=self.root)
         try:
             with os.fdopen(descriptor, "w") as stream:

@@ -8,7 +8,7 @@ import httpx
 import pytest
 from playwright.sync_api import Error as PlaywrightError
 
-from website_client.browser import BrowserError
+from website_client.browser import BROWSER_START_TIMEOUT_MILLISECONDS, BrowserError
 from website_client.client_cli import RequestState, show_failure
 from website_client.session_handoff import BrowserSessionHandoff
 from website_client.session_http import BrowserLoginTransport
@@ -284,16 +284,17 @@ def test_attachment_accepts_chrome_permission_socket_without_identifier(tmp_path
         resource.close.assert_not_called()
 
 
-def test_attachment_permission_timeout_explains_chrome_allow_and_keeps_browser_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_attachment_permission_timeout_explains_chrome_allow_and_keeps_browser_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, browser_start_timeout_milliseconds: int = BROWSER_START_TIMEOUT_MILLISECONDS
+) -> None:
     """A consent timeout gives bounded Allow instructions and releases only the local driver.
 
     Args:
         tmp_path: Temporary directory for Chrome's simulated profile and discovery file.
         monkeypatch: Substitutes a fake browser driver so no Chrome connection is opened.
+        browser_start_timeout_milliseconds: Time in milliseconds allowed for Chrome to start.
     """
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
-
-    from website_client.browser import BROWSER_START_TIMEOUT_MILLISECONDS
 
     profile, pages, context, session, browser, driver = prepare_attachment(tmp_path, monkeypatch)
     driver.chromium.connect_over_cdp.side_effect = PlaywrightTimeoutError("private socket diagnostics")
@@ -306,7 +307,7 @@ def test_attachment_permission_timeout_explains_chrome_allow_and_keeps_browser_o
     assert "Chrome" in str(observed.value)
     assert "remote debugging permission prompt" in str(observed.value)
     assert "private" not in str(observed.value)
-    assert BROWSER_START_TIMEOUT_MILLISECONDS == 20_000
+    assert browser_start_timeout_milliseconds == 20_000
     assert driver.chromium.connect_over_cdp.call_args.kwargs["timeout"] == 120_000
     driver.stop.assert_called_once()
     session.detach.assert_not_called()

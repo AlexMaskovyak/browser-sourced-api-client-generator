@@ -204,7 +204,7 @@ class SelfDiscovery:
             self.capture.discovery.graphql_endpoints.add(endpoint)
         return definition_kind
 
-    def _probe(self, kind: Literal["graphql", "definition"], endpoint: str) -> None:
+    def _probe(self, kind: Literal["graphql", "definition"], endpoint: str, *, max_capture_body_bytes: int = MAX_CAPTURE_BODY_BYTES) -> None:
         """Attempt one definition read or introspection request and record a sanitized outcome.
 
         Borrow the authenticated session, forbid redirects and retries, and retain only
@@ -213,6 +213,7 @@ class SelfDiscovery:
         Args:
             kind: Use `definition` for a document GET or `graphql` for fixed introspection.
             endpoint: HTTPS candidate address to query once.
+            max_capture_body_bytes: Maximum number of body bytes retained from the schema probe.
         """
         base, path, _parameters = route(endpoint)
         attempt = {"endpoint": base + path, "kind": kind, "outcome": "request_failed"}
@@ -237,7 +238,7 @@ class SelfDiscovery:
                         "status": response.status_code,
                         "content": {
                             "mimeType": response.headers.get("content-type"),
-                            "text": response.text if len(response.content) <= MAX_CAPTURE_BODY_BYTES else "",
+                            "text": response.text if len(response.content) <= max_capture_body_bytes else "",
                         },
                     },
                 }

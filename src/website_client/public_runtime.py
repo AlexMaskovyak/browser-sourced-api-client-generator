@@ -21,16 +21,25 @@ TRANSPORT_HEADERS = frozenset({"host", "cookie", "content-length", "connection",
 class OperationError(RuntimeError):
     """A bounded failure with no credentials or response body."""
 
-    def __init__(self, code: str, status: int | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        status: int | None = None,
+        *,
+        authentication_required_code: str = AUTHENTICATION_REQUIRED,
+        login_required_message: str = LOGIN_REQUIRED_MESSAGE,
+    ) -> None:
         """Attach an optional HTTP status to a credential-free error code.
 
         Args:
             code: Fixed error code safe to display.
             status: HTTP response status when the server returned one.
+            authentication_required_code: Diagnostic code for a missing or expired private session.
+            login_required_message: Recovery text that tells the caller how to renew sign-in.
         """
         self.code = code
         self.diagnostic = code + (f" (HTTP {status})" if status is not None else "")
-        super().__init__(f"{self.diagnostic}: {LOGIN_REQUIRED_MESSAGE}" if code == AUTHENTICATION_REQUIRED else self.diagnostic)
+        super().__init__(f"{self.diagnostic}: {login_required_message}" if code == authentication_required_code else self.diagnostic)
         self.http_status = status
 
 
@@ -215,13 +224,21 @@ class PublicClient:
         """
         self._profile = profile
 
-    def _execute(self, name: str, arguments: Mapping[str, object], *, timeout_seconds: float = REQUEST_TIMEOUT_SECONDS) -> object:
+    def _execute(
+        self,
+        name: str,
+        arguments: Mapping[str, object],
+        *,
+        timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
+        authentication_required_code: str = AUTHENTICATION_REQUIRED,
+    ) -> object:
         """Call a recorded SDK read under the profile lock and save refreshed state on success.
 
         Args:
             name: Recorded public Python method name.
             arguments: Keyword values to pass to the upstream OpenAPI request method.
             timeout_seconds: Timeout in seconds for the HTTP client.
+            authentication_required_code: Diagnostic code for a missing or expired private session.
         """
         metadata = json.loads(files(__package__).joinpath("_public.json").read_text())
         website = metadata["website"]
@@ -245,7 +262,7 @@ class PublicClient:
                 response = module.sync_detailed(client=client, **arguments)
             status_code = int(response.status_code)
             if status_code in {401, 403} or 300 <= status_code < 400:
-                raise OperationError(AUTHENTICATION_REQUIRED, status_code)
+                raise OperationError(authentication_required_code, status_code, authentication_required_code=authentication_required_code)
             if status_code == 404:
                 raise OperationError("not_found", status_code)
             if not 200 <= status_code < 300:

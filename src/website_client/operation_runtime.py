@@ -13,7 +13,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsp
 
 import httpx
 
-from .http_response import read_decoded_response_body
+from .http_response import AUTHENTICATION_REQUIRED, LOGIN_REQUIRED_MESSAGE, read_decoded_response_body
 from .operation_contracts import Operation, compile_operations, validate_variables
 
 REQUEST_TIMEOUT_SECONDS = 30
@@ -192,6 +192,7 @@ class OperationClient:
         *,
         allow_writes: bool = False,
         profile: str | PathLike[str] | None = None,
+        request_timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
     ) -> None:
         """Use the recorded API and saved session or explicitly configure the connection.
 
@@ -201,6 +202,7 @@ class OperationClient:
             http_client: Existing HTTPX client. Its caller retains ownership.
             allow_writes: Permit mutation methods when explicitly set to True.
             profile: Private saved-session directory. Used only when no explicit connection settings are supplied.
+            request_timeout_seconds: Timeout for an HTTP request in seconds.
         """
         if type(allow_writes) is not bool:
             raise ValueError("Input must use a boolean write permission.")
@@ -225,8 +227,9 @@ class OperationClient:
         self.url = url
         self.headers = dict(headers or {})
         self.allow_writes = allow_writes
+        self._request_timeout_seconds = request_timeout_seconds
         self._operations = contracts(package)
-        self.http_client = http_client or httpx.Client(headers=self.headers, follow_redirects=False, timeout=REQUEST_TIMEOUT_SECONDS)
+        self.http_client = http_client or httpx.Client(headers=self.headers, follow_redirects=False, timeout=request_timeout_seconds)
         self._owns_client = http_client is None
 
     def __enter__(self) -> Self:
@@ -325,14 +328,18 @@ class OperationClient:
 
             cookies = SavedSessionCookies(browser_storage, session.endpoint)
             transport = ProfileTransport(cookies, session.endpoint, allowed_methods=("GET", "POST"))
-            with httpx.Client(cookies=cookies.jar, transport=transport, follow_redirects=False, timeout=REQUEST_TIMEOUT_SECONDS) as client:
+            with httpx.Client(cookies=cookies.jar, transport=transport, follow_redirects=False, timeout=self._request_timeout_seconds) as client:
                 response_payload = read_graphql_response(client, request, uses_saved_session=True)
             store.save(cookies.storage_state())
 
         return response_payload
 
-    def _download(self, destination):
-        """Fetch one validated selected-record PDF without redirects or retries."""
+    def _download(self, destination: str) -> bytes:
+        """Fetch one validated selected-record PDF without redirects or retries.
+
+        Args:
+            destination: Validated URL for the selected document.
+        """
         with self.http_client.stream("GET", destination, headers=self.headers, follow_redirects=False) as response:
             if not 200 <= response.status_code < 300:
                 raise OperationError("Download returned a non-success status; no automatic retry occurred.", http_status=response.status_code)
@@ -357,20 +364,27 @@ def _recorded_session(package: str, profile: str | PathLike[str] | None) -> _Sav
     return _SavedSession(connection["website"], connection["endpoint"], profile)
 
 
-def read_graphql_response(client: httpx.Client, request: httpx.Request, *, uses_saved_session: bool = False) -> object:
+def read_graphql_response(
+    client: httpx.Client,
+    request: httpx.Request,
+    *,
+    uses_saved_session: bool = False,
+    authentication_required_code: str = AUTHENTICATION_REQUIRED,
+    login_required_message: str = LOGIN_REQUIRED_MESSAGE,
+) -> object:
     """Read one GraphQL response and translate its HTTP or JSON failure.
 
     Args:
         client: HTTPX client that sends the request.
         request: Fully serialized operation request.
         uses_saved_session: Report a rejected private profile as a request to sign in.
+        authentication_required_code: Diagnostic code for a missing or expired private session.
+        login_required_message: Recovery text that tells the caller how to renew sign-in.
     """
     with closing(client.send(request, stream=True, follow_redirects=False)) as response:
         status = response.status_code
         if uses_saved_session and (status in {401, 403} or 300 <= status < 400):
-            from .runtime_profile import AUTHENTICATION_REQUIRED, LOGIN_REQUIRED_MESSAGE
-
-            raise OperationError(f"{AUTHENTICATION_REQUIRED}: {LOGIN_REQUIRED_MESSAGE}", http_status=status, code=AUTHENTICATION_REQUIRED)
+            raise OperationError(f"{authentication_required_code}: {login_required_message}", http_status=status, code=authentication_required_code)
         if not 200 <= status < 300:
             raise OperationError("Endpoint returned a non-success status; no automatic retry occurred.", http_status=status)
 

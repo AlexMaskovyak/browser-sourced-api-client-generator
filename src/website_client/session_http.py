@@ -5,7 +5,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from os import PathLike
 from pathlib import Path
 from typing import Literal, Self
@@ -107,6 +107,8 @@ class BrowserLoginTransport(httpx.BaseTransport):
         *,
         download_url: str | None = None,
         operation_kind: Literal["http", "query", "mutation"] | None = None,
+        default_headers: Collection[str] = DEFAULT_HEADERS,
+        max_session_headers: int = MAX_SESSION_HEADERS,
     ) -> None:
         """Validate endpoint/login origins and selected headers without launching a browser.
 
@@ -125,6 +127,8 @@ class BrowserLoginTransport(httpx.BaseTransport):
             session_headers: Additional application header names to observe and allow.
             download_url: Optional exact HTTPS address permitted for a subsequent PDF GET.
             operation_kind: Known request kind, or None to infer it from the HTTP method and body.
+            default_headers: Header names the browser transport can observe by default.
+            max_session_headers: Maximum number of browser session headers to retain.
         """
         self._validate_operation_kind(operation_kind)
         self._operation_kind = operation_kind
@@ -137,12 +141,12 @@ class BrowserLoginTransport(httpx.BaseTransport):
         self._after_success = ("GET", str(httpx.URL(download_url))) if download_url is not None else None
         self._browser_name = browser
         self._browser_path = browser_path
-        self._allowed_headers = set(DEFAULT_HEADERS)
+        self._allowed_headers = set(default_headers)
 
         for name in session_headers:
             self._validate_session_header_name(name)
             self._allowed_headers.add(name.lower())
-        if len(self._allowed_headers) > MAX_SESSION_HEADERS:
+        if len(self._allowed_headers) > max_session_headers:
             raise BrowserError("Too many selected session headers.")
 
         self._headers = {}
@@ -203,6 +207,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
         headers: Mapping[str, str] | None = None,
         *,
         operation_kind: Literal["http", "query", "mutation"] | None = None,
+        managed_headers: Collection[str] = MANAGED_HEADERS,
     ) -> Self:
         """Send one scoped request without taking ownership of an open session.
 
@@ -215,12 +220,13 @@ class BrowserLoginTransport(httpx.BaseTransport):
             method: HTTP method allowed for the single request.
             headers: Observed application headers the request can use.
             operation_kind: Known request kind, or None to infer it from the HTTP method and body.
+            managed_headers: Lowercase header names reserved by the browser transport.
         """
         selected = {}
         for name, value in (headers or {}).items():
             if not isinstance(name, str):
                 raise BrowserError("Choose a valid additional session-header name.")
-            if name.lower() in MANAGED_HEADERS or name.lower().startswith("sec-"):
+            if name.lower() in managed_headers or name.lower().startswith("sec-"):
                 continue
             selected[name] = value
         transport = cls(
@@ -287,8 +293,12 @@ class BrowserLoginTransport(httpx.BaseTransport):
             # Malformed events and unrelated sign-in pages are not auth inputs.
             return
 
-    def __enter__(self) -> Self:
-        """Open login once, allowing both ExitStack and HTTPX to enter the adapter."""
+    def __enter__(self, *, browser_event_poll_seconds: float = BROWSER_EVENT_POLL_SECONDS) -> Self:
+        """Open login once, allowing both ExitStack and HTTPX to enter the adapter.
+
+        Args:
+            browser_event_poll_seconds: Time in seconds between checks for pending browser events.
+        """
         # The CLI and HTTPX both enter this transport. They share one login.
         if self._session is not None:
             return self
@@ -310,7 +320,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
                     "the endpoint. Ctrl+C cancels."
                 )
             )
-            self._session._connection.pump(timeout=BROWSER_EVENT_POLL_SECONDS)
+            self._session._connection.pump(timeout=browser_event_poll_seconds)
             return self
         except BaseException:
             self.close()
@@ -328,12 +338,13 @@ class BrowserLoginTransport(httpx.BaseTransport):
             raise BrowserError("The request exceeds the 8 MiB browser transport limit.")
         return request_body_bytes
 
-    def _is_page_read(self, request: httpx.Request, request_body_bytes: bytes) -> bool:
+    def _is_page_read(self, request: httpx.Request, request_body_bytes: bytes, *, max_graphql_tokens: int = MAX_GRAPHQL_TOKENS) -> bool:
         """Use known http/query/mutation metadata, or bounded syntax detection, and reject unclassified GraphQL.
 
         Args:
             request: Validated HTTPX request with its method and any declared operation kind.
             request_body_bytes: Raw request body from which a GraphQL operation may be selected.
+            max_graphql_tokens: Maximum GraphQL tokens to inspect when classifying a request.
         """
         extension_kind = request.extensions.get("website_client_operation_kind")
         self._validate_operation_kind(extension_kind)
@@ -360,7 +371,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
         executable_prefix = self._graphql_prefix(text)
         known_graphql = declared is not None or "operationName" in payload or executable_prefix
         try:
-            document = parse(text, max_tokens=MAX_GRAPHQL_TOKENS)
+            document = parse(text, max_tokens=max_graphql_tokens)
         except Exception:
             if known_graphql:
                 raise BrowserError("The GraphQL operation is invalid or exceeds its parsing limit.") from None
@@ -393,12 +404,23 @@ class BrowserLoginTransport(httpx.BaseTransport):
         except Exception:
             return False
 
-    def _fetch_page_read(self, request: httpx.Request, request_body_bytes: bytes) -> httpx.Response:
+    def _fetch_page_read(
+        self,
+        request: httpx.Request,
+        request_body_bytes: bytes,
+        *,
+        max_response_body_bytes: int = MAX_RESPONSE_BODY_BYTES,
+        max_base64_response_characters: int = MAX_BASE64_RESPONSE_CHARACTERS,
+        request_timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
+    ) -> httpx.Response:
         """Send a normal isolated-world fetch tied to the validated signed-in document.
 
         Args:
             request: HTTPX request to send from the signed-in document.
             request_body_bytes: Raw HTTP body to pass to the page fetch.
+            max_response_body_bytes: Maximum permitted response body size in bytes.
+            max_base64_response_characters: Maximum number of characters in the encoded response body.
+            request_timeout_seconds: Timeout for an HTTP request in seconds.
         """
         try:
             self._pin_page_read_document()
@@ -409,11 +431,16 @@ class BrowserLoginTransport(httpx.BaseTransport):
                     "method": request.method,
                     "headers": self._page_read_headers(request),
                     "body": base64.b64encode(request_body_bytes).decode() if request_body_bytes else None,
-                    "timeoutMilliseconds": REQUEST_TIMEOUT_SECONDS * 1000,
-                    "maxResponseBytes": MAX_RESPONSE_BODY_BYTES,
+                    "timeoutMilliseconds": request_timeout_seconds * 1000,
+                    "maxResponseBytes": max_response_body_bytes,
                 },
             )
-            return self._wait_for_page_read(request)
+            return self._wait_for_page_read(
+                request,
+                request_timeout_seconds=request_timeout_seconds,
+                max_response_body_bytes=max_response_body_bytes,
+                max_base64_response_characters=max_base64_response_characters,
+            )
         finally:
             self._close_page_read()
 
@@ -444,13 +471,25 @@ class BrowserLoginTransport(httpx.BaseTransport):
         if not isinstance(context, dict) or origin(context.get("origin")) != self._login_origin:
             raise BrowserError("The signed-in page changed origin. Confirm the application page before reading.")
 
-    def _wait_for_page_read(self, request: httpx.Request) -> httpx.Response:
+    def _wait_for_page_read(
+        self,
+        request: httpx.Request,
+        *,
+        browser_event_poll_seconds: float = BROWSER_EVENT_POLL_SECONDS,
+        request_timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
+        max_response_body_bytes: int = MAX_RESPONSE_BODY_BYTES,
+        max_base64_response_characters: int = MAX_BASE64_RESPONSE_CHARACTERS,
+    ) -> httpx.Response:
         """Poll the pinned fetch within its deadline while preserving cancellation and browser events.
 
         Args:
             request: Original HTTPX request to associate with the returned response.
+            browser_event_poll_seconds: Time in seconds between checks for pending browser events.
+            request_timeout_seconds: Timeout for an HTTP request in seconds.
+            max_response_body_bytes: Maximum permitted response body size in bytes.
+            max_base64_response_characters: Maximum number of characters in the encoded response body.
         """
-        deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
+        deadline = time.monotonic() + request_timeout_seconds
         while time.monotonic() < deadline:
             self._session._check()
             result = self._page_read_call("poll")
@@ -461,8 +500,13 @@ class BrowserLoginTransport(httpx.BaseTransport):
             if result.get("error"):
                 raise BrowserError("The browser page read was blocked or failed. No fallback request was sent.")
             if not result.get("pending"):
-                return self._page_read_response(request, result)
-            self._session._connection.pump(timeout=BROWSER_EVENT_POLL_SECONDS)
+                return self._page_read_response(
+                    request,
+                    result,
+                    max_response_body_bytes=max_response_body_bytes,
+                    max_base64_response_characters=max_base64_response_characters,
+                )
+            self._session._connection.pump(timeout=browser_event_poll_seconds)
         raise BrowserError("Browser endpoint request timed out. No automatic retry occurred.")
 
     def _close_page_read(self) -> None:
@@ -498,31 +542,41 @@ class BrowserLoginTransport(httpx.BaseTransport):
             raise BrowserError("The browser page read was interrupted. No automatic retry occurred.")
         return result.get("result", {}).get("value")
 
-    def _page_read_headers(self, request: httpx.Request) -> dict[str, str]:
+    def _page_read_headers(self, request: httpx.Request, *, page_managed_headers: Collection[str] = PAGE_MANAGED_HEADERS) -> dict[str, str]:
         """Pass approved application headers while leaving browser identity and credentials policy native.
 
         Args:
             request: HTTPX request whose application headers can override observed headers.
+            page_managed_headers: Lowercase header names the page sets or rejects itself.
         """
         headers = {**self._headers, **dict(request.headers)}
-        return {name: value for name, value in headers.items() if name.lower() not in PAGE_MANAGED_HEADERS and not name.lower().startswith(("sec-", "proxy-"))}
+        return {name: value for name, value in headers.items() if name.lower() not in page_managed_headers and not name.lower().startswith(("sec-", "proxy-"))}
 
-    def _page_read_response(self, request: httpx.Request, result: Mapping[str, object]) -> httpx.Response:
+    def _page_read_response(
+        self,
+        request: httpx.Request,
+        result: Mapping[str, object],
+        *,
+        max_base64_response_characters: int = MAX_BASE64_RESPONSE_CHARACTERS,
+        max_response_body_bytes: int = MAX_RESPONSE_BODY_BYTES,
+    ) -> httpx.Response:
         """Decode a bounded browser response without exposing hidden CORS headers or decoding twice.
 
         Args:
             request: Original HTTPX request to associate with the returned response.
             result: JSON returned by the isolated browser fetch, before validation.
+            max_base64_response_characters: Maximum number of characters in the encoded response body.
+            max_response_body_bytes: Maximum permitted response body size in bytes.
         """
         status = result.get("status")
         encoded = result.get("body")
         headers = result.get("headers")
         if type(status) is not int or not 100 <= status <= 599 or type(encoded) is not str or type(headers) is not list:
             raise BrowserError("The browser page read returned an invalid result.")
-        if len(encoded) > MAX_BASE64_RESPONSE_CHARACTERS:
+        if len(encoded) > max_base64_response_characters:
             raise BrowserError("Encoded browser response exceeds its size limit.")
         body = base64.b64decode(encoded, validate=True)
-        if len(body) > MAX_RESPONSE_BODY_BYTES:
+        if len(body) > max_response_body_bytes:
             raise BrowserError("Browser response exceeds the 8 MiB limit.")
         if any(type(pair) is not list or len(pair) != 2 or any(type(value) is not str for value in pair) for pair in headers):
             raise BrowserError("The browser page read returned invalid response headers.")
@@ -677,7 +731,14 @@ class BrowserLoginTransport(httpx.BaseTransport):
             self._request_connection.pump(timeout=BROWSER_EVENT_POLL_SECONDS)
         raise BrowserError("Browser endpoint request timed out. Check the service before retrying.")
 
-    def handle_request(self, request: httpx.Request) -> httpx.Response:
+    def handle_request(
+        self,
+        request: httpx.Request,
+        *,
+        max_response_body_bytes: int = MAX_RESPONSE_BODY_BYTES,
+        request_timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
+        max_base64_response_characters: int = MAX_BASE64_RESPONSE_CHARACTERS,
+    ) -> httpx.Response:
         """Send one scoped read from its signed-in page or preserve the confirmed write path.
 
         Reads use normal Fetch/CORS policy without a navigation fallback. Aborted
@@ -686,6 +747,9 @@ class BrowserLoginTransport(httpx.BaseTransport):
 
         Args:
             request: HTTPX request to check against the transport's permitted method, origin and operation.
+            max_response_body_bytes: Maximum permitted response body size in bytes.
+            request_timeout_seconds: Timeout for an HTTP request in seconds.
+            max_base64_response_characters: Maximum number of characters in a browser fetch response.
         """
         request_body_bytes = self._validate_request(request)
         self._next_request = None
@@ -701,10 +765,16 @@ class BrowserLoginTransport(httpx.BaseTransport):
                     raise BrowserError("Application-owned reads require the exact configured endpoint.")
                 if not self._is_page_read(request, request_body_bytes):
                     raise BrowserError("Application-owned reads permit parameterless GraphQL queries only.")
-                page_read = NativePageRead(self._session, request, request_body_bytes, self._login_origin, REQUEST_TIMEOUT_SECONDS, MAX_RESPONSE_BODY_BYTES)
+                page_read = NativePageRead(self._session, request, request_body_bytes, self._login_origin, request_timeout_seconds, max_response_body_bytes)
                 return page_read.read()
             if self._is_page_read(request, request_body_bytes):
-                response = self._fetch_page_read(request, request_body_bytes)
+                response = self._fetch_page_read(
+                    request,
+                    request_body_bytes,
+                    request_timeout_seconds=request_timeout_seconds,
+                    max_response_body_bytes=max_response_body_bytes,
+                    max_base64_response_characters=max_base64_response_characters,
+                )
                 if response.is_success:
                     self._next_request = self._after_success
                 self._after_success = None
@@ -716,7 +786,7 @@ class BrowserLoginTransport(httpx.BaseTransport):
                 self._target.goto(
                     canonical(request.url),
                     wait_until="commit",
-                    timeout=REQUEST_TIMEOUT_SECONDS * 1000,
+                    timeout=request_timeout_seconds * 1000,
                 )
             except Exception:
                 # Aborting the intercepted response intentionally cancels page

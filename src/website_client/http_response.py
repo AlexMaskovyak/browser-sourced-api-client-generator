@@ -7,6 +7,8 @@ import httpx
 # These describe the encoded transfer. HTTPX computes the length of the supplied body.
 WIRE_BODY_HEADERS = frozenset({"content-encoding", "transfer-encoding", "content-length"})
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+AUTHENTICATION_REQUIRED = "authentication_required"
+LOGIN_REQUIRED_MESSAGE = "Run the installed client's login command."
 
 
 class ResponseTooLarge(RuntimeError):

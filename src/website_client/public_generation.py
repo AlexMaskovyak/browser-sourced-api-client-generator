@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from string import Template
@@ -46,7 +47,9 @@ def template(filename, **values):
     return Template((TEMPLATES / filename).read_text()).substitute(values)
 
 
-def describe_operation(project: GeneratedProject, path: str, identifier: str, parameters: list[dict[str, Any]]) -> PublicOperation | None:
+def describe_operation(
+    project: GeneratedProject, path: str, identifier: str, parameters: list[dict[str, Any]], *, scalar_types: Mapping[str, str] = SCALAR_TYPES
+) -> PublicOperation | None:
     """Map a supported scalar-query operation to verified SDK names, or return None.
 
     Args:
@@ -54,10 +57,11 @@ def describe_operation(project: GeneratedProject, path: str, identifier: str, pa
         path: Recorded API route for this GET.
         identifier: Name of the generated SDK operation.
         parameters: OpenAPI parameter descriptions for the route.
+        scalar_types: Python annotation text keyed by OpenAPI scalar type.
     """
     if not identifier.isidentifier() or identifier.startswith("_") or identifier in {"login", "close"}:
         return None
-    if any(parameter.get("in") != "query" or parameter.get("schema", {}).get("type") not in SCALAR_TYPES for parameter in parameters):
+    if any(parameter.get("in") != "query" or parameter.get("schema", {}).get("type") not in scalar_types for parameter in parameters):
         return None
     module = project.operations[identifier]["module"]
     module_path = (project.directory / Path(*module.split("."))).with_suffix(".py")
@@ -211,13 +215,14 @@ def render_method(operation: PublicOperation) -> str:
     )
 
 
-def render_parameter(parameter: Parameter) -> str:
+def render_parameter(parameter: Parameter, *, scalar_types: Mapping[str, str] = SCALAR_TYPES) -> str:
     """Declare one scalar argument, preserving omission for optional values.
 
     Args:
         parameter: Verified mapping from an API query parameter to its Python argument.
+        scalar_types: Python annotation text keyed by OpenAPI scalar type.
     """
-    annotation = SCALAR_TYPES[parameter.type]
+    annotation = scalar_types[parameter.type]
     default = "" if parameter.required else " | _ArgumentUnset = _OMITTED"
     return f"{parameter.python}: {annotation}{default}"
 

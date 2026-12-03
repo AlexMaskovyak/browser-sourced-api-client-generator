@@ -2,6 +2,7 @@
 
 import gzip
 import json
+from pathlib import Path
 from string import Template
 from urllib.parse import parse_qs, urlsplit
 
@@ -27,32 +28,40 @@ class MessageRequestHandler(SiteRequestHandler):
         else:
             self.send_json({"error": "Not found"}, 404)
 
-    def do_GET(self) -> None:
-        """Dispatch message reads, dashboard assets and sign-in pages for the fixture."""
+    def do_GET(self, *, site_pages: Path = SITE_PAGES) -> None:
+        """Dispatch message reads, dashboard assets and sign-in pages for the fixture.
+
+        Args:
+            site_pages: Directory holding the synthetic website's HTML and scripts.
+        """
         target = urlsplit(self.path)
         if target.path == self.site.message_path:
             message_id = parse_qs(target.query).get(self.site.query_parameter, [None])[0]
             self.serve_message(message_id)
         elif target.path == "/app":
-            self.serve_dashboard()
+            self.serve_dashboard(site_pages=site_pages)
         elif target.path in {"/login", "/mfa"}:
-            self.send_html((SITE_PAGES / f"{target.path[1:]}.html").read_text())
+            self.send_html((site_pages / f"{target.path[1:]}.html").read_text())
         elif target.path == "/assets/messages.js":
             self.send_response(200)
             self.send_header("Content-Type", "text/javascript")
             self.end_headers()
-            self.wfile.write((SITE_PAGES / "messages.js").read_bytes())
+            self.wfile.write((site_pages / "messages.js").read_bytes())
         elif target.path == "/favicon.ico":
             self.send_response(204)
             self.end_headers()
         else:
             self.send_json({"error": "Not found"}, 404)
 
-    def serve_dashboard(self) -> None:
-        """Serve and count an authenticated dashboard view, or redirect to sign-in."""
+    def serve_dashboard(self, *, site_pages: Path = SITE_PAGES) -> None:
+        """Serve and count an authenticated dashboard view, or redirect to sign-in.
+
+        Args:
+            site_pages: Directory holding the synthetic website's HTML and scripts.
+        """
         if self.authenticated:
             self.site.counts["app"] += 1
-            dashboard = Template((SITE_PAGES / "dashboard.html").read_text())
+            dashboard = Template((site_pages / "dashboard.html").read_text())
             html = dashboard.substitute(query_parameter=self.site.query_parameter, message_path=self.site.message_path)
             self.send_html(html)
         else:
