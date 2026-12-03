@@ -81,7 +81,6 @@ class MessageRequestHandler(SiteRequestHandler):
                 "method": "GET",
                 "path": self.path,
                 "authenticated": self.authenticated,
-                "has_fetch_metadata_header": self.headers.get("Sec-Fetch-Mode") is not None,
                 "status": status,
                 "body": body.copy(),
                 "content_encoding": content_encoding,

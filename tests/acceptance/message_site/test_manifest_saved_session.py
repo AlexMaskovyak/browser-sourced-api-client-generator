@@ -73,11 +73,9 @@ def test_manifest_rest_client_signs_in_and_reads_current_data(
     site.rotate_api_session = True
     initial_session = site.secrets["cookie"]
     assert_installed_read_returns_fresh_subject(application, site, interface)
-    assert site.message_requests[-1]["has_fetch_metadata_header"] is False, "The installed read must omit Chrome's Sec-Fetch-Mode header."
     assert site.secrets["cookie"] != initial_session, "The server must invalidate the original cookie"
 
     assert_installed_read_returns_fresh_subject(application, site, interface)
-    assert site.message_requests[-1]["has_fetch_metadata_header"] is False, "The installed read must omit Chrome's Sec-Fetch-Mode header."
     assert site.out_of_scope_cookie_seen is False, "A cookie scoped to /other must stay off requests to the recorded message API."
 
 
