@@ -4,14 +4,40 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Sequence
 
 from .browser import BrowserError, BrowserSession, origin
 from .capture import NetworkCapture
 from .discovery import DEFAULT_MAX_ENTRIES, MAX_CAPTURE_ENTRIES, import_har, new_output, publish
+from .exploration import DEFAULT_EXPLORE_SECONDS, DEFAULT_MAX_ACTIONS, DEFAULT_MAX_DEPTH, DEFAULT_MAX_PAGES
+from .self_discovery import DEFAULT_MAX_PROBES, DEFAULT_OBSERVE_SECONDS
 
 
-def main(args=None):
-    """Parse website discovery and offline pipeline commands and dispatch the selected workflow."""
+def main(
+    args: Sequence[str] | None = None,
+    *,
+    default_explore_seconds: int = DEFAULT_EXPLORE_SECONDS,
+    default_max_actions: int = DEFAULT_MAX_ACTIONS,
+    default_max_depth: int = DEFAULT_MAX_DEPTH,
+    default_max_entries: int = DEFAULT_MAX_ENTRIES,
+    default_max_pages: int = DEFAULT_MAX_PAGES,
+    default_max_probes: int = DEFAULT_MAX_PROBES,
+    default_observe_seconds: int = DEFAULT_OBSERVE_SECONDS,
+    max_capture_entries: int = MAX_CAPTURE_ENTRIES,
+) -> int:
+    """Parse website discovery and offline pipeline commands and dispatch the selected workflow.
+
+    Args:
+        args: Command arguments without the program name. Omit to read the process arguments.
+        default_explore_seconds: Default exploration duration in seconds.
+        default_max_actions: Default maximum number of exploration actions.
+        default_max_depth: Default maximum link depth for exploration.
+        default_max_entries: Default number of requests to retain in a capture.
+        default_max_pages: Default maximum number of pages to explore.
+        default_max_probes: Default maximum number of schema probes.
+        default_observe_seconds: Default time in seconds to observe a page.
+        max_capture_entries: Upper limit on requests retained in a capture.
+    """
     parser = argparse.ArgumentParser(
         prog="website-client",
         description="Discover website endpoints from a logged-in browser or existing HAR; generate Python clients from standard definitions.",
@@ -50,7 +76,7 @@ def main(args=None):
     discover.add_argument(
         "--max-entries",
         type=int,
-        default=DEFAULT_MAX_ENTRIES,
+        default=default_max_entries,
         help="Maximum retained requests, 1 to 10000 (default 1000).",
     )
     discover.add_argument("--browser", choices=["chrome", "chromium"])
@@ -167,16 +193,16 @@ def main(args=None):
         if options.command == "discover":
             exploration_options = None
             if options.explore:
-                from .exploration import DEFAULT_EXPLORE_SECONDS, DEFAULT_MAX_ACTIONS, DEFAULT_MAX_DEPTH, DEFAULT_MAX_PAGES, SiteExplorer, validate_exploration
+                from .exploration import SiteExplorer, validate_exploration
 
                 if options.observe_seconds is not None:
                     raise BrowserError("--observe-seconds is for the starting-page --auto scan. Use --explore-seconds for exploration.")
                 options.auto = True
                 exploration_options = {
-                    "max_pages": options.max_pages if options.max_pages is not None else DEFAULT_MAX_PAGES,
-                    "max_actions": options.max_actions if options.max_actions is not None else DEFAULT_MAX_ACTIONS,
-                    "max_depth": options.max_depth if options.max_depth is not None else DEFAULT_MAX_DEPTH,
-                    "duration_seconds": options.explore_seconds if options.explore_seconds is not None else DEFAULT_EXPLORE_SECONDS,
+                    "max_pages": options.max_pages if options.max_pages is not None else default_max_pages,
+                    "max_actions": options.max_actions if options.max_actions is not None else default_max_actions,
+                    "max_depth": options.max_depth if options.max_depth is not None else default_max_depth,
+                    "duration_seconds": options.explore_seconds if options.explore_seconds is not None else default_explore_seconds,
                 }
                 validate_exploration(**exploration_options)
             elif any(
@@ -191,17 +217,17 @@ def main(args=None):
                 raise BrowserError("Page, action, depth and exploration time options require --explore.")
             output = new_output(options.output)
             automatic_report = None
-            if not 1 <= options.max_entries <= MAX_CAPTURE_ENTRIES:
+            if not 1 <= options.max_entries <= max_capture_entries:
                 raise BrowserError("--max-entries must be between 1 and 10000.")
             if options.auto and options.har:
                 raise BrowserError("--auto requires --url; HAR import stays offline.")
             if not options.auto and (options.max_probes is not None or options.observe_seconds is not None or options.graphql_endpoint):
                 raise BrowserError("Probe and observation options require --auto.")
             if options.auto:
-                from .self_discovery import DEFAULT_MAX_PROBES, DEFAULT_OBSERVE_SECONDS, DiscoveryObserver, SelfDiscovery, validate_settings
+                from .self_discovery import DiscoveryObserver, SelfDiscovery, validate_settings
 
-                max_probes = options.max_probes if options.max_probes is not None else DEFAULT_MAX_PROBES
-                observe_seconds = options.observe_seconds if options.observe_seconds is not None else DEFAULT_OBSERVE_SECONDS
+                max_probes = options.max_probes if options.max_probes is not None else default_max_probes
+                observe_seconds = options.observe_seconds if options.observe_seconds is not None else default_observe_seconds
                 validate_settings(max_probes, observe_seconds, options.graphql_endpoint)
                 observer = DiscoveryObserver(options.url)
             if options.har:
@@ -246,7 +272,7 @@ def main(args=None):
                         result = NetworkCapture(session, options.max_entries).run()
             if not result.entries:
                 raise BrowserError("No eligible requests were found. Reload and browse after capture starts, or check the HAR source.")
-            files = result.files("har" if options.har else "browser")
+            files = result.files("har" if options.har else "browser", sign_in_url=options.url)
             if automatic_report is not None:
                 files["self-discovery.json"] = json.dumps(automatic_report, indent=2) + "\n"
             if automatic_report is not None and "exploration" in automatic_report:

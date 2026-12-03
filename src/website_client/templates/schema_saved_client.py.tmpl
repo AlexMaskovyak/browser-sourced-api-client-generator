@@ -1,0 +1,78 @@
+"""Reuse the saved session while keeping the generated GraphQL response models."""
+
+import json
+from importlib.resources import files
+from os import PathLike
+from typing import Any
+
+import httpx
+from pydantic_core import to_jsonable_python
+
+from .base_client import HttpClient, Response
+from .client import Client as SchemaClient
+from .operation_runtime import OperationClient
+
+
+class SavedReads(OperationClient):
+    """Execute recorded queries with their captured HTTP conventions."""
+
+
+class Client(SchemaClient):
+    """Call generated methods using a saved session or an explicit API address."""
+
+    def __init__(
+        self,
+        url: str | None = None,
+        headers: dict[str, str] | None = None,
+        http_client: HttpClient | None = None,
+        *,
+        profile: str | PathLike[str] | None = None,
+    ) -> None:
+        """Use the recorded endpoint when the caller supplies no connection settings.
+
+        Args:
+            url: Explicit API address. Omit to use the recorded address and saved session.
+            headers: Headers for an explicitly supplied API address.
+            http_client: HTTP client to use with an explicitly supplied API address.
+            profile: Private saved-session directory. Omit to use the configured profile.
+        """
+        self._saved_reads = None
+        self._schema_queries = {}
+        if url is None:
+            if headers is not None or http_client is not None:
+                raise ValueError("Supply the service URL when overriding connection settings.")
+            self._saved_reads = SavedReads(profile=profile)
+            self._schema_queries = json.loads(files(__package__).joinpath("_public.json").read_text())["schemaQueries"]
+            url = self._saved_reads.url
+            http_client = self._saved_reads.http_client
+        super().__init__(url=url, headers=headers, http_client=http_client)
+
+    def execute(
+        self,
+        query: str,
+        operation_name: str | None = None,
+        variables: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> Response:
+        """Execute a request on behalf of a generated method.
+
+        Args:
+            query: The request document. A saved session accepts generated reads.
+            operation_name: Name of the operation to run.
+            variables: Input values keyed by their server-side names.
+            **kwargs: Additional SDK request options for an explicit API address.
+
+        Returns:
+            The response used by the generated method to build its typed result.
+        """
+        if self._saved_reads is None:
+            return super().execute(query, operation_name, variables, **kwargs)
+        if self._schema_queries.get(operation_name) != query or not isinstance(query, str):
+            raise ValueError("The saved session supports only the generated read methods.")
+        if kwargs:
+            raise ValueError("Supply the service URL when overriding request options.")
+        processed = to_jsonable_python(self._convert_dict_to_json_serializable(variables or {}))
+        operation = self._saved_reads._operations[operation_name].operation
+        arguments = {variable.parameter: processed[variable.name] for variable in operation.variables if variable.name in processed}
+        data = self._saved_reads._execute(operation_name, arguments)
+        return httpx.Response(200, json={"data": data})

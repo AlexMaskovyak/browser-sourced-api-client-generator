@@ -249,3 +249,22 @@ def test_discovery_manifest_preserves_schemas_and_frontend_documents_beyond_har(
     assert normalize_bundle(bundle)["services"][0]["status"] == "blocked"
     normalized = normalize_bundle(bundle, bind_operations=[service["id"] + "=operations-0001.graphql"])
     assert normalized["services"][0]["status"] == "ready"
+
+
+def test_browser_sign_in_is_tied_to_an_observed_operation() -> None:
+    """A same-origin health request does not associate an unrelated API with a browser session."""
+    from website_client.bundle_capture import capture_manifest, captured_website
+    from website_client.discovery_manifest.records import Protocol, Service
+
+    website = "https://portal.example.test/dashboard"
+    service = Service.create(Protocol.OPENAPI, "https://api.example.test")
+    discovery = Discovery()
+    discovery.add(
+        {
+            "request": {"url": "https://api.example.test/status.json", "method": "GET"},
+            "response": {"status": 200, "content": {"mimeType": "application/json", "text": '{"status":"ok"}'}},
+        }
+    )
+    manifest = capture_manifest(discovery, discovery.files("browser", sign_in_url=website))
+    assert captured_website(manifest, service, openapi_paths={"/record": {"get": {}}}) is None
+    assert captured_website(manifest, service, openapi_paths={"/status.json": {"get": {}}}) == website

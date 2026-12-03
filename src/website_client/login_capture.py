@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from .browser import BrowserError, origin
@@ -13,9 +13,7 @@ from .capture import NetworkCapture
 from .definitions import openapi_document
 from .discovery import Discovery, route, safe_query
 from .har_inference import infer_har
-from .operation_contracts import method_name
-
-OPERATION_SUFFIX_HEX_CHARACTERS = 8
+from .openapi_generation import inferred_read_name
 
 
 @dataclass(frozen=True)
@@ -124,19 +122,20 @@ def _literal_read(url):
         return False
 
 
-def _public_definition(definition):
-    """Give inferred GETs deterministic route names and preserve query wire names."""
+def _public_definition(definition: dict[str, Any]) -> dict[str, Any]:
+    """Give inferred GETs deterministic route names and preserve query wire names.
+
+    Args:
+        definition: Inferred OpenAPI document to update and validate.
+    """
     paths = {}
-    operation_names = {}
+    operation_names = set()
     for path, item in sorted(definition.get("paths", {}).items()):
         operation = item.get("get")
         if not isinstance(operation, dict) or "{" in path:
             continue
-        base_name = method_name("get_" + re.sub(r"[^a-zA-Z0-9_]+", "_", path).strip("_"))
-        name = base_name
-        if name in operation_names:
-            name += "_" + hashlib.sha256(("GET " + path).encode()).hexdigest()[:OPERATION_SUFFIX_HEX_CHARACTERS]
-        operation_names[name] = path
+        name = inferred_read_name(path, operation_names)
+        operation_names.add(name)
         operation["operationId"] = name
         for parameter in item.get("parameters", []) + operation.get("parameters", []):
             if parameter.get("in") == "query":
