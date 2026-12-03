@@ -1,10 +1,12 @@
 """Build the portable handoff from discovery's evidence and exported files."""
 
 import json
+import re
+from collections.abc import Collection, Mapping
 from dataclasses import replace
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
-from .browser import BrowserError
+from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
 from .discovery_manifest import observed_endpoint, sha256
 from .discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Protocol, Service, Source
@@ -123,3 +125,72 @@ def capture_manifest(discovery, files) -> Manifest:
 def capture_bundle(discovery, files):
     """JSON compatibility adapter for older capture consumers."""
     return capture_manifest(discovery, files).to_dict()
+
+
+def captured_website(manifest: Manifest, service: Service, *, openapi_paths: Mapping[str, Collection[str]] | tuple[()] = ()) -> str | None:
+    """Return the sign-in address only from reports that observed the selected service.
+
+    Args:
+        manifest: Capture manifest containing discovery reports.
+        service: Selected API service whose observed website is needed.
+        openapi_paths: Declared paths indexed by path, with the HTTP methods under each path.
+    """
+    websites = []
+    for document in manifest.artifacts:
+        if document.kind is not Kind.REPORT or document.name != "discovery.json":
+            continue
+        try:
+            report = json.loads(document.content)
+        except Exception:
+            continue
+        if not isinstance(report, dict) or report.get("source") != "browser":
+            continue
+        endpoints = report.get("endpoints")
+        if not isinstance(endpoints, list) or not any(observed_service(endpoint, service, openapi_paths) for endpoint in endpoints):
+            continue
+        website = report.get("website")
+        if not isinstance(website, str):
+            return None
+        try:
+            origin(website)
+        except BrowserError:
+            return None
+        websites.append(urlsplit(website)._replace(query="").geturl())
+    if not websites or any(value != websites[0] for value in websites):
+        return None
+    return websites[0]
+
+
+def observed_service(endpoint: object, service: Service, openapi_paths: Mapping[str, Collection[str]] | tuple[()]) -> bool:
+    """Match a captured request against the selected API address and protocol.
+
+    Args:
+        endpoint: One decoded discovery report entry, before checking its shape.
+        service: Selected API endpoint and protocol to match.
+        openapi_paths: Declared paths indexed by path, with the HTTP methods under each path.
+    """
+    if not isinstance(endpoint, dict):
+        return False
+    recorded_origin = endpoint.get("origin")
+    recorded_path = endpoint.get("path")
+    if not isinstance(recorded_origin, str) or not isinstance(recorded_path, str) or not recorded_path.startswith("/"):
+        return False
+    try:
+        if origin(recorded_origin) != origin(service.endpoint):
+            return False
+    except BrowserError:
+        return False
+    service_path = urlsplit(service.endpoint).path or "/"
+    if service.protocol is Protocol.GRAPHQL:
+        return bool(endpoint.get("graphql")) and recorded_path == service_path
+    if endpoint.get("graphql") or endpoint.get("graphqlUnmodeled") or not openapi_paths:
+        return False
+
+    recorded_method = str(endpoint.get("method", "")).lower()
+    path_parameter = re.compile(r"\{[^/{}]+\}")
+    captured_template = path_parameter.sub("{}", recorded_path)
+    api_base_path = service_path.rstrip("/")
+    return any(
+        recorded_method in methods and path_parameter.sub("{}", api_base_path + declared_path) == captured_template
+        for declared_path, methods in openapi_paths.items()
+    )

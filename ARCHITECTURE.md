@@ -202,3 +202,111 @@ The discovery report records which standard JSON fields the site used and their 
 Saved sanitized GraphQL POST bodies use compact UTF-8 JSON, matching ordinary browser `JSON.stringify` requests and the installed transport. Redaction still removes captured variable values, comments and extra fields. The saved body does not preserve arbitrary original JSON formatting.
 
 The runtime validates these field names before sending the request. Schema-backed clients use Ariadne Codegen’s request builder.
+
+## Browser-backed reads
+
+For browser-login reads, the signed-in document supplies the request context. The transport first validates the actual frame origin against the approved application origin. It then executes a normal fetch from a browser-isolated world tied to that document, without using replaceable page globals or setting browser-managed headers. Cross-origin credentialed responses require the server's ordinary CORS permission. Content-security restrictions and redirects remain browser-enforced; a denial has no navigation or direct-HTTP fallback.
+
+The transport uses known generated HTTP/GraphQL metadata before inspecting a body. Ordinary REST fields named `query` or `operationName` remain HTTP inputs. For GraphQL, it validates the selected parsed operation rather than treating every POST as a write; invalid, ambiguous or oversized GraphQL documents fail without a navigation fallback. Existing mutation confirmations remain in generated methods and CLI validation. One selected read consumes the existing request permission; a successful documented download query may permit its exact PDF GET. Request bytes, decoded response bytes and elapsed time remain bounded. Generated runtimes package the JavaScript source alongside Python, while upstream SDKs retain serialization and response models. Browser closure or document navigation aborts the read without retry, and a borrowed session remains owned by its caller.
+
+Schema discovery runs after exploration replaces active application pages with a blank tab, stopping page timers and business actions. Its repository-only probe adapter uses the existing separate-target request mechanism for a selected definition GET or the fixed introspection POST. It checks the exact endpoint, method and body before sending. Generated packages do not contain this adapter, and a failed page read never selects it as a fallback.
+
+## Existing Chrome attachment
+
+Chrome remains the owner of its user-data directory, browser contexts, pages and
+credentials. The caller explicitly supplies that directory and the HTTPS login
+origin. The runtime reads only `DevToolsActivePort`, validates its port and browser
+socket path, and connects on `127.0.0.1` without applying Playwright context defaults.
+Exactly one existing page must match the login origin, including its effective
+port. Missing or ambiguous pages fail without opening or navigating anything.
+
+The attachment owns only its Playwright driver and page-specific protocol session.
+It installs the existing network header observer before returning. The user then
+performs the website's native read, allowing selected origin-scoped request headers
+to be retained only in memory. No credential-store or page-storage extraction is
+used. A generated read uses the existing document validation, isolated-world fetch,
+CORS, redirect policy, byte limits and one-request permission. Attached writes fail
+before the navigation-based write path. Cleanup detaches the page protocol session
+and stops the local driver; it never closes the browser, context or page. Connection
+failure and cancellation use that same cleanup path. Recovery requires correcting
+Chrome permission or tab selection and making a new explicit attachment.
+
+## Optional application-owned reads in an attached tab
+
+`attach(..., read_from_page=True)` uses the already-open application view as the
+request sender. The generated method still owns serialization and response models.
+Chrome and the application own all authentication and selected-profile state. This
+mode installs no authentication-header observer and never copies or supplies the
+application's request headers.
+
+Each parameterless GraphQL query installs a temporary network listener before a
+GET navigation to the selected document's current HTTPS URL. It does not reload a
+possibly POST-created document. Requests must belong to that main frame and its
+new document, and match the generated endpoint, method and full JSON body. The
+configured base endpoint may accept the generated `operationName` query parameter
+only when it matches the JSON body; no other URL change is authorized. Response
+capture waits for network completion and rejects redirects, service-worker or
+browser-cache responses, failure status and oversized bytes. Earlier responses and
+HTML or rendered page contents cannot supply a result. Cleanup removes the listener
+without closing Chrome or changing profile selection. Failure never retries or
+switches to a generated fetch.
+
+A refresh can send other application requests and background traffic. This mode
+observes that traffic without replaying, cancelling or changing it. It cannot make
+an application refresh read-only or ensure that a site issues the desired query.
+Use it only on a view whose ordinary refresh is appropriate. Wrong views time out
+with an explicit no-match error; failed matching responses stop promptly. The
+application must preserve the intended profile across GET navigation. Caller
+arguments, mutations, downloads and cached-only views are outside this mode.
+
+## Low-level browser attachment transport
+
+`BrowserSessionHandoff.capture` attaches to the existing signed-in Chrome tab.
+It observes a fresh, successful native request for one parameterless GraphQL
+query and reads only that request's headers. It checks the exact HTTPS URL and
+request body, then detaches from Chrome. In-memory session state includes the
+cookie and application context from the matched request. The handoff never
+writes that state to a generated package or session file.
+
+The generated Python method sends its request through the returned HTTPX
+transport. The transport uses Python HTTP with TLS verification and consumes
+the handoff on the first matching request. A different URL or body is rejected.
+The transport follows no redirects and permits no retry. A new capture is
+required for another read or after the service expires the session.
+
+This lower-level transport is available for callers that explicitly construct
+and inject a transport. The generated CLI and default Python client use the
+saved-session workflow below.
+
+The Chrome connection maps failed control commands to fixed, safe reasons.
+The installed handoff can report the command and reason before Python sends
+the API request. It does not retain or print the underlying browser diagnostic.
+
+## Saved request headers for captured reads
+
+Browser discovery writes the starting sign-in URL into the report at export.
+The recorder gets the API endpoint from the observed request. The website owns
+the session, including the headers it sends during sign-in. During explicit
+login, Chrome observes supported headers on ordinary requests from the
+recorded website to the recorded API endpoint. It closes after the user
+confirms sign-in.
+
+Generation uses the sign-in URL for Chrome and the selected service address for
+reads. The installed client looks up the profile by sign-in origin. Request
+builders and response models remain owned by the selected SDK generator. The
+runtime sends requests over HTTPS to the selected address, without redirect
+or retry. Imports without browser sign-in provenance take an explicit address
+and runtime credentials.
+
+The saved-session runtime loads the profile into an HTTPX cookie jar and sends
+the request directly. The jar checks host, path, Secure and expiration rules
+and applies the server's cookie updates. A successful read saves the renewed
+cookies under the existing profile lock, preserving other profile state.
+
+The profile store writes the observed values and scoped cookies atomically,
+outside the generated package. The read transport can use saved headers only
+for the recorded HTTPS endpoint. Cookie domain matching remains independent of
+header scope. A caller-provided endpoint or transport does not use the saved
+headers. The API owns the current records and decides whether the session is
+valid. Each read attempts the request once without following redirects. A
+rejected or expired session requires another explicit login.

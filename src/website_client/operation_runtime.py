@@ -2,30 +2,46 @@
 
 import json
 import re
+from contextlib import closing
 from dataclasses import dataclass
 from functools import cache
 from importlib.resources import files
-from types import MappingProxyType
-from typing import Any
+from os import PathLike
+from types import MappingProxyType, TracebackType
+from typing import Any, Self
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
 
-from .operation_contracts import MAX_DOCUMENT_BYTES, Operation, compile_operations, validate_variables
+from .http_response import AUTHENTICATION_REQUIRED, LOGIN_REQUIRED_MESSAGE, read_decoded_response_body
+from .operation_contracts import Operation, compile_operations, validate_variables
 
 REQUEST_TIMEOUT_SECONDS = 30
 DEFAULT_POST_FIELDS = ("operationName", "query", "variables")
 
-UNSET = object()
+
+class Unset:
+    """Represent an omitted variable separately from an explicit null."""
+
+
+UNSET = Unset()
 
 
 class OperationError(RuntimeError):
     """Safe diagnostics without server messages, bodies or credential values."""
 
-    def __init__(self, message, *, http_status=None):
-        """Keep the supplied safe message and optional HTTP status for caller inspection."""
+    def __init__(self, message: str, *, http_status: int | None = None, code: str | None = None) -> None:
+        """Keep the supplied safe message and optional HTTP status for caller inspection.
+
+        Args:
+            message: Safe error text to display.
+            http_status: Status from the API response, if received.
+            code: Stable error code for callers, if available.
+        """
         super().__init__(message)
         self.http_status = http_status
+        self.code = code
+        self.diagnostic = code or message
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,26 +167,55 @@ def validate_arguments(package, name, arguments):
     return validate_variables(contracts(package)[name].operation, arguments)
 
 
+@dataclass(frozen=True)
+class _SavedSession:
+    """Recorded sign-in website, API endpoint and optional profile directory."""
+
+    website: str
+    endpoint: str
+    profile: str | PathLike[str] | None
+
+
 class OperationClient:
     """Send captured operations with HTTPX, optionally using an injected transport.
-
-    Args:
-        url: Exact GraphQL endpoint. HTTPS is required except on localhost.
-        headers: Temporary request headers. Callers supply authentication at runtime.
-        http_client: An existing HTTPX client, optionally backed by browser login.
-            The caller owns and closes this client. If omitted, this class creates
-            and owns an HTTPX client with redirects disabled and a 30-second timeout.
-        allow_writes: Explicit permission to execute mutation methods. Defaults false.
 
     Use as a context manager or call close(). This class owns no accounting state
     and never retries automatically. An injected HTTP client must also disable
     retries in its transport when uncertain writes must not be repeated.
     """
 
-    def __init__(self, url: str, headers=None, http_client=None, *, allow_writes=False):
-        """Validate endpoint and write permission, then load contracts and select the HTTP client."""
+    def __init__(
+        self,
+        url: str | None = None,
+        headers: httpx.Headers | dict[str, str] | None = None,
+        http_client: httpx.Client | None = None,
+        *,
+        allow_writes: bool = False,
+        profile: str | PathLike[str] | None = None,
+        request_timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
+    ) -> None:
+        """Use the recorded API and saved session or explicitly configure the connection.
+
+        Args:
+            url: API endpoint override. Omit to use the recorded endpoint.
+            headers: Headers supplied by the caller for the API request.
+            http_client: Existing HTTPX client. Its caller retains ownership.
+            allow_writes: Permit mutation methods when explicitly set to True.
+            profile: Private saved-session directory. Used only when no explicit connection settings are supplied.
+            request_timeout_seconds: Timeout for an HTTP request in seconds.
+        """
         if type(allow_writes) is not bool:
             raise ValueError("Input must use a boolean write permission.")
+        package = type(self).__module__.rpartition(".")[0]
+        recorded_session = None
+        if url is None:
+            recorded_session = _recorded_session(package, profile)
+            url = recorded_session.endpoint
+
+        # The recorded address is a default. Explicit connection settings
+        # bypass the private credentials, even when they use that address.
+        self._saved_session = recorded_session if headers is None and http_client is None else None
+
         parsed = urlsplit(url)
         local = parsed.scheme == "http" and parsed.hostname in {
             "localhost",
@@ -182,77 +227,119 @@ class OperationClient:
         self.url = url
         self.headers = dict(headers or {})
         self.allow_writes = allow_writes
-        self.http_client = http_client or httpx.Client(headers=self.headers, follow_redirects=False, timeout=REQUEST_TIMEOUT_SECONDS)
+        self._request_timeout_seconds = request_timeout_seconds
+        self._operations = contracts(package)
+        self.http_client = http_client or httpx.Client(headers=self.headers, follow_redirects=False, timeout=request_timeout_seconds)
         self._owns_client = http_client is None
-        self._operations = contracts(type(self).__module__.rpartition(".")[0])
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         """Return this client for use inside a context that closes owned connections."""
         return self
 
-    def __exit__(self, *_args):
-        """Close owned connections when leaving the context, allowing errors to propagate."""
+    def __exit__(self, *exception_info: type[BaseException] | BaseException | TracebackType | None) -> None:
+        """Close owned connections when leaving the context.
+
+        Args:
+            *exception_info: Exception type, value, and traceback from the context manager.
+        """
         self.close()
 
-    def close(self):
+    def close(self) -> None:
         """Close an internally created connection; leave injected clients open."""
         if self._owns_client:
             self.http_client.close()
 
-    def _execute(self, name: str, arguments: dict[str, Any]):
-        """Validate one operation, send it once and reject partial GraphQL results."""
-        bound = self._operations[name]
-        operation = bound.operation
+    def _execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any] | bytes:
+        """Validate one operation, send it once and reject partial GraphQL results.
+
+        Args:
+            name: Captured operation name.
+            arguments: Python argument names and values supplied by the caller.
+        """
+        request_contract = self._operations[name]
+        operation = request_contract.operation
         variables = validate_variables(operation, arguments)
-        if bound.download is not None:
-            bound.download.expected_url(self.url, variables)
+        if request_contract.download is not None:
+            request_contract.download.expected_url(self.url, variables)
         # Validate before any transport or browser activity. Missing values have
         # already been omitted by generated methods; explicit None stays null.
         if operation.write and not self.allow_writes:
             raise ValueError("This write requires allow_writes=True on the Python client.")
-        payload = {
+        operation_payload = {
             "operationName": name,
             "query": operation.document,
             "variables": variables,
         }
         url = self.url
-        if bound.operation_name_in_url:
+        if request_contract.operation_name_in_url:
             parts = urlsplit(url)
-            params = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "operationName"]
-            params.append(("operationName", name))
-            url = urlunsplit(parts._replace(query=urlencode(params)))
-        options = {"headers": self.headers, "follow_redirects": False}
-        if bound.method == "GET":
-            options["params"] = {
-                **payload,
+            query_parameters = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "operationName"]
+            query_parameters.append(("operationName", name))
+            url = urlunsplit(parts._replace(query=urlencode(query_parameters)))
+
+        request_options = {"headers": self.headers, "extensions": {"website_client_operation_kind": operation.kind}}
+        if request_contract.method == "GET":
+            request_options["params"] = {
+                **operation_payload,
                 "variables": json.dumps(variables, allow_nan=False),
             }
         else:
-            body = {field: payload[field] for field in bound.post_fields}
+            body = {field: operation_payload[field] for field in request_contract.post_fields}
             if variables and "variables" not in body:
                 body["variables"] = variables
-            options["json"] = body
-        with self.http_client.stream(bound.method, url, **options) as response:
-            if not 200 <= response.status_code < 300:
-                raise OperationError(
-                    "Endpoint returned a non-success status; no automatic retry occurred.",
-                    http_status=response.status_code,
-                )
+            request_options["json"] = body
 
-            response_bytes = read_response_bytes(response)
-            try:
-                response_payload = json.loads(response_bytes)
-            except Exception:
-                raise RuntimeError("Endpoint returned invalid JSON.") from None
+        request = self.http_client.build_request(request_contract.method, url, **request_options)
+        response_payload = self._send_request(request, operation.kind)
+
         if not isinstance(response_payload, dict) or response_payload.get("errors") or not isinstance(response_payload.get("data"), dict):
             raise RuntimeError("GraphQL response failed; partial results were not marked successful.")
         data = response_payload["data"]
-        if bound.download is None:
+        if request_contract.download is None:
             return data
-        return self._download(bound.download.response_url(self.url, data, variables))
+        return self._download(request_contract.download.response_url(self.url, data, variables))
 
-    def _download(self, destination):
-        """Fetch one validated selected-record PDF without redirects or retries."""
+    def _send_request(self, request: httpx.Request, operation_kind: str) -> object:
+        """Send through the selected connection and renew private cookies when used.
+
+        Args:
+            request: Fully serialized operation request.
+            operation_kind: Declared GraphQL operation kind used to scope saved headers.
+        """
+        session = self._saved_session
+        if session is None:
+            return read_graphql_response(self.http_client, request)
+
+        from .public_runtime import ProfileTransport, SavedSessionCookies
+        from .runtime_profile import ProfileStore, endpoint_route
+
+        if self.url != session.endpoint:
+            raise OperationError("request_outside_supported_scope")
+
+        store = ProfileStore(session.website, session.profile, api_endpoint=session.endpoint)
+        with store.locked():
+            request_route = endpoint_route(str(request.url))
+            recorded_route = endpoint_route(session.endpoint)
+            if operation_kind == "query" and request_route == recorded_route:
+                browser_storage, saved_headers = store.load_endpoint(session.endpoint)
+                request.headers.update(saved_headers)
+            else:
+                browser_storage = store.load()
+
+            cookies = SavedSessionCookies(browser_storage, session.endpoint)
+            transport = ProfileTransport(cookies, session.endpoint, allowed_methods=("GET", "POST"))
+            with httpx.Client(cookies=cookies.jar, transport=transport, follow_redirects=False, timeout=self._request_timeout_seconds) as client:
+                response_payload = read_graphql_response(client, request, uses_saved_session=True)
+            store.save(cookies.storage_state())
+
+        return response_payload
+
+    def _download(self, destination: str) -> bytes:
+        """Fetch one validated selected-record PDF without redirects or retries.
+
+        Args:
+            destination: Validated URL for the selected document.
+        """
         with self.http_client.stream("GET", destination, headers=self.headers, follow_redirects=False) as response:
             if not 200 <= response.status_code < 300:
                 raise OperationError("Download returned a non-success status; no automatic retry occurred.", http_status=response.status_code)
@@ -260,15 +347,50 @@ class OperationClient:
                 raise RuntimeError("Download did not return a complete PDF.")
             if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/pdf":
                 raise RuntimeError("Download did not return a PDF.")
-            return read_response_bytes(response)
+            return read_decoded_response_body(response)
 
 
-def read_response_bytes(response):
-    """Read decoded response bytes once within the shared 8 MiB memory limit."""
-    chunks, size_bytes = [], 0
-    for chunk in response.iter_bytes():
-        size_bytes += len(chunk)
-        if size_bytes > MAX_DOCUMENT_BYTES:
-            raise RuntimeError("Endpoint response exceeds the 8 MiB limit.")
-        chunks.append(chunk)
-    return b"".join(chunks)
+def _recorded_session(package: str, profile: str | PathLike[str] | None) -> _SavedSession:
+    """Read the connection recorded in a generated package.
+
+    Args:
+        package: Import name of the package that owns the operation metadata.
+        profile: Optional private session directory supplied by the caller.
+    """
+    public_file = files(package).joinpath("_public.json")
+    if not public_file.is_file():
+        raise ValueError("Supply the service URL when this package has no recorded website profile.")
+    connection = json.loads(public_file.read_text())
+    return _SavedSession(connection["website"], connection["endpoint"], profile)
+
+
+def read_graphql_response(
+    client: httpx.Client,
+    request: httpx.Request,
+    *,
+    uses_saved_session: bool = False,
+    authentication_required_code: str = AUTHENTICATION_REQUIRED,
+    login_required_message: str = LOGIN_REQUIRED_MESSAGE,
+) -> object:
+    """Read one GraphQL response and translate its HTTP or JSON failure.
+
+    Args:
+        client: HTTPX client that sends the request.
+        request: Fully serialized operation request.
+        uses_saved_session: Report a rejected private profile as a request to sign in.
+        authentication_required_code: Diagnostic code for a missing or expired private session.
+        login_required_message: Recovery text that tells the caller how to renew sign-in.
+    """
+    with closing(client.send(request, stream=True, follow_redirects=False)) as response:
+        status = response.status_code
+        if uses_saved_session and (status in {401, 403} or 300 <= status < 400):
+            raise OperationError(f"{authentication_required_code}: {login_required_message}", http_status=status, code=authentication_required_code)
+        if not 200 <= status < 300:
+            raise OperationError("Endpoint returned a non-success status; no automatic retry occurred.", http_status=status)
+
+        # The saved-session transport has already bounded and buffered the body.
+        response_bytes = response.content if uses_saved_session else read_decoded_response_body(response)
+    try:
+        return json.loads(response_bytes)
+    except (ValueError, RecursionError):
+        raise RuntimeError("Endpoint returned invalid JSON.") from None

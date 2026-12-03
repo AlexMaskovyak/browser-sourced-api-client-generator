@@ -497,11 +497,17 @@ class Discovery:
             + "\n"
         )
 
-    def files(self, source):
+    def files(self, source: str, *, sign_in_url: str | None = None, endpoint_id_hex_characters: int = ENDPOINT_ID_HEX_CHARACTERS) -> dict[str, str]:
         """Assemble sanitized HAR, inferred REST schemas, real definitions and coverage reporting.
 
         Keep GraphQL documents individually and combine them only when named definitions
-        do not conflict; inferred shapes never claim complete or live-verified coverage.
+        do not conflict. Inferred shapes describe the traffic observed during capture.
+
+        Args:
+            source: Capture source recorded in the report, such as browser or har.
+            sign_in_url: Browser starting URL saved for later interactive sign-in.
+                The observed requests supply the API endpoints.
+            endpoint_id_hex_characters: Number of hexadecimal characters in a generated endpoint ID.
         """
         self._approvals.publish(self.documents, self.document_sources)
         self._downloads.publish()
@@ -521,7 +527,7 @@ class Discovery:
                     "x-discovery-limitations": "Observed traffic only. Shapes are inferred, required fields and completeness are unknown.",
                 },
             )
-            digest = hashlib.sha256((endpoint["method"] + endpoint["path"]).encode()).hexdigest()[:ENDPOINT_ID_HEX_CHARACTERS]
+            digest = hashlib.sha256((endpoint["method"] + endpoint["path"]).encode()).hexdigest()[:endpoint_id_hex_characters]
             parameters = [{"name": key, "in": "path", "required": True, "schema": {"type": "string"}} for key in endpoint["pathParameters"]]
             parameters += [{"name": key, "in": "query", "required": False, "schema": {"type": "string"}} for key in endpoint["queryParameters"]]
             item = {
@@ -559,6 +565,7 @@ class Discovery:
             json.dumps(
                 {
                     "source": source,
+                    **({"website": urlsplit(sign_in_url)._replace(query="").geturl()} if sign_in_url else {}),
                     "observations": self.seen,
                     "harEntries": len(self.entries),
                     "omitted": self.omitted,
