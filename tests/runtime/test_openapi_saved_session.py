@@ -5,6 +5,7 @@ import gzip
 import httpx
 import pytest
 
+from website_client.http_response import decoded_response
 from website_client.public_runtime import OpenAPIProfileTransport, OperationError, SavedSessionCookies
 
 API_BASE_URL = "https://api.example.test/v1"
@@ -130,13 +131,12 @@ def test_saved_request_checks_transfer_and_decompressed_sizes(exceeds_limit: str
         exceeds_limit: Identifies whether the transfer or only its decoded body exceeds the limit.
         monkeypatch: Supplies the HTTPX transport's raw response without making a network request.
     """
-    from website_client.http_response import MAX_RESPONSE_BYTES
-
+    max_response_bytes = 64
     if exceeds_limit == "transfer":
-        response_headers = {"Content-Length": str(MAX_RESPONSE_BYTES + 1)}
+        response_headers = {"Content-Length": str(max_response_bytes + 1)}
         response_stream = httpx.ByteStream(b"")
     else:
-        encoded_body = gzip.compress(b"x" * (MAX_RESPONSE_BYTES + 1))
+        encoded_body = gzip.compress(b"x" * (max_response_bytes + 1))
         response_headers = {"Content-Encoding": "gzip", "Content-Length": str(len(encoded_body))}
         response_stream = httpx.ByteStream(encoded_body)
 
@@ -153,6 +153,21 @@ def test_saved_request_checks_transfer_and_decompressed_sizes(exceeds_limit: str
     cookies = SavedSessionCookies({"cookies": [], "origins": []}, API_BASE_URL)
     request = httpx.Request("GET", f"{API_BASE_URL}/message")
 
-    with OpenAPIProfileTransport(cookies, API_BASE_URL) as transport:
+    with OpenAPIProfileTransport(cookies, API_BASE_URL, max_response_bytes=max_response_bytes) as transport:
         with pytest.raises(OperationError, match="^response_too_large$"):
             transport.handle_request(request)
+
+
+def test_decoded_response_uses_the_supplied_wire_header_policy() -> None:
+    """A caller-supplied header policy drops the selected field and keeps repeated cookies."""
+    request = httpx.Request("GET", f"{API_BASE_URL}/message")
+    response_headers = [
+        {"name": "X-Encoded-Fixture", "value": "remove"},
+        {"name": "Set-Cookie", "value": "first=1"},
+        {"name": "Set-Cookie", "value": "second=2"},
+    ]
+
+    response = decoded_response(request, 200, response_headers, b"ok", wire_body_headers={"x-encoded-fixture"})
+
+    assert "x-encoded-fixture" not in response.headers, "The supplied transfer field must be removed from the decoded response."
+    assert response.headers.get_list("set-cookie") == ["first=1", "second=2"], "Both server cookie updates must remain available."

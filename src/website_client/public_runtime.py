@@ -2,7 +2,7 @@
 
 import importlib
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from contextlib import closing
 from http.cookiejar import Cookie, CookieJar, DefaultCookiePolicy, eff_request_host
 from importlib.resources import files
@@ -15,7 +15,7 @@ from .http_response import MAX_RESPONSE_BYTES, ResponseTooLarge, decoded_respons
 from .runtime_profile import AUTHENTICATION_REQUIRED, LOGIN_REQUIRED_MESSAGE, ProfileStore, StorageState, cookie_applies_to_host, service_origin
 
 REQUEST_TIMEOUT_SECONDS = 30
-TRANSPORT_HEADERS = {"host", "cookie", "content-length", "connection", "accept-encoding", "transfer-encoding"}
+TRANSPORT_HEADERS = frozenset({"host", "cookie", "content-length", "connection", "accept-encoding", "transfer-encoding"})
 
 
 class OperationError(RuntimeError):
@@ -66,6 +66,9 @@ class SavedSessionCookies(httpx.Cookies):
             # cookies stay on the exact host even when its subdomains match.
             domain_cookie = saved_domain.startswith(".")
             domain = saved_domain.lower() if domain_cookie else self.cookie_jar_host
+
+            # The login snapshot uses -1 for a session cookie. CookieJar uses
+            # None for the same lifetime, so it must not treat -1 as expired.
             expiration = saved_cookie.get("expires", -1)
             attributes: dict[str, str | None] = {"SameSite": saved_cookie.get("sameSite", "Lax")}
             if saved_cookie.get("httpOnly"):
@@ -119,17 +122,26 @@ class SavedSessionCookies(httpx.Cookies):
 class ProfileTransport(httpx.HTTPTransport):
     """Send saved-session requests through HTTPX within a recorded HTTPS origin."""
 
-    def __init__(self, cookies: SavedSessionCookies, endpoint: str, *, allowed_methods: Iterable[str] = ("GET",)) -> None:
+    def __init__(
+        self,
+        cookies: SavedSessionCookies,
+        endpoint: str,
+        *,
+        allowed_methods: Iterable[str] = ("GET",),
+        max_response_bytes: int = MAX_RESPONSE_BYTES,
+    ) -> None:
         """Configure the scoped cookie jar and a verified HTTPS transport with no retries.
 
         Args:
             cookies: Profile cookies selected for the recorded API.
             endpoint: HTTPS address whose origin may receive requests.
             allowed_methods: HTTP methods the transport is allowed to send.
+            max_response_bytes: Maximum transfer and decoded response size in bytes.
         """
         self.cookies = cookies
         self.origin = service_origin(endpoint)
         self.allowed_methods = frozenset(allowed_methods)
+        self.max_response_bytes = max_response_bytes
         super().__init__()
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
@@ -141,22 +153,19 @@ class ProfileTransport(httpx.HTTPTransport):
         if request.method not in self.allowed_methods or service_origin(str(request.url)) != self.origin:
             raise OperationError("request_outside_supported_scope")
 
-        # Derive Host and framing from the validated URL and body. Apply the
-        # strict jar here because HTTPX can copy cookies without their policy.
-        forwarded_headers = ((name, value) for name, value in request.headers.multi_items() if name not in TRANSPORT_HEADERS)
-        outgoing_headers = list(forwarded_headers)
         try:
-            request_body = request.read() or None
-            outgoing_request = httpx.Request(request.method, request.url, headers=outgoing_headers, content=request_body, extensions=request.extensions)
+            outgoing_request = _request_with_transport_headers(request)
+            # HTTPX can copy cookies without their policy. Apply the strict jar
+            # after rebuilding the request so caller headers cannot override it.
             self.cookies.set_cookie_header(outgoing_request)
             with closing(super().handle_request(outgoing_request)) as response:
                 # Content-Length describes the transfer on the wire. A compressed
                 # response can pass this check and still exceed the decoded limit.
                 declared_length = response.headers.get("content-length")
-                if declared_length and int(declared_length) > MAX_RESPONSE_BYTES:
+                if declared_length and int(declared_length) > self.max_response_bytes:
                     raise OperationError("response_too_large")
 
-                response_body = read_decoded_response_body(response)
+                response_body = read_decoded_response_body(response, max_response_bytes=self.max_response_bytes)
                 response_headers = ({"name": name, "value": value} for name, value in response.headers.multi_items())
                 return decoded_response(request, response.status_code, response_headers, response_body)
         except ResponseTooLarge:
@@ -170,14 +179,15 @@ class ProfileTransport(httpx.HTTPTransport):
 class OpenAPIProfileTransport(ProfileTransport):
     """Keep saved-session REST requests inside the selected API base path."""
 
-    def __init__(self, cookies: SavedSessionCookies, endpoint: str) -> None:
+    def __init__(self, cookies: SavedSessionCookies, endpoint: str, *, max_response_bytes: int = MAX_RESPONSE_BYTES) -> None:
         """Keep the base path with a trailing slash to check complete path segments.
 
         Args:
             cookies: Profile cookies selected for the recorded API.
             endpoint: HTTPS API base address, including the allowed path prefix.
+            max_response_bytes: Maximum transfer and decoded response size in bytes.
         """
-        super().__init__(cookies, endpoint)
+        super().__init__(cookies, endpoint, max_response_bytes=max_response_bytes)
         path = httpx.URL(endpoint).raw_path
         self.base_path = path if path.endswith(b"/") else path + b"/"
 
@@ -205,12 +215,13 @@ class PublicClient:
         """
         self._profile = profile
 
-    def _execute(self, name: str, arguments: Mapping[str, object]) -> object:
+    def _execute(self, name: str, arguments: Mapping[str, object], *, timeout_seconds: float = REQUEST_TIMEOUT_SECONDS) -> object:
         """Call a recorded SDK read under the profile lock and save refreshed state on success.
 
         Args:
             name: Recorded public Python method name.
             arguments: Keyword values to pass to the upstream OpenAPI request method.
+            timeout_seconds: Timeout in seconds for the HTTP client.
         """
         metadata = json.loads(files(__package__).joinpath("_public.json").read_text())
         website = metadata["website"]
@@ -227,7 +238,7 @@ class PublicClient:
                 cookies=cookies.jar,
                 transport=transport,
                 follow_redirects=False,
-                timeout=REQUEST_TIMEOUT_SECONDS,
+                timeout=timeout_seconds,
             ) as http:
                 client = upstream(base_url=endpoint, follow_redirects=False)
                 client.set_httpx_client(http)
@@ -244,3 +255,16 @@ class PublicClient:
 
             store.save(cookies.storage_state())
             return response.parsed
+
+
+def _request_with_transport_headers(request: httpx.Request, *, transport_headers: Collection[str] = TRANSPORT_HEADERS) -> httpx.Request:
+    """Rebuild Host and body framing from the validated URL and payload.
+
+    Args:
+        request: Validated request supplied by the generated operation.
+        transport_headers: Lowercase header names reserved for the HTTP transport.
+    """
+    forwarded_headers = ((name, value) for name, value in request.headers.multi_items() if name not in transport_headers)
+    outgoing_headers = list(forwarded_headers)
+    request_body = request.read() or None
+    return httpx.Request(request.method, request.url, headers=outgoing_headers, content=request_body, extensions=request.extensions)
