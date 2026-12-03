@@ -4,12 +4,16 @@ import json
 import re
 from collections.abc import Collection, Mapping
 from dataclasses import replace
+from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlsplit
 
 from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
 from .discovery_manifest import observed_endpoint, sha256
 from .discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Protocol, Service, Source
+
+if TYPE_CHECKING:
+    from .discovery import Discovery
 
 
 def locations(values):
@@ -23,11 +27,15 @@ def locations(values):
     return sorted(set(result))
 
 
-def capture_manifest(discovery, files) -> Manifest:
+def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manifest:
     """Build artifact provenance and service choices from captured definitions and operations.
 
     Published OpenAPI servers determine addresses; unresolved definitions remain unbound.
     GraphQL schemas and operations attach only to their observed endpoint locations.
+
+    Args:
+        discovery: Observed endpoints and source locations for the exported evidence.
+        files: Sanitized capture documents keyed by their exported filenames.
     """
     artifacts: dict[str, Artifact] = {}
     targets: dict[str, Service] = {}

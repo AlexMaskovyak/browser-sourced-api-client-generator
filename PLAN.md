@@ -89,8 +89,9 @@ for browser-captured REST and GraphQL operations. Follow
 4. **Developer interface and examples.** Follow the README and generated guide
    using the installed help and package. Verify typed signatures, documented
    parameters, response types where the definition supports them, and the
-   installed `py.typed` marker. Review the changed source, templates, fixtures
-   and tests against the [contributor rules](AGENTS.md).
+   installed `py.typed` marker. Review the complete diff against the merge target,
+   including inherited changes from stacked branches. Check source, templates,
+   fixtures and tests against the [contributor rules](AGENTS.md).
 5. **Regression and service verification.** Reproduce a confirmed product defect
    in a synthetic test before editing its implementation. Use the
    [independent acceptance checks](tests/README.md#acceptance-tests), run the

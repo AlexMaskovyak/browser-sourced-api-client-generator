@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from functools import cache
@@ -54,7 +55,7 @@ class BoundOperation:
     download: "DownloadContract | None" = None
     post_fields: tuple[str, ...] = DEFAULT_POST_FIELDS
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """Validate packaged metadata before any transport activity or mutation."""
         if (
             type(self.operation) is not Operation
@@ -76,14 +77,19 @@ class BoundOperation:
             raise ValueError("Mutation requests cannot use GET.")
 
 
-def validate_post_fields(fields):
-    """Require a unique standard-field tuple containing the query before any request."""
+def validate_post_fields(fields: object, *, standard_fields: tuple[str, ...] = DEFAULT_POST_FIELDS) -> None:
+    """Require a unique standard-field tuple containing the query before any request.
+
+    Args:
+        fields: Observed field names before validation.
+        standard_fields: Allowed standard GraphQL POST body names.
+    """
     if (
         type(fields) is not tuple
         or any(type(field) is not str for field in fields)
         or "query" not in fields
         or len(set(fields)) != len(fields)
-        or not set(fields) <= set(DEFAULT_POST_FIELDS)
+        or not set(fields) <= set(standard_fields)
     ):
         raise ValueError("POST fields must be unique standard GraphQL names containing query.")
 
@@ -141,15 +147,20 @@ class DownloadContract:
 
 
 @cache
-def contracts(package):
-    """Load and compile packaged documents once, exposing a read-only mapping."""
+def contracts(package: str, *, default_post_fields: tuple[str, ...] = DEFAULT_POST_FIELDS) -> Mapping[str, BoundOperation]:
+    """Load and compile packaged documents once, exposing a read-only mapping.
+
+    Args:
+        package: Import name of the generated client package.
+        default_post_fields: Standard field order for older generated metadata without observations.
+    """
     metadata = json.loads(files(package).joinpath("_operations.json").read_text())
     result = {}
     for name, item in metadata.items():
         operations = compile_operations((item["document"],))
         if len(operations) != 1 or operations[0].name != name:
             raise ValueError("Operation metadata does not match its document.")
-        fields = item.get("postFields", list(DEFAULT_POST_FIELDS))
+        fields = item.get("postFields", list(default_post_fields))
         if type(fields) is not list:
             raise ValueError("Packaged POST field names must be a list.")
         result[name] = BoundOperation(

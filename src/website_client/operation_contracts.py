@@ -7,12 +7,13 @@ for parsing and scalar checks; unknown input types remain JSON values.
 import json
 import keyword
 import re
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from graphql import GraphQLBoolean, GraphQLFloat, GraphQLID, GraphQLInt, GraphQLString, parse, parse_type, print_ast, value_from_ast_untyped
 from graphql.language import TokenKind
-from graphql.language.ast import Node
+from graphql.language.ast import DefinitionNode, DocumentNode, FragmentDefinitionNode, Node, OperationDefinitionNode
 
 MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
 MAX_DOCUMENT_TOKENS = 20_000
@@ -137,113 +138,168 @@ def method_name(name):
     return value
 
 
-def compile_operations(sources: tuple[str, ...]) -> tuple[Operation, ...]:
-    """Resolve fragments per source, deduplicate equivalent operations, fail closed."""
-    if not sources or sum(len(text.encode()) for text in sources) > MAX_DOCUMENT_BYTES:
+def compile_operations(
+    sources: tuple[str, ...],
+    *,
+    max_document_bytes: int = MAX_DOCUMENT_BYTES,
+    max_document_tokens: int = MAX_DOCUMENT_TOKENS,
+    reserved_parameters: Collection[str] = _RESERVED,
+) -> tuple[Operation, ...]:
+    """Compile named operations and deduplicate equivalent captures.
+
+    Args:
+        sources: GraphQL documents in capture order. Equivalent operations keep the first source.
+        max_document_bytes: Maximum combined size of the input documents in UTF-8 bytes.
+        max_document_tokens: Maximum number of tokens the parser may read per document.
+        reserved_parameters: Python names unavailable to generated operation arguments.
+    """
+    source_sizes = (len(source.encode()) for source in sources)
+    if not sources or sum(source_sizes) > max_document_bytes:
         raise ValueError("Operation documents are missing or exceed the 8 MiB limit.")
-    operations, signatures = {}, {}
+
+    operations: dict[str, Operation] = {}
+    signatures: dict[str, tuple[str, ...]] = {}
     for source in sources:
         try:
-            document = parse(source, max_tokens=MAX_DOCUMENT_TOKENS)
+            document = parse(source, max_tokens=max_document_tokens)
         except Exception:
             raise ValueError("Invalid GraphQL operation document.") from None
-        fragments, selected = {}, []
-        for definition in document.definitions:
-            if definition.kind not in {"operation_definition", "fragment_definition"} or definition.name is None:
-                raise ValueError("Only named GraphQL operations and fragments are supported.")
+
+        fragments, definitions = _named_definitions(document)
+        for definition in definitions:
+            parts = _operation_definitions(document, definition, fragments)
+            variables = _operation_variables(definition, parts, reserved_parameters)
             name = definition.name.value
-            if definition.kind == "fragment_definition":
-                if name in fragments and print_ast(fragments[name]) != print_ast(definition):
-                    raise ValueError("Conflicting GraphQL fragment definitions.")
-                fragments[name] = definition
-            else:
-                if definition.operation.value not in {"query", "mutation"}:
-                    raise ValueError("Subscriptions are not supported by this client backend.")
-                selected.append(definition)
-        for definition in selected:
-            # Resolve fragments within their original request document. Combining
-            # fragment namespaces first could silently bind a different capture's
-            # same-name fragment and change the operation sent to the server.
-            reached, active = set(), set()
+            operation = Operation(name, method_name(name), definition.operation.value, document_text(document, parts), variables)
 
-            def visit(name):
-                """Resolve one fragment recursively, rejecting missing references and active cycles."""
-                if name in active:
-                    raise ValueError("GraphQL fragment cycle.")
-                if name in reached:
-                    return
-                if name not in fragments:
-                    raise ValueError("Undefined GraphQL fragment.")
-                active.add(name)
-                for item in nodes(fragments[name]):
-                    if item.kind == "fragment_spread":
-                        visit(item.name.value)
-                active.remove(name)
-                reached.add(name)
-
-            for item in nodes(definition):
-                if item.kind == "fragment_spread":
-                    visit(item.name.value)
-            parts = [
-                part
-                for part in document.definitions
-                if part is definition or (part.kind == "fragment_definition" and part.name.value in reached and part is fragments[part.name.value])
-            ]
-            used = {item.name.value for part in parts for item in nodes(part) if item.kind == "variable"}
-            variables, names, parameters = [], set(), set()
-            # graphql-core 3.2 uses an empty tuple for absent variables; 3.3 can
-            # return None. Both represent a valid zero-input operation.
-            for variable in definition.variable_definitions or ():
-                name = variable.variable.name.value
-                if name in names:
-                    raise ValueError("Duplicate GraphQL variable definition.")
-                names.add(name)
-                parameter = name
-                # Preserve the server name separately while avoiding Python
-                # keywords, reserved client names and collisions among aliases.
-                while keyword.iskeyword(parameter) or parameter.startswith("__") or parameter in _RESERVED or parameter in parameters:
-                    parameter = "argument_" + parameter
-                parameters.add(parameter)
-                if variable.default_value is not None:
-                    validate_value(value_from_ast_untyped(variable.default_value), variable.type)
-                variables.append(
-                    Variable(
-                        name,
-                        parameter,
-                        print_ast(variable.type),
-                        variable.type.kind == "non_null_type" and variable.default_value is None,
-                    )
-                )
-            if used - names:
-                raise ValueError("Undefined GraphQL variable.")
-            if names - used:
-                raise ValueError("Unused GraphQL variable.")
-            text = document_text(document, parts)
-            operation = Operation(
-                definition.name.value,
-                method_name(definition.name.value),
-                definition.operation.value,
-                text,
-                tuple(variables),
-            )
-            signature = tuple(sorted(print_ast(part) for part in parts))
-            if operation.name in signatures and signatures[operation.name] != signature:
+            normalized_definitions = (print_ast(part) for part in parts)
+            signature = tuple(sorted(normalized_definitions))
+            if name in signatures and signatures[name] != signature:
                 raise ValueError("Conflicting GraphQL operation definitions.")
-            signatures[operation.name] = signature
-            operations.setdefault(operation.name, operation)
+            signatures[name] = signature
+            operations.setdefault(name, operation)
+
     if not operations:
         raise ValueError("No named GraphQL operations were supplied.")
-    result = tuple(operations[name] for name in sorted(operations))
-    if len({item.method for item in result}) != len(result):
+    sorted_operations = (operations[name] for name in sorted(operations))
+    result = tuple(sorted_operations)
+    if len({entry.method for entry in result}) != len(result):
         raise ValueError("GraphQL operation names collide as Python method names.")
     return result
 
 
-def document_text(document, definitions=None):
+def _named_definitions(document: DocumentNode) -> tuple[dict[str, FragmentDefinitionNode], list[OperationDefinitionNode]]:
+    """Index fragments and keep the callable operations from one document in source order.
+
+    Args:
+        document: Parsed GraphQL capture whose definitions must be supported by the client.
+    """
+    fragments: dict[str, FragmentDefinitionNode] = {}
+    operations: list[OperationDefinitionNode] = []
+    for definition in document.definitions:
+        if isinstance(definition, FragmentDefinitionNode):
+            name = definition.name.value
+            if name in fragments and print_ast(fragments[name]) != print_ast(definition):
+                raise ValueError("Conflicting GraphQL fragment definitions.")
+            fragments[name] = definition
+            continue
+        if not isinstance(definition, OperationDefinitionNode) or definition.name is None:
+            raise ValueError("Only named GraphQL operations and fragments are supported.")
+        if definition.operation.value not in {"query", "mutation"}:
+            raise ValueError("Subscriptions are not supported by this client backend.")
+        operations.append(definition)
+    return fragments, operations
+
+
+def _operation_definitions(document: DocumentNode, operation: OperationDefinitionNode, fragments: Mapping[str, FragmentDefinitionNode]) -> list[DefinitionNode]:
+    """Select the operation and its reachable fragments in original source order.
+
+    Args:
+        document: Original capture holding the definitions and their source locations.
+        operation: Operation whose fragments must be resolved.
+        fragments: Fragment definitions indexed within this capture.
+    """
+    # Another capture can use the same fragment name for a different selection.
+    # Resolve each operation against the fragments in its own document.
+    reached: set[str] = set()
+    active: set[str] = set()
+
+    def visit(fragment_name: str) -> None:
+        """Resolve one reference and reject undefined fragments or active cycles.
+
+        Args:
+            fragment_name: Name referenced by the operation or a reachable fragment.
+        """
+        if fragment_name in active:
+            raise ValueError("GraphQL fragment cycle.")
+        if fragment_name in reached:
+            return
+        if fragment_name not in fragments:
+            raise ValueError("Undefined GraphQL fragment.")
+
+        active.add(fragment_name)
+        nested_spreads = (item for item in nodes(fragments[fragment_name]) if item.kind == "fragment_spread")
+        for item in nested_spreads:
+            visit(item.name.value)
+        active.remove(fragment_name)
+        reached.add(fragment_name)
+
+    operation_spreads = (item for item in nodes(operation) if item.kind == "fragment_spread")
+    for item in operation_spreads:
+        visit(item.name.value)
+
+    included_fragments = {id(fragments[name]) for name in reached}
+    included_definitions = (part for part in document.definitions if part is operation or id(part) in included_fragments)
+    return list(included_definitions)
+
+
+def _operation_variables(operation: OperationDefinitionNode, parts: Iterable[DefinitionNode], reserved_parameters: Collection[str]) -> tuple[Variable, ...]:
+    """Validate declared variables and assign collision-free Python parameter names.
+
+    Args:
+        operation: Operation holding the server's variable declarations.
+        parts: Selected source definitions where the variables may be referenced.
+        reserved_parameters: Python names unavailable to generated operation arguments.
+    """
+    referenced_variables = (item.name.value for part in parts for item in nodes(part) if item.kind == "variable")
+    used_names = set(referenced_variables)
+    declared_names: set[str] = set()
+    python_parameters: set[str] = set()
+    variables: list[Variable] = []
+
+    # graphql-core uses either an empty tuple or None for a zero-input operation.
+    for declaration in operation.variable_definitions or ():
+        server_name = declaration.variable.name.value
+        if server_name in declared_names:
+            raise ValueError("Duplicate GraphQL variable definition.")
+        declared_names.add(server_name)
+
+        parameter = server_name
+        while keyword.iskeyword(parameter) or parameter.startswith("__") or parameter in reserved_parameters or parameter in python_parameters:
+            parameter = "argument_" + parameter
+        python_parameters.add(parameter)
+
+        if declaration.default_value is not None:
+            validate_value(value_from_ast_untyped(declaration.default_value), declaration.type)
+        required = declaration.type.kind == "non_null_type" and declaration.default_value is None
+        variables.append(Variable(server_name, parameter, print_ast(declaration.type), required))
+
+    if used_names - declared_names:
+        raise ValueError("Undefined GraphQL variable.")
+    if declared_names - used_names:
+        raise ValueError("Unused GraphQL variable.")
+    return tuple(variables)
+
+
+def document_text(document: DocumentNode, definitions: Iterable[DefinitionNode] | None = None) -> str:
     """Retain source syntax and definition order while removing comments and excluded definitions.
 
     Source locations come from the parsed document. Removing complete ranges avoids
     copying private comments without changing the remaining GraphQL tokens.
+
+    Args:
+        document: Parsed GraphQL document retaining its original source positions.
+        definitions: Definitions to keep, or None for the entire document.
     """
     source = document.loc.source.body
     selected_ids = {id(part) for part in (document.definitions if definitions is None else definitions)}
