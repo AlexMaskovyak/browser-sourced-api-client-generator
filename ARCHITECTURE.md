@@ -95,6 +95,28 @@ rebuild into a new destination. Keep the last approved manifest available. The
 handling. The [manifest reference](docs/discovery-manifest-format.md) defines the
 current downstream format.
 
+### Reproduce the current handoff on local fixtures
+
+With Docker running, execute these commands from the repository root. The first
+builds a local test image and may download dependencies. The second starts a
+disposable container with external networking disabled. It reads the repository's
+sample inputs and writes generated files only inside the container.
+
+```sh
+docker build -t browser-evidence-architecture-review -f docker/Dockerfile .
+docker run --rm --network none --init browser-evidence-architecture-review python -m pytest -q -p no:cacheprovider tests/capture tests/contracts tests/inference tests/integration/test_pipeline.py
+```
+
+At the reviewed revision, 140 tests passed. The [pipeline
+tests](tests/integration/test_pipeline.py) check source hashes in a client built
+from a manifest alone. They also check a frontend declaration that becomes
+usable when explicitly associated with the captured GraphQL service. The
+[merge tests](tests/contracts/test_manifest_validation_and_selection.py) cover
+schema conflicts, unresolved operations and inferred definitions that require
+review. If a check fails, inspect the first failing test and its input before
+using the affected contract. The proposed export policy needs its own fixtures
+when implemented.
+
 ## Components
 
 Paths below are relative to `src/website_client/`.
