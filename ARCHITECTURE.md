@@ -4,27 +4,118 @@ The tool collects a website's requests and operation documents and turns them in
 Python client. For commands, start with the [README](README.md). This document
 explains where the work happens in the code.
 
-## Data flow
+## Follow a request from the browser to a client
 
-```text
-Temporary browser session ─┐
-Existing HAR file ─────────┼─> discovery manifest JSON
-External API definitions ─┘             |
-                                   normalize
-                                       |
-                              select one API
-                                       |
-                                    generate
-                                       |
-                            standalone Python client
+Suppose a page loads an item and its JavaScript contains a GraphQL query named
+`GetItem`. The network request identifies the API that the page contacted. The
+script can supply query text. A saved HTTP Archive (HAR) can supply the same
+request from an earlier session. The generator can carry all three kinds of
+evidence in one JSON file, the **discovery manifest**. A declaration found only
+in a script needs an endpoint association before it can generate a method.
+
+```mermaid
+flowchart TD
+    A["Browser request and response events"] --> B["Pair exchanges and redact sample values"]
+    C["Existing HAR"] --> B
+    D["Loaded scripts and forms during exploration"] --> E["Extract literal GraphQL documents and form declarations"]
+    B --> F["Capture HAR, observed operations, inferred OpenAPI and reports"]
+    E --> F
+    F --> G["Build discovery manifest"]
+    H["Local OpenAPI or GraphQL files"] --> I["Import definitions with endpoint and source"]
+    G --> J["Read and validate input manifests"]
+    I --> J
+    J --> K["Merge matching services and evidence"]
+    K --> L["Normalize definitions and assign readiness"]
+    L --> M["Select one service"]
+    M --> N["Generate Python project and generation.json"]
 ```
 
-The manifest is the saved handoff between discovery and generation. It contains
-operation documents, optional definitions, supporting reports, endpoint associations
-and content hashes.
-Later steps can run from that file alone, without the browser or original capture
-directory. Its [format reference](docs/discovery-manifest-format.md) defines the
-versioned JSON contract.
+| Handoff | Owner and current behavior |
+| --- | --- |
+| Browser or HAR to evidence | [NetworkCapture](src/website_client/capture.py) pairs events by request ID. [Discovery](src/website_client/discovery.py) also reads HAR entries, removes sample values, infers HTTP shapes, retains recognized definitions and records omissions. |
+| Frontend to evidence | [FrontendContracts](src/website_client/contracts.py) reads bounded same-origin scripts during [exploration](src/website_client/exploration.py). It parses selected literal GraphQL strings. Dynamic expressions and general REST calls in JavaScript have no equivalent extractor. Form declarations describe fields and actions. |
+| Evidence to manifest | [Capture export](src/website_client/bundle_capture.py) embeds documents and reports, records hashes and associates observed operations with their endpoint. [Local import](src/website_client/pipeline.py) can also start a manifest from external definitions. |
+| Manifests to combined contract | [Merge](src/website_client/discovery_manifest/merging.py) matches service IDs, checks endpoint and protocol, and combines source references. [Normalization](src/website_client/normalization.py) validates definitions and computes `ready`, `review_required` or `blocked` per service. Conflicting schemas of comparable authority can stop a merge. Unassigned documents remain available for explicit association. |
+| Contract to client | [Generation dispatch](src/website_client/pipeline.py) selects one service and records source hashes in `generation.json`. OpenAPI goes to openapi-python-client. GraphQL uses Ariadne Codegen with a schema or the project's operation-document generator without one. The website owns the records returned at runtime. |
+
+The diagram follows the portable `discover` / `import` path. The separate
+`login` command publishes a login package before opening the browser. Its
+capture path passes eligible, sanitized JSON reads to har2sdk and upgrades
+the package when it can describe those reads. The portable discovery path
+builds its own inferred OpenAPI in `Discovery.files`. See the
+[login command](src/website_client/cli.py) and [login capture](src/website_client/login_capture.py).
+
+## Design the consolidated output
+
+Keep the versioned manifest as the downstream handoff. A build can already
+read it on another machine without the original capture directory. To add another
+evidence source, first convert its output into observations with a source and
+endpoint when known. Then combine those observations and check every document
+that will leave the capture environment. The [project comparison](docs/api-generator-research.md)
+identifies candidate tools for these roles.
+
+```mermaid
+flowchart TD
+    A["Private inputs from an authorized session: HAR, loaded scripts and definitions"] --> B["Read each source and remove private values"]
+    B --> C["Normalize observations with source references"]
+    C --> D["Combine evidence by service and operation"]
+    D --> E["Review every export field for private data"]
+    E -->|approved| F["Publish one versioned manifest"]
+    E -->|unresolved| G["Hold output and identify the source field locally"]
+    F --> H["Extract API definitions and coverage reports"]
+    F --> I["Generate a selected Python client"]
+```
+
+This diagram proposes the following boundaries. Only the current behaviors
+in the middle column are available today.
+
+| Stage and owner | Available today | Proposed change and completion test |
+| --- | --- | --- |
+| Raw input, owned by the capture operator | Browser events are transient. An existing HAR is a local input. The capture directory contains a redacted HAR. | Keep raw files private to their owner and reference them locally only when needed to repeat processing. Check that downstream outputs can be rebuilt from approved evidence after raw inputs are removed. |
+| Normalize, owned by each source reader | Network events become sanitized HAR and operation shapes. Script literals become GraphQL documents with source locations. | Give each proposed reader a common observation record for protocol, service when known, method or operation, source kind and source reference. A fixture with an unresolved script declaration must retain its origin and uncertainty. |
+| Combine, owned by the manifest merger | Matching evidence can share source history. One service can acquire a schema from another manifest. Structural normalization runs **after** the merge today. | Group HTTP exchanges by origin before sending them to a converter. Within each service, correlate method, path, query arguments and observed response shape. Require two captures of one call to retain both sources, and identical paths on different origins to keep both response contracts. |
+| Sanitize for export, owned by the publisher | Capture redacts traffic. Imports retain source text. Format validation checks structure and hashes. | Apply an export policy to every attachment, including examples, descriptions, URLs, frontend literals and diagnostics, before computing public hashes. Inject distinct synthetic private values into each input kind. Require their absence from every published byte, including embedded originals. Hold ambiguous documents for local review. |
+| Publish, owned by the manifest writer and client generator | A manifest embeds evidence, definitions and service statuses. Generation creates one package per selected service. | Publish an approved manifest as the canonical output and derive per-service OpenAPI or GraphQL files and coverage reports from it. Test that a consumer starting with only that manifest can extract the definitions and generate a client offline. Compare an installed method's result with a changed record on a local fixture server. |
+
+Capture redaction and export review serve different purposes. In an offline check
+we placed a synthetic marker in the OpenAPI fixture's `info.description`.
+After `import` the source document contained it. After `normalize` both the
+source and normalized definitions contained it, and the service was `ready`.
+The current status describes suitability for generation. A publisher therefore
+needs an independent content check before distributing a manifest that contains
+third-party definitions. If that check changes document bytes, derive new hashes
+and references from the approved content before publication.
+
+When a capture is incomplete, retain the omission counts and unresolved evidence.
+If the merge rejects conflicting schemas, select the intended source or separate
+the services, then rerun from the saved inputs. If export review fails in the
+proposed design, correct the private input or exclude the affected document and
+rebuild into a new destination. Keep the last approved manifest available. The
+[offline workflow](docs/discovery-pipeline.md) shows today's commands and status
+handling. The [manifest reference](docs/discovery-manifest-format.md) defines the
+current downstream format.
+
+### Reproduce the current handoff on local fixtures
+
+With Docker running, execute these commands from the repository root. The first
+builds a local test image and may download dependencies. The second starts a
+disposable container with external networking disabled. It reads the repository's
+sample inputs and writes generated files only inside the container.
+
+```sh
+docker build -t browser-evidence-architecture-review -f docker/Dockerfile .
+docker run --rm --network none --init browser-evidence-architecture-review python -m pytest -q -p no:cacheprovider tests/capture tests/contracts tests/inference tests/integration/test_pipeline.py
+```
+
+At the reviewed revision, 140 tests passed. The [pipeline
+tests](tests/integration/test_pipeline.py) check source hashes in a client built
+from a manifest alone. They also check a frontend declaration that becomes
+usable when explicitly associated with the captured GraphQL service. The
+[merge tests](tests/contracts/test_manifest_validation_and_selection.py) cover
+schema conflicts, unresolved operations and inferred definitions that require
+review. If a check fails, inspect the first failing test and its input before
+using the affected contract. The proposed export policy needs its own fixtures
+when implemented.
 
 ## Components
 

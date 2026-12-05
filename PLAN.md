@@ -162,3 +162,13 @@ Capture can include both sign-in approvals and approvals for a business write. I
 1. Record the browser requesting a download address through GraphQL and fetching the PDF. Preserve enough evidence to identify that query and response field without saving the employee's file, credentials or download address.
 2. Generate and install the client. For a caller-selected paystub, resolve the current download address and fetch the PDF using the signed-in session. Python returns the bytes and the CLI saves them with `--output`. Ordinary GraphQL queries keep their JSON results.
 3. Run the existing installed-client tests against a paystub the browser never opened. Change its backend PDF after capture, compare each saved file byte for byte with the new original, and check the backend recorded one query and one file request per interface. Run the full Docker suite.
+
+## Map evidence from capture to a downstream client
+
+| Milestone | Boundary to check | Completion criterion |
+| --- | --- | --- |
+| Trace current behavior | Browser and local imports through capture, manifest merging and Python generation | The architecture diagram names the files that own each handoff and distinguishes observations from callable definitions. |
+| Design the proposed stages | Private input, normalized evidence, combined contracts, export review and downstream output | A second diagram defines ownership, failure and recovery at each stage. An offline fixture demonstrates the existing handoff and identifies behavior still to implement. |
+| Compare reusable projects | External evidence readers, converters and client generators | A source-linked comparison identifies what each candidate contributes, its output and how to test compatibility. |
+
+Check internal links, the contributor standards and the offline capture, manifest and pipeline tests before publishing the documentation. This work changes documentation only.
