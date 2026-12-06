@@ -257,8 +257,9 @@ def artifact_reference(document: Artifact) -> dict[str, object]:
 
     Returns:
         A JSON object with the manifest document's `id`, its `sha256` content hash
-        and its `provenance`. These fields let a reader match the report back to
-        the manifest and verify which version of the source document was used.
+        and its `provenance`. Provenance records how the document was obtained,
+        where it came from, and which tool supplied it. Match the ID and hash
+        against the manifest to identify the exact source used to build the client.
     """
     return {
         "id": document.id,

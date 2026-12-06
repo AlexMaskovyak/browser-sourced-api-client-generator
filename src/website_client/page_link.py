@@ -52,8 +52,8 @@ def first_page_link(website: str, dashboard: str, hrefs: Iterable[str]) -> PageL
         hrefs: Href values in dashboard document order, including relative links.
 
     Returns:
-        A literal path for an ordinary HTML read. The path omits fragments,
-        queries and variable record identifiers.
+        A literal path for an ordinary HTML read. Selection skips links with a
+        query, fragment or variable path segment.
     """
     allowed_origin = origin(website)
     if origin(dashboard.split("#", 1)[0]) != allowed_origin:
