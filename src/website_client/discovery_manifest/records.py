@@ -1,6 +1,6 @@
 """Immutable domain records; version 1 JSON is validated at both boundaries."""
 
-from dataclasses import MISSING, Field, dataclass, field, fields, replace
+from dataclasses import MISSING, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from enum import StrEnum
 from functools import cache
@@ -56,7 +56,7 @@ class Stage(StrEnum):
     NORMALIZED = "normalized"
 
 
-def json_field(name: str, *, default: object = MISSING, omit_none: bool = False) -> Field:
+def json_field(name: str, *, default: object = MISSING, omit_none: bool = False) -> Any:
     """Declare a dataclass field with its public JSON key.
 
     Args:
@@ -64,13 +64,17 @@ def json_field(name: str, *, default: object = MISSING, omit_none: bool = False)
         default: Value for an omitted field. The dataclass sentinel means the
             constructor requires a value.
         omit_none: Skip writing this key if its value is None.
+
+    Returns:
+        A dataclass field declaration. The declared value type comes from the
+        class annotation that the caller writes beside this declaration.
     """
     return field(default=default, metadata={"json": name, "omit_none": omit_none})
 
 
 @cache
 def record_types(cls: type["Record"]) -> dict[str, Any]:
-    """Return a cached mapping from record field name to its resolved annotation.
+    """Return resolved class annotations by name, including class variables.
 
     Args:
         cls: Dataclass that declares the record's types.
@@ -287,6 +291,7 @@ class Artifact(Record):
 @dataclass(frozen=True, slots=True)
 class Service(Record):
     SCHEMA = "#/$defs/service"
+    _ID_HEX_CHARACTERS: ClassVar[int] = SERVICE_ID_HEX_CHARACTERS
     id: str
     protocol: Protocol
     endpoint: str
@@ -308,8 +313,6 @@ class Service(Record):
         operations: tuple[str, ...] = (),
         confidence: Confidence = Confidence.EXTERNAL,
         identifier: str | None = None,
-        *,
-        service_id_hex_characters: int = SERVICE_ID_HEX_CHARACTERS,
     ) -> Self:
         """Build a canonical service record with operation references in first-seen order.
 
@@ -320,14 +323,15 @@ class Service(Record):
             operations: IDs of operation documents assigned to this endpoint.
             confidence: Source of the observed or declared API definition.
             identifier: Explicit service ID. Omit to derive one from the endpoint and protocol.
-            service_id_hex_characters: Number of hash characters in a derived ID.
-                Use the default for service IDs that must match other manifests.
         """
         if type(protocol) is not Protocol:
             raise BrowserError("Service protocol must be a Protocol value.")
         endpoint = endpoint_url(endpoint)
+        if identifier is None:
+            service_hash = sha256(protocol.value + "\0" + endpoint)
+            identifier = "service-" + service_hash[: cls._ID_HEX_CHARACTERS]
         target = cls(
-            identifier if identifier is not None else "service-" + sha256(protocol.value + "\0" + endpoint)[:service_id_hex_characters],
+            identifier,
             protocol,
             endpoint,
             schema,

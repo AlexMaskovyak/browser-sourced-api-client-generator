@@ -45,7 +45,7 @@ def digest(bundle: dict[str, Any]) -> str:
 
 
 def endpoint_url(url: str) -> str:
-    """Return an HTTPS endpoint with a lowercase host and an explicit root path.
+    """Return an HTTPS endpoint with a lowercase host and '/' for an empty path.
 
     Args:
         url: API address. The default HTTPS port is omitted from the result.

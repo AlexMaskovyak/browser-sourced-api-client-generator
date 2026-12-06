@@ -6,12 +6,12 @@ merge results compatible with the current version 1 schema.
 
 ## Ownership and boundaries
 
-`discovery_manifest/records.py` owns the typed in-memory records and their
-conversion to and from JSON. The packaged schema governs the JSON format.
-`model.py` owns stable IDs, endpoint normalization and the compatibility
-functions that return dictionaries. `merging.py` owns source and service
-reconciliation. It constructs new records, preserving the inputs so they
-remain available for inspection or another merge after an error.
+`discovery_manifest/records.py` owns the typed records, their stable IDs and
+their conversion to and from JSON. The packaged schema governs the JSON
+format. `model.py` supplies hashing, endpoint normalization and compatibility
+functions that return dictionaries. `merging.py` combines source and service
+information. It constructs new records so the inputs remain available for
+inspection or another merge after an error.
 
 The synthetic fixture builders produce example definitions and manifests for
 tests. They run without an API connection or a private account.

@@ -1,6 +1,6 @@
 """Merge validated producer records, resolving each schema choice explicitly."""
 
-from collections.abc import Hashable, Iterable, Sequence
+from collections.abc import Collection, Hashable, Iterable
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, TypeVar
@@ -23,7 +23,9 @@ def unique(values: Iterable[Item]) -> tuple[Item, ...]:
 
 
 def merge_artifact(prior: Artifact, incoming: Artifact) -> Artifact:
-    """Return the stored document with source details from both copies.
+    """Return the first document with URLs, source IDs and tools from both copies.
+
+    Keep the first document's source category.
 
     Args:
         prior: First document seen for this ID.
@@ -74,6 +76,9 @@ def select_schema(
     artifacts: dict[str, Artifact],
 ) -> Service:
     """Return the service record that supplies the schema for the merge.
+
+    Prefer a supplied schema over a missing one and a schema from another source
+    over an inferred schema. Keep the first service when neither has a schema.
 
     Args:
         prior: Existing service record whose schema may be selected.
@@ -188,7 +193,7 @@ def _merge_limit_message(max_bundle_count: int, max_bundle_bytes: int) -> str:
 
 
 def merge_bundles(
-    bundles: Sequence[dict[str, Any]],
+    bundles: Collection[dict[str, Any]],
     *,
     max_bundle_count: int = MAX_MERGE_BUNDLES,
     max_bundle_bytes: int = MAX_BUNDLE_BYTES,
