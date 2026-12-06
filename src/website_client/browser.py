@@ -452,7 +452,10 @@ class BrowserSession:
         output_stream: TextIO | None = None,
         prompt: str | None = None,
     ) -> LoginConfirmation:
-        """Accept terminal confirmation once the site leaves its sign-in screen.
+        """Accept terminal confirmation on the original website's origin.
+
+        Require a page on that origin without a recognizable login route or
+        visible password field. These checks describe the current page.
 
         Args:
             input_stream: Interactive input stream. Omit to use standard input.

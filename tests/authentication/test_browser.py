@@ -384,12 +384,13 @@ def test_failed_launch_cleans_profile_and_signals(monkeypatch: pytest.MonkeyPatc
     profile.cleanup.assert_called_once()
 
 
-def test_cli_rejects_pipe_before_opening_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cli_rejects_pipe_before_opening_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """Piped login input exits unsuccessfully before the browser factory can run.
 
     Args:
         tmp_path: Parent directory for the login project written before the input check.
         monkeypatch: Supplies noninteractive input and a browser factory that cannot run.
+        capsys: Captures the diagnostic printed by the CLI.
     """
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
     browser_session = Mock(side_effect=AssertionError("Must not launch"))
@@ -399,6 +400,8 @@ def test_cli_rejects_pipe_before_opening_browser(tmp_path: Path, monkeypatch: py
     exit_code = main(["login", "--url", "https://example.test", "--output", str(output)])
 
     assert exit_code == 1
+    assert (output / "client.py").is_file(), "The generator must write its login client before checking the terminal."
+    assert "Login requires an interactive terminal" in capsys.readouterr().err
     browser_session.assert_not_called()
 
 

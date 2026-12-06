@@ -24,8 +24,8 @@ failure starts a fresh session.
    Preserve runtime defaults, exception behavior and session ownership.
 2. Read the authentication tests against those entry points. Give fixtures and
    helpers accurate types, and separate the action from assertions where it
-   clarifies the failed expectation. Run `python -m pytest tests/authentication`
-   from the repository root after installing the Poetry development dependencies.
+   clarifies the failed expectation. Run `poetry run pytest tests/authentication`
+   from the repository root after [installing the development dependencies](../README.md#run-tests-and-contributor-standards).
 3. Run the contributor checker and the full Docker fixture suite. The work is
    ready when the complete diff has an independent review and the same browser
    startup, confirmation and cleanup results still pass, including installed
