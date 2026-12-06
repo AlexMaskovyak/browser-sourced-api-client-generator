@@ -26,7 +26,7 @@ PIPELINE_TIMEOUT_SECONDS = 40
 PRODUCER_FAILURE_EXIT_CODE = 7
 
 
-def command(
+def run_generator_cli(
     arguments: Sequence[str],
     stdin: str | None = None,
     *,
@@ -40,6 +40,10 @@ def command(
         stdin: Text to pipe to the command, when needed.
         working_directory: Directory in which to start the process. Omit to inherit it.
         timeout_seconds: Maximum subprocess run time in seconds.
+
+    Returns:
+        The completed process. Tests read returncode for the exit status,
+        stdout for the JSON result, and stderr for progress or diagnostics.
     """
     return subprocess.run(
         [sys.executable, "-m", "website_client.cli", *arguments],
@@ -51,9 +55,15 @@ def command(
     )
 
 
-def test_cli_import_and_normalize_accept_standard_input_and_merge() -> None:
-    """Piped OpenAPI input retains its producer and normalizes to a ready service with diagnostics on stderr."""
-    imported = command(
+def test_import_and_normalize_keep_json_on_stdout_and_progress_on_stderr(*, fixtures: Path = FIXTURES) -> None:
+    """Require the piped import to produce a ready API and keep diagnostics out of JSON.
+
+    Args:
+        fixtures: Directory containing the sample OpenAPI definition.
+    """
+    openapi_source = (fixtures / "openapi.json").read_text()
+
+    import_process = run_generator_cli(
         [
             "import",
             "--openapi",
@@ -63,17 +73,18 @@ def test_cli_import_and_normalize_accept_standard_input_and_merge() -> None:
             "--producer",
             "upstream-tool",
         ],
-        (FIXTURES / "openapi.json").read_text(),
+        openapi_source,
     )
-    assert imported.returncode == 0, imported.stderr
-    source_bundle = json.loads(imported.stdout)
-    assert source_bundle["producer"]["name"] == "upstream-tool"
+    assert import_process.returncode == 0, import_process.stderr
+    imported_manifest = json.loads(import_process.stdout)
+    assert imported_manifest["producer"]["name"] == "upstream-tool"
 
-    normalized = command(["normalize", "--input", "-"], imported.stdout)
-    assert normalized.returncode == 0, normalized.stderr
-    assert json.loads(normalized.stdout)["services"][0]["status"] == "ready"
-    assert "Normalized services" in normalized.stderr
-    assert "Normalized services" not in normalized.stdout
+    normalize_process = run_generator_cli(["normalize", "--input", "-"], import_process.stdout)
+
+    assert normalize_process.returncode == 0, normalize_process.stderr
+    normalized_manifest = json.loads(normalize_process.stdout)
+    assert normalized_manifest["services"][0]["status"] == "ready"
+    assert "Normalized services" in normalize_process.stderr
 
 
 def test_generate_from_manifest_preserves_an_api_with_zero_endpoints(tmp_path: Path) -> None:
@@ -107,11 +118,16 @@ def test_generation_from_only_a_manifest_is_offline_and_records_hashes(tmp_path:
 
     report = generate_bundle(manifest, output, "bundle-client")
 
+    generation_report = json.loads((output / "generation.json").read_text())
     delivered_operations = (output / "operations.graphql").read_text()
+    source_schema_id = source_bundle["services"][0]["schemaArtifact"]
+    source_schema = next(item for item in source_bundle["artifacts"] if item["id"] == source_schema_id)
+    assert generation_report == report
     assert report["operations"] == ["CreateItem", "GetItem"]
     assert report["lineage"]["inputBundleSha256"] == digest(source_bundle)
     assert report["operationsSha256"] == sha256(delivered_operations)
-    assert report["lineage"]["sourceSchemaArtifact"]["sha256"] == source_bundle["artifacts"][0]["sha256"]
+    assert report["lineage"]["sourceSchemaArtifact"]["id"] == source_schema_id
+    assert report["lineage"]["sourceSchemaArtifact"]["sha256"] == source_schema["sha256"]
     assert not (output / "exploration.json").exists()
 
 
@@ -124,7 +140,7 @@ def test_generate_cli_reads_normalized_bundle_from_stdin(tmp_path: Path) -> None
     normalized_manifest = encoded(normalize_bundle(openapi_bundle()))
     output = tmp_path / "client"
 
-    result = command(
+    generate_process = run_generator_cli(
         [
             "generate",
             "--bundle",
@@ -137,8 +153,8 @@ def test_generate_cli_reads_normalized_bundle_from_stdin(tmp_path: Path) -> None
         normalized_manifest,
     )
 
-    assert result.returncode == 0, result.stderr
-    report = json.loads(result.stdout)
+    assert generate_process.returncode == 0, generate_process.stderr
+    report = json.loads(generate_process.stdout)
     assert report["operations"] == ["create_item", "get_item"]
     assert (output / "generation.json").exists()
 
@@ -153,11 +169,11 @@ def test_tampered_bundle_does_not_publish_a_client(tmp_path: Path) -> None:
     bundle["artifacts"][0]["content"] += "tampered"
     output = tmp_path / "client"
 
-    result = command(
+    generate_process = run_generator_cli(
         ["generate", "--bundle", "-", "--output", str(output)],
         encoded(bundle),
     )
-    assert result.returncode != 0, "Generation accepted a manifest with a mismatched content hash."
+    assert generate_process.returncode != 0, "Generation accepted a manifest with a mismatched content hash."
     assert not output.exists()
 
 
@@ -177,6 +193,11 @@ def run_producer_pipeline(
         exit_code: Process exit status for the producer after it emits the payload.
         fixtures: Directory that supplies the producer script.
         timeout_seconds: Maximum time for the full pipeline to finish.
+
+    Returns:
+        The Bash process result. With pipefail enabled a failing command
+        determines the exit status. Stdout contains the final generation report
+        when generation succeeds, and stderr carries the commands' diagnostics.
     """
     payload_path = tmp_path / "producer-output.json"
     payload_path.write_text(payload)
@@ -253,11 +274,11 @@ def test_normalize_success_reports_blocked_apis_without_claiming_generation(tmp_
     """
     manifest = encoded(graphql_bundle(schema=False, operations=False))
 
-    result = command(["normalize"], manifest, working_directory=tmp_path)
+    normalize_process = run_generator_cli(["normalize"], manifest, working_directory=tmp_path)
 
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout)["services"][0]["status"] == "blocked"
-    assert not (tmp_path / "client").exists()
+    assert normalize_process.returncode == 0, normalize_process.stderr
+    assert json.loads(normalize_process.stdout)["services"][0]["status"] == "blocked"
+    assert list(tmp_path.iterdir()) == [], "Normalizing to stdout must leave the working directory empty."
 
 
 def test_cli_combines_piped_operations_with_a_file_schema(tmp_path: Path) -> None:
@@ -269,40 +290,45 @@ def test_cli_combines_piped_operations_with_a_file_schema(tmp_path: Path) -> Non
     source = tmp_path / "registry.json"
     write_bundle(graphql_bundle(operations=False), source)
 
-    result = command(
+    normalize_process = run_generator_cli(
         ["normalize", "--input", "-", "--input", str(source)],
         encoded(graphql_bundle(schema=False)),
     )
 
-    assert result.returncode == 0, result.stderr
-    service = json.loads(result.stdout)["services"][0]
+    assert normalize_process.returncode == 0, normalize_process.stderr
+    service = json.loads(normalize_process.stdout)["services"][0]
     assert service["status"] == "ready"
     assert service["operationNames"] == ["CreateItem", "GetItem"]
 
 
-def test_merge_input_budget_stops_reading_before_all_inputs_accumulate(tmp_path: Path) -> None:
-    """Two individually valid manifests exceeding the shared byte limit produce no merged output.
+def test_normalize_charges_canonical_bytes_before_opening_the_next_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject the second input when canonical JSON uses more bytes than the files on disk.
 
     Args:
         tmp_path: Directory for both inputs and the prospective merged manifest.
+        monkeypatch: Sets a small input budget instead of writing large fixture files.
     """
-    content = encoded(graphql_bundle())
-    first_bundle_path, second_bundle_path = tmp_path / "first.json", tmp_path / "second.json"
-    first_bundle_path.write_text(content)
-    second_bundle_path.write_text(content)
-    # One bundle fits; two must exceed the aggregate input limit.
-    single_bundle_with_headroom_bytes = len(content.encode()) + 10
+    manifest = graphql_bundle()
+    compact_json = json.dumps(manifest, separators=(",", ":")).encode("utf-8")
+    canonical_size_bytes = len(encoded(manifest).encode("utf-8"))
+    first_manifest_path, second_manifest_path = tmp_path / "first.json", tmp_path / "second.json"
+    first_manifest_path.write_bytes(compact_json)
+    second_manifest_path.write_bytes(compact_json)
+    # Both files would fit if normalization charged only the compact bytes on disk.
+    shared_byte_limit = canonical_size_bytes + len(compact_json) - 1
+    assert len(compact_json) * 2 <= shared_byte_limit, "The compact fixtures must fit before canonical formatting."
+    monkeypatch.setattr(pipeline, "MAX_BUNDLE_BYTES", shared_byte_limit)
     output = tmp_path / "merged.json"
     options = argparse.Namespace(
         command="normalize",
-        input=[str(first_bundle_path), str(second_bundle_path)],
+        input=[str(first_manifest_path), str(second_manifest_path)],
         output=str(output),
         bind_schema=[],
         bind_operations=[],
     )
 
     with pytest.raises(BrowserError, match="size limit"):
-        pipeline.run_offline(options, max_bundle_bytes=single_bundle_with_headroom_bytes)
+        pipeline.run_offline(options)
 
     assert not output.exists()
 

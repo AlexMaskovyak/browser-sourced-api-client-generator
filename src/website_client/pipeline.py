@@ -45,7 +45,10 @@ def add_commands(
     normalize = commands.add_parser(
         "normalize",
         help="Validate and combine discovery manifests without opening a browser.",
-        description="Validate definitions and assign generation status to each API. Reads discovery manifests and writes one manifest JSON document. Sends no API requests; blocked APIs remain in the output for inspection.",
+        description=(
+            "Validate definitions and assign generation status to each API. Reads discovery manifests "
+            "and writes one manifest JSON document. Sends no API requests; blocked APIs remain in the output for inspection."
+        ),
     )
     normalize.add_argument(
         "--input",
@@ -68,7 +71,10 @@ def add_commands(
     imported = commands.add_parser(
         "import",
         help="Create a manifest from operations or an API definition.",
-        description="Read OpenAPI, GraphQL operations, or an optional GraphQL schema and write manifest JSON. Sends no API requests. Use --endpoint for GraphQL or OpenAPI without absolute server URLs.",
+        description=(
+            "Read OpenAPI, GraphQL operations, or an optional GraphQL schema and write manifest JSON. "
+            "Sends no API requests. Use --endpoint for GraphQL or OpenAPI without absolute server URLs."
+        ),
     )
     source = imported.add_mutually_exclusive_group()
     source.add_argument("--openapi", help="Local OpenAPI JSON/YAML file, or '-' for stdin.")
@@ -101,12 +107,11 @@ def add_commands(
     imported.add_argument("--output", default="-", help="New manifest JSON file; default stdout.")
 
 
-def import_definition(options: argparse.Namespace, *, max_api_document_bytes: int = MAX_API_DOCUMENT_BYTES) -> Manifest:
+def import_definition(options: argparse.Namespace) -> Manifest:
     """Convert local definitions into a portable manifest with explicit endpoint ownership.
 
     Args:
         options: Parsed `import` inputs, endpoint override and source description.
-        max_api_document_bytes: Maximum bytes to read from each input document.
 
     Returns:
         A discovery manifest with each API linked to its imported documents.
@@ -122,7 +127,7 @@ def import_definition(options: argparse.Namespace, *, max_api_document_bytes: in
 
         if not options.endpoint:
             raise BrowserError("Operation import requires --endpoint.")
-        text = read_text(options.operations, max_api_document_bytes)
+        text = read_text(options.operations, MAX_API_DOCUMENT_BYTES)
         try:
             compile_operations((text,))
         except ValueError as error:
@@ -147,7 +152,7 @@ def import_definition(options: argparse.Namespace, *, max_api_document_bytes: in
         raise BrowserError("--operations is only used with GraphQL.")
     if source_path == "-" and options.operations == "-":
         raise BrowserError("Only one imported document can use stdin.")
-    source = read_text(source_path, max_api_document_bytes)
+    source = read_text(source_path, MAX_API_DOCUMENT_BYTES)
     producer = Producer(options.producer, options.producer_version)
     if options.openapi:
         spec = openapi_document(source)
@@ -187,7 +192,7 @@ def import_definition(options: argparse.Namespace, *, max_api_document_bytes: in
         document = Artifact.create(
             "imported-operations.graphql",
             Kind.GRAPHQL_OPERATIONS,
-            read_text(options.operations, max_api_document_bytes),
+            read_text(options.operations, MAX_API_DOCUMENT_BYTES),
             Source.EXTERNAL,
             locations=(endpoint,),
             producer=producer,
@@ -201,63 +206,59 @@ def import_definition(options: argparse.Namespace, *, max_api_document_bytes: in
     )
 
 
-def run_offline(options: argparse.Namespace, *, max_bundle_bytes: int = MAX_BUNDLE_BYTES) -> None:
-    """Write one manifest to the requested file or stdout, with progress on stderr.
+def run_offline(options: argparse.Namespace) -> None:
+    """Run `import` or `normalize` and write one manifest to the requested destination.
 
     Args:
-        options: Parsed `import` or `normalize` arguments with the output destination.
-        max_bundle_bytes: Combined byte limit for manifests read by `normalize`.
-    """
-    if options.command == "import":
-        value = import_definition(options)
-    else:
-        inputs = _read_normalization_inputs(options.input or ["-"], max_bundle_bytes)
-        value = normalize_manifest(
-            merge_manifests(inputs),
-            bind_schema=options.bind_schema,
-            bind_operations=options.bind_operations,
-        )
-        summary = "; ".join(f"{item.id} [{item.protocol.value} {item.endpoint}]:{item.status.value}" for item in value.services)
-        print("Normalized services: " + (summary or "none"), file=sys.stderr)
-    write_manifest(value, options.output)
-
-
-def _read_normalization_inputs(
-    sources: list[str],
-    max_bundle_bytes: int,
-    *,
-    max_merge_inputs: int = MAX_MERGE_BUNDLES,
-) -> tuple[Manifest, ...]:
-    """Read manifests in order within the shared count and byte limits.
-
-    Args:
-        sources: Manifest paths, with `-` for at most one stdin input.
-        max_bundle_bytes: Combined byte budget, reduced by each canonical manifest's size.
-        max_merge_inputs: Maximum number of manifests to read.
+        options: Parsed command, inputs and destination. A destination of `-`
+            writes JSON to stdout. Normalization prints service statuses to stderr.
 
     Raises:
-        BrowserError: An input is invalid or exceeds a limit.
+        BrowserError: An input is invalid, exceeds a limit or cannot be combined.
     """
-    if len(sources) > max_merge_inputs:
-        raise BrowserError(f"Merge at most {max_merge_inputs} manifests.")
-    if sources.count("-") > 1:
+    if options.command == "import":
+        imported_manifest = import_definition(options)
+        write_manifest(imported_manifest, options.output)
+        return
+
+    manifest_paths = options.input or ["-"]
+    if len(manifest_paths) > MAX_MERGE_BUNDLES:
+        raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
+    if manifest_paths.count("-") > 1:
         raise BrowserError("Only one bundle input can use stdin.")
 
-    inputs = []
-    remaining_bytes = max_bundle_bytes
-    for source in sources:
-        manifest = read_manifest(source, limit=remaining_bytes)
-        canonical_bytes = encoded(manifest.to_dict()).encode("utf-8")
-        remaining_bytes -= len(canonical_bytes)
-        inputs.append(manifest)
-    return tuple(inputs)
+    manifests = []
+    remaining_input_bytes = MAX_BUNDLE_BYTES
+    for path in manifest_paths:
+        manifest = read_manifest(path, limit=remaining_input_bytes)
+        # The merger counts the canonical UTF-8 form. Debit that size before
+        # opening the next input, even when the source file used less whitespace.
+        canonical_json_bytes = encoded(manifest.to_dict()).encode("utf-8")
+        remaining_input_bytes -= len(canonical_json_bytes)
+        manifests.append(manifest)
+
+    merged_manifest = merge_manifests(tuple(manifests))
+    normalized_manifest = normalize_manifest(
+        merged_manifest,
+        bind_schema=options.bind_schema,
+        bind_operations=options.bind_operations,
+    )
+    service_summaries = (f"{service.id} [{service.protocol.value} {service.endpoint}]:{service.status.value}" for service in normalized_manifest.services)
+    summary = "; ".join(service_summaries)
+    print("Normalized services: " + (summary or "none"), file=sys.stderr)
+    write_manifest(normalized_manifest, options.output)
 
 
 def artifact_reference(document: Artifact) -> dict[str, object]:
-    """Return the document ID, content digest and source details for the generation report.
+    """Describe a source document in the generated project's `generation.json`.
 
     Args:
         document: Manifest document whose source contributed to the generated package.
+
+    Returns:
+        A JSON object with the manifest document's `id`, its `sha256` content hash
+        and its `provenance`. These fields let a reader match the report back to
+        the manifest and verify which version of the source document was used.
     """
     return {
         "id": document.id,
@@ -281,8 +282,10 @@ def generate_bundle(source: str | Path, output: str | Path, name: str, identifie
         allow_inferred: Permit generation from an inferred API definition.
 
     Returns:
-        A generation report with the backend, generated operations and their
-        input references.
+        The report written to `generation.json` and printed by the CLI. The
+        `generator` and `operations` fields identify the backend and generated
+        operations. `lineage` identifies the selected service and the manifest
+        documents that supplied its definition.
     """
     from .generation import generate
 

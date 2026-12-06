@@ -22,11 +22,13 @@ def login(url: str | None = WEBSITE, *, browser: str = "chrome", browser_path: s
         browser_path: Absolute path to a custom browser executable.
 
     Returns:
-        A context manager for the signed-in browser session.
+        A context manager. Enter it to open Chrome and wait for the user's
+        confirmation. The context yields the confirmed session, then closes
+        the browser when the caller leaves the context.
 
     Raises:
-        BrowserError: Sign-in could not start or the supplied URL is outside the
-            recorded website for a client that saves its session.
+        BrowserError: Entering the context fails if sign-in cannot start or a
+            client that saves its session is given a URL outside its recorded origin.
     """
     return _login(url, browser, browser_path)
 
@@ -120,6 +122,9 @@ def run_login(options: argparse.Namespace, parser: argparse.ArgumentParser) -> i
 
     Returns:
         Zero after sign-in confirmation, one for a browser error or 130 for cancellation.
+
+    Raises:
+        SystemExit: Argparse exits with status two when the login URL is missing.
     """
     if not options.url:
         parser.error("Supply the website login address with --url https://...")

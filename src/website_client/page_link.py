@@ -23,7 +23,11 @@ class PageLink:
             raise ValueError("A page link needs a literal website path.")
 
     def openapi_paths(self) -> dict[str, Any]:
-        """Return one OpenAPI path with a GET operation whose response is HTML."""
+        """Return the contents of the OpenAPI `paths` mapping for this page.
+
+        The page path is the only key. Its `get` entry names the generated
+        `read_linked_page` operation and describes the HTML response as a string.
+        """
         return {
             self.path: {
                 "get": {

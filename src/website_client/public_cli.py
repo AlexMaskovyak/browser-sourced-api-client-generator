@@ -13,13 +13,16 @@ from .http_response import AUTHENTICATION_REQUIRED
 
 
 def boolean(value: str) -> bool:
-    """Parse a case-insensitive true or false value for an operation.
+    """Convert explicitly supplied CLI text to a boolean operation argument.
 
     Args:
         value: Text passed with a generated boolean flag.
 
+    Returns:
+        True for `true` and False for `false`. Letter case is ignored.
+
     Raises:
-        argparse.ArgumentTypeError: The value is neither true nor false.
+        argparse.ArgumentTypeError: Any other text makes argparse reject the flag value.
     """
     normalized_value = value.lower()
     if normalized_value not in {"true", "false"}:
@@ -111,7 +114,10 @@ def main(args: Sequence[str] | None = None, *, authentication_required_code: str
 
     Returns:
         Zero after a successful command or one when a saved-session read fails.
-        Delegated commands return their own status.
+        Login and explicit-address operations return their own command's status.
+
+    Raises:
+        SystemExit: Argparse exits with status zero for help or two for invalid arguments.
     """
     arguments = list(sys.argv[1:] if args is None else args)
     command_name = arguments[0] if arguments else ""

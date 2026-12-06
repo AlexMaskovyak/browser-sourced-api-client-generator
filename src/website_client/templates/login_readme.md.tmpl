@@ -2,16 +2,33 @@
 
 Open the website in a fresh browser and confirm sign-in from the terminal.
 Install Python 3.11 or newer and Chrome or Chromium first. On macOS or Linux,
-run these commands from the generated directory beside `requirements.txt`.
-They create a local Python environment and install the client.
+create a local environment in the directory where you want to install the client.
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
+```
+
+If you received a wheel, enter its absolute path when prompted.
+
+```sh
+printf 'Path to the generated .whl file: '
+read -r client_wheel
+python -m pip install "$$client_wheel"
+```
+
+If you received the generated source directory, create the environment there
+and install from the directory containing `requirements.txt`.
+
+```sh
 python3 -m pip install -r requirements.txt
 ```
 
+Installation can download dependencies. If pip cannot find the input file,
+check the path or current directory and rerun the install command.
+
 If the package includes a website address, run `$login_command` to sign in there.
+If this command uses `client.py`, run it from the generated source directory.
 To supply the address yourself, enter the HTTPS sign-in URL when prompted below.
 
 ```sh
@@ -27,6 +44,6 @@ return to the terminal and press Enter. The command closes its browser and print
 browser with `--browser-path`. If the address opens the wrong page, cancel
 with Ctrl+C and run the command again with the correct sign-in address.
 
-The `python3 client.py login` launcher also works from the generated directory.
+Source deliveries also include the `python3 client.py login` launcher.
 Each login starts a fresh browser. The generated directory contains no passwords
 or cookies.
