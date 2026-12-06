@@ -982,9 +982,9 @@ poetry run python scripts/check-standards.py origin/main
 
 Exit status zero means it passed. The check runs Black, isort and Flake8 against changed Python.
 Black and isort use a 160-column target, and Flake8 allows long lines such as URLs. The check also
-verifies docstrings and compares the three contributor instruction copies. Fix the reported files
-and rerun it. If you edit `AGENTS.md`, copy it to the other instruction files and verify both
-copies.
+checks for missing docstrings and compares the three contributor instruction copies. Fix the
+reported files and rerun it. If you edit `AGENTS.md`, copy it to the other instruction files and
+verify both copies.
 
 ```sh
 cp AGENTS.md .github/copilot-instructions.md
@@ -996,6 +996,10 @@ cmp AGENTS.md CLAUDE.md
 ### Prepare a pull request
 
 Use the [PR template](.github/pull_request_template.md). Explain the caller's concrete problem, the
-resulting behavior and any steps they need to take. Record the tested commit, commands, observed
-results and limits. Link related PRs and give their merge order if it matters. An independent
-reviewer checks the whole diff and renews their review after a code push.
+resulting behavior and any steps they need to take. In **Verification**, include the tested commit
+hash, the checks you ran, what happened and what remains unverified. Keep one-off test results
+and verification logs out of committed docs. Keep repeatable commands and expected results
+in the docs. Link related PRs and give their merge order if it matters.
+
+Ask an [independent reviewer](tests/README.md#review-the-change-independently) to read the full
+diff and review readability, behavior and test diagnostics. Renew the review after a code push.
