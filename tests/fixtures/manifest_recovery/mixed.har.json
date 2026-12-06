@@ -1,0 +1,31 @@
+{
+  "log": {
+    "version": "1.2",
+    "entries": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://app.example.test/api/items/%7Bid_3%7D"
+        },
+        "response": {
+          "status": 200,
+          "content": {"mimeType": "application/json", "text": "{\"state\":\"open\"}"}
+        }
+      },
+      {
+        "request": {
+          "method": "POST",
+          "url": "https://api.example.test/graphql",
+          "postData": {
+            "mimeType": "application/json",
+            "text": "{\"operationName\":\"ListItems\",\"query\":\"query ListItems { items { state } }\"}"
+          }
+        },
+        "response": {
+          "status": 0,
+          "content": {"mimeType": "application/json", "text": ""}
+        }
+      }
+    ]
+  }
+}
