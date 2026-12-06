@@ -354,7 +354,7 @@ class BrowserSession:
         return self._page.evaluate(snapshot_script)
 
     def save_session_state(self, directory: str | os.PathLike[str] | None) -> None:
-        """Save this sign-in session to the private profile store.
+        """Replace the stored sign-in session so it can outlast this browser.
 
         Args:
             directory: Private profile directory, or None to use configured or default storage.
@@ -392,6 +392,8 @@ class BrowserSession:
         Args:
             prompt: Instructions to print before waiting for Enter.
             input_stream: Interactive input stream. Omit to use standard input.
+                On Windows the stream qualifies the terminal and the Windows
+                console supplies the keystrokes.
             output_stream: Stream for the prompt. Omit to use standard error.
             poll: Optional callback to dispatch events in place of the default
                 Playwright wait.
@@ -458,7 +460,8 @@ class BrowserSession:
         visible password field. These checks describe the current page.
 
         Args:
-            input_stream: Interactive input stream. Omit to use standard input.
+            input_stream: Interactive terminal as accepted by wait_for_enter.
+                Omit to use standard input.
             output_stream: Stream for the prompt. Omit to use standard error.
             prompt: Optional replacement for the default sign-in instructions.
 

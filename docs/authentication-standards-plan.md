@@ -12,10 +12,11 @@ DevTools Protocol events. Chrome supplies the current tab, frame and login
 view. The confirmation step reports the user's acknowledgement. It sends no
 service API request and makes no claim about the resulting API authorization.
 
-Temporary sessions dispose of their own browser and profile after use. Attached
-sessions release only the connection and event listener they opened. Existing
-errors keep their exit behavior. Anyone retrying after a temporary launch
-failure starts a fresh session.
+Temporary sessions close their browser and remove its disposable Chrome
+profile. A saved sign-in session lives in a separate private profile store
+and survives that cleanup. Attached sessions detach their protocol connection
+and stop their Playwright driver while the browser stays open. Anyone retrying
+after a temporary launch failure starts a fresh session.
 
 ## Milestones and tests
 
