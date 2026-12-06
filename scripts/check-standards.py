@@ -5,11 +5,12 @@ import ast
 import os
 import subprocess
 from collections import Counter
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 
-def main():
-    """Compare instructions and check edited Python code, returning a failing status on errors."""
+def main() -> int:
+    """Print contributor-rule violations and return zero when all checks pass."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base", nargs="?", default="origin/main")
     args = parser.parse_args()
@@ -19,8 +20,8 @@ def main():
 
     failures = instruction_errors()
     changes = changed_python_files(base)
-    for path, existed_at_base in changes.items():
-        previous = git("show", f"{base}:{path}") if existed_at_base else b""
+    for path, has_baseline in changes.items():
+        previous = git("show", f"{base}:{path}") if has_baseline else b""
         failures.extend(docstring_errors(path, previous))
 
     for failure in failures:
@@ -45,13 +46,20 @@ def main():
     return int(bool(failures))
 
 
-def git(*arguments):
-    """Return Git output as bytes so NUL-delimited paths retain their spelling."""
+def git(*arguments: str) -> bytes:
+    """Run Git and return stdout without decoding paths or file contents.
+
+    Args:
+        *arguments: Git subcommand and arguments.
+
+    Raises:
+        subprocess.CalledProcessError: Git returned a nonzero exit status.
+    """
     return subprocess.check_output(["git", *arguments])
 
 
-def instruction_errors():
-    """Report missing or different assistant copies of the contributor rules."""
+def instruction_errors() -> list[str]:
+    """Return one error per instruction copy that differs, is missing or is a symlink."""
     canonical = Path("AGENTS.md").read_bytes()
     copies = [Path(".github/copilot-instructions.md"), Path("CLAUDE.md")]
     return [
@@ -61,9 +69,17 @@ def instruction_errors():
     ]
 
 
-def changed_python_files(base):
-    """Map each edited Python path to whether it has comparable source at the base."""
-    changes = {}
+def changed_python_files(base: str) -> dict[Path, bool]:
+    """List edited and untracked Python files, excluding symlinks.
+
+    Args:
+        base: Merge-base commit to compare with the current checkout.
+
+    Returns:
+        Paths relative to the checkout root with True for files Git reports as
+        modified and False for added, untracked or type-changed files.
+    """
+    changes: dict[Path, bool] = {}
     records = git(
         "diff",
         "--no-renames",
@@ -85,8 +101,13 @@ def changed_python_files(base):
     return {path: existed for path, existed in changes.items() if not path.is_symlink()}
 
 
-def docstring_errors(path, previous):
-    """Report missing docstrings on new or edited definitions, including body-only edits."""
+def docstring_errors(path: Path, previous: bytes) -> Iterator[str]:
+    """Yield one diagnostic per new or edited function with no docstring.
+
+    Args:
+        path: Python file to check, relative to the checkout root.
+        previous: File bytes at the merge base, or empty bytes for a new file.
+    """
     try:
         baseline_tree = ast.parse(previous)
     except SyntaxError:
@@ -105,8 +126,23 @@ def docstring_errors(path, previous):
         yield f"{path}:{line}: add a docstring to {qualified_name}."
 
 
-def undocumented_functions(node, lines, scope=()):
-    """Yield each undocumented function's qualified name, source text and line number."""
+def undocumented_functions(
+    node: ast.AST,
+    lines: Sequence[bytes],
+    scope: tuple[str, ...] = (),
+) -> Iterator[tuple[tuple[str, tuple[bytes, ...]], int]]:
+    """Yield each undocumented definition's comparison key and line number.
+
+    Args:
+        node: Python syntax node whose children remain to be checked.
+        lines: Source lines, with syntax positions starting at line 1.
+        scope: Names of enclosing functions and classes, outermost first.
+
+    Returns:
+        An iterator of pairs. The key combines the dotted name with source lines
+        so the caller can match unchanged definitions. The value is the 1-based
+        line number of the function or method in this source.
+    """
     for child in ast.iter_child_nodes(node):
         child_scope = scope
         if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -117,8 +153,13 @@ def undocumented_functions(node, lines, scope=()):
         yield from undocumented_functions(child, lines, child_scope)
 
 
-def function_source(function, lines):
-    """Include decorators and trailing body comments when comparing function edits."""
+def function_source(function: ast.FunctionDef | ast.AsyncFunctionDef, lines: Sequence[bytes]) -> tuple[bytes, ...]:
+    """Return the source lines that belong to a function or method.
+
+    Args:
+        function: Python function node with source positions.
+        lines: Lines of the source used to parse the node.
+    """
     start = function.decorator_list[0].lineno if function.decorator_list else function.lineno
     end = function.end_lineno
     header = lines[function.lineno - 1].expandtabs()
