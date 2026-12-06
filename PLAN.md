@@ -106,3 +106,19 @@ for browser-captured REST and GraphQL operations. Follow
    standards checker and full relevant Docker suite, and report live service
    evidence separately from fixture results. Include tested commits and
    remaining limits in the review or handoff.
+
+## Verify generation when a captured contract is unusable
+
+1. Import a synthetic HTTP archive with a REST read whose path contains an
+   encoded placeholder and a named GraphQL read on a separate API host. Check
+   that discovery saves the operations and reports its limited coverage.
+2. Use a saved manifest with an invalid inferred OpenAPI definition. The manifest
+   is the handoff between discovery and generation. Normalization validates each
+   service independently and records why a service is blocked. Generation selects
+   a usable service and publishes only that client's files. The source manifest
+   remains available for inspection or regeneration.
+3. Verify that the CLI generates the captured GraphQL read at the recorded API
+   endpoint and reports the blocked REST service. With only the blocked service,
+   verify a nonzero exit and no published package. Use reserved `.test` hosts and
+   saved inputs throughout. Run the focused integration test, contributor
+   standards check and complete Docker suite before handoff.
