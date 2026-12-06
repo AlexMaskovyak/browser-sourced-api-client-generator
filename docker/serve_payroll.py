@@ -7,12 +7,13 @@ import signal
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from types import FrameType
 
 from payroll_http import PayrollRequestHandler
 from payroll_site import PayrollSite
 
 
-def main():
+def main() -> None:
     """Start the selected protocol on a Docker-accessible port and wait for termination."""
     parser = argparse.ArgumentParser(description="Serve an isolated synthetic payroll demonstration website over HTTPS.")
     parser.add_argument("--protocol", choices=("rest", "graphql"), required=True)
@@ -39,8 +40,13 @@ def main():
         destination.write("\n")
     stopped = threading.Event()
 
-    def stop(_signal, _frame):
-        """Allow the main thread to close the listener after a normal container stop."""
+    def stop(_signal: int, _frame: FrameType | None) -> None:
+        """Tell the main thread to close listeners after a stop signal.
+
+        Args:
+            _signal: Signal number delivered by Python. Both stop signals do the same work.
+            _frame: Interrupted Python frame supplied by the signal handler.
+        """
         stopped.set()
 
     signal.signal(signal.SIGINT, stop)

@@ -1,5 +1,6 @@
 """Serve website assets that exercise real browser exploration and blocked writes."""
 
+from collections.abc import Mapping
 from pathlib import Path
 
 SITE_ASSETS = Path(__file__).with_name("exploration_app")
@@ -15,10 +16,16 @@ ROUTES = {
 }
 
 
-def response(path):
-    """Return the content type and text for a known exploration route, or None."""
-    asset_name = ROUTES.get(path)
+def response(path: str, *, routes: Mapping[str, str] = ROUTES, site_assets: Path = SITE_ASSETS) -> tuple[str, str] | None:
+    """Return the media type and content for an exploration fixture, or None for an unknown route.
+
+    Args:
+        path: Request path and optional query as sent by the browser.
+        routes: Request paths mapped to local fixture filenames.
+        site_assets: Directory containing those fixture files.
+    """
+    asset_name = routes.get(path)
     if asset_name is None:
         return None
     content_type = "application/javascript" if asset_name.endswith(".js") else "text/html"
-    return content_type, (SITE_ASSETS / asset_name).read_text()
+    return content_type, (site_assets / asset_name).read_text()

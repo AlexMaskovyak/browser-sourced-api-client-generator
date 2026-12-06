@@ -6,12 +6,14 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal, NoReturn
 from urllib.parse import urlsplit
 
 import pytest
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Page, Response, expect, sync_playwright
 
 REPOSITORY = Path(__file__).resolve().parents[2]
+PayrollProtocol = Literal["rest", "graphql"]
 pytestmark = pytest.mark.skipif(
     Path("/work/docker/test-chromium.sh").is_file(),
     reason="Run this host Chrome check outside the isolated Docker test image; see tests/README.md",
@@ -28,8 +30,12 @@ class PrivateCredentials:
 
 
 @pytest.mark.parametrize("protocol", ["rest", "graphql"])
-def test_host_chrome_recovers_from_bad_password_and_reads_expense_rows(protocol):
-    """Fresh installed Chrome completes the published localhost sign-in and renders the backend's expense rows."""
+def test_host_chrome_recovers_from_bad_password_and_reads_expense_rows(protocol: PayrollProtocol) -> None:
+    """Fresh installed Chrome completes sign-in and displays current backend expenses.
+
+    Args:
+        protocol: Compose service and API protocol to verify.
+    """
     url, credentials = _compose_sign_in_inputs(protocol)
     with sync_playwright() as playwright:
         with playwright.chromium.launch(channel="chrome", headless=True) as browser:
@@ -45,8 +51,13 @@ def test_host_chrome_recovers_from_bad_password_and_reads_expense_rows(protocol)
             _expect_backend_expense_rows(page, protocol)
 
 
-def _recover_from_rejected_password(page, credentials):
-    """Submit an incorrect password, check the retry guidance, and enter the current valid credentials."""
+def _recover_from_rejected_password(page: Page, credentials: PrivateCredentials) -> None:
+    """Verify a rejected password gives retry guidance and the valid password opens verification.
+
+    Args:
+        page: Chrome tab at the password form.
+        credentials: Current disposable account for the selected site.
+    """
     try:
         _submit_password(page, credentials, "synthetic-invalid-password")
         expect(page.get_by_role("alert")).to_contain_text(re.compile(r"try again", re.IGNORECASE))
@@ -57,16 +68,28 @@ def _recover_from_rejected_password(page, credentials):
         _fail_without_private_values("Password rejection or recovery failed", error, credentials)
 
 
-def _submit_password(page, credentials, password):
-    """Enter private account inputs and wait for the submitted form's resulting document."""
+def _submit_password(page: Page, credentials: PrivateCredentials, password: str) -> None:
+    """Submit the password form and wait for its next document to load.
+
+    Args:
+        page: Chrome tab with the password form visible.
+        credentials: Disposable account whose username fills the form.
+        password: Password to exercise, either intentionally invalid or current.
+    """
     page.get_by_label("Username", exact=True).fill(credentials.username)
     page.get_by_label("Password", exact=True).fill(password)
     with page.expect_navigation(wait_until="domcontentloaded"):
         page.get_by_role("button", name="Sign in", exact=True).click()
 
 
-def _submit_verification_code(page, credentials, dashboard_url):
-    """Enter the private verification code and require arrival at the protected dashboard."""
+def _submit_verification_code(page: Page, credentials: PrivateCredentials, dashboard_url: str) -> None:
+    """Submit the verification form and wait for the protected dashboard.
+
+    Args:
+        page: Chrome tab with the verification form visible.
+        credentials: Disposable account with the current verification code.
+        dashboard_url: Localhost dashboard URL to expect after sign-in.
+    """
     try:
         page.get_by_label("Verification code", exact=True).fill(credentials.code)
         page.get_by_role("button", name="Verify", exact=True).click()
@@ -75,16 +98,29 @@ def _submit_verification_code(page, credentials, dashboard_url):
         _fail_without_private_values("Verification failed", error, credentials)
 
 
-def _fail_without_private_values(step, error, credentials):
-    """Preserve useful browser diagnostics while replacing private input values and hiding private locals."""
+def _fail_without_private_values(step: str, error: Exception, credentials: PrivateCredentials) -> NoReturn:
+    """Fail the test with browser diagnostics after removing the disposable credentials.
+
+    Args:
+        step: Action that failed.
+        error: Original browser, assertion or timeout error.
+        credentials: Account values to remove from the diagnostic.
+    """
     diagnostic = str(error)
     for value in (credentials.username, credentials.password, credentials.code):
         diagnostic = diagnostic.replace(value, "[private input]")
     pytest.fail(f"{step}: {diagnostic}", pytrace=False)
 
 
-def _compose_sign_in_inputs(protocol):
-    """Read the selected service's current HTTP port and private credentials through Compose."""
+def _compose_sign_in_inputs(protocol: PayrollProtocol) -> tuple[str, PrivateCredentials]:
+    """Return the selected service's published dashboard URL and disposable account.
+
+    Args:
+        protocol: Name of the running Compose service.
+
+    Raises:
+        RuntimeError: Compose did not publish a valid HTTP port for the service.
+    """
     project = os.environ.get("PAYROLL_COMPOSE_PROJECT", "website-client-payroll")
     published = _compose_output(project, "port", protocol, "8080").strip()
     port = int(published.rsplit(":", 1)[1])
@@ -100,11 +136,20 @@ def _compose_sign_in_inputs(protocol):
         pytest.fail(f"Could not read a complete private account for Compose project {project}, service {protocol}. See tests/README.md.", pytrace=False)
 
 
-def _compose_output(project, *arguments):
-    """Capture one read-only Compose result without printing command output or private values."""
+def _compose_output(project: str, *arguments: str, repository: Path = REPOSITORY) -> str:
+    """Return stdout from a read-only Compose command without printing it.
+
+    Args:
+        project: Name passed to `docker compose -p` when starting the sites.
+        *arguments: Compose subcommand and its arguments.
+        repository: Checkout containing the payroll Compose configuration.
+
+    Raises:
+        RuntimeError: Compose returned a nonzero exit status.
+    """
     result = subprocess.run(
-        ["docker", "compose", "-p", project, "-f", str(REPOSITORY / "docker/payroll.compose.yaml"), *arguments],
-        cwd=REPOSITORY,
+        ["docker", "compose", "-p", project, "-f", str(repository / "docker/payroll.compose.yaml"), *arguments],
+        cwd=repository,
         capture_output=True,
         text=True,
         check=False,
@@ -117,12 +162,21 @@ def _compose_output(project, *arguments):
     return result.stdout
 
 
-def _expect_backend_expense_rows(page, protocol):
-    """Compare visible expense IDs and values with the response received from the running backend."""
+def _expect_backend_expense_rows(page: Page, protocol: PayrollProtocol) -> None:
+    """Open the expenses view and compare its visible rows with the actual response.
+
+    Args:
+        page: Chrome tab at the signed-in dashboard.
+        protocol: API type that determines the response path and structure.
+    """
     target_path = "/api/expenses" if protocol == "rest" else "/graphql"
 
-    def is_expense_response(response):
-        """Select the actual expenses read issued by the website control."""
+    def is_expense_response(response: Response) -> bool:
+        """Match only the expenses read issued by the website control.
+
+        Args:
+            response: Playwright response to compare with the expected request path.
+        """
         return urlsplit(response.url).path == target_path and response.request.resource_type in {"fetch", "xhr"}
 
     with page.expect_response(is_expense_response) as received:
