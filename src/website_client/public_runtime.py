@@ -7,6 +7,7 @@ from contextlib import closing
 from http.cookiejar import Cookie, CookieJar, DefaultCookiePolicy, eff_request_host
 from importlib.resources import files
 from os import PathLike
+from typing import cast
 from urllib.request import Request
 
 import httpx
@@ -246,12 +247,7 @@ class PublicClient:
         website = metadata["website"]
         endpoint = metadata.get("apiBaseUrl", website)
         operation = metadata["operations"][name]
-        for parameter in operation["parameters"]:
-            if parameter.get("location") != "path":
-                continue
-            value = arguments[parameter["python"]]
-            if isinstance(value, str) and value in {"", ".", ".."}:
-                raise OperationError("invalid_path_argument")
+        _validate_path_arguments(operation["parameters"], arguments)
 
         module = importlib.import_module(operation["module"])
         upstream = importlib.import_module(__package__ + ".client").Client
@@ -281,6 +277,22 @@ class PublicClient:
 
             store.save(cookies.storage_state())
             return response.parsed
+
+
+def _validate_path_arguments(parameters: Iterable[Mapping[str, object]], arguments: Mapping[str, object]) -> None:
+    """Reject path values that could change the route during URL normalization.
+
+    Args:
+        parameters: Recorded operation parameters with their location and Python name.
+        arguments: Values supplied to the generated read by its caller.
+
+    Raises:
+        OperationError: A path value is an empty string or a dot segment.
+    """
+    path_argument_names = (cast(str, parameter["python"]) for parameter in parameters if parameter.get("location") == "path")
+    path_values = (arguments[name] for name in path_argument_names)
+    if any(isinstance(value, str) and value in {"", ".", ".."} for value in path_values):
+        raise OperationError("invalid_path_argument")
 
 
 def _request_with_transport_headers(request: httpx.Request, *, transport_headers: Collection[str] = TRANSPORT_HEADERS) -> httpx.Request:

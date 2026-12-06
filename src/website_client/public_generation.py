@@ -13,7 +13,7 @@ from string import Template
 from typing import TYPE_CHECKING, Any
 
 from .login_pagination import CONTINUATION, CURSOR_ARGUMENT
-from .openapi_generation import inferred_read_name, request_builder_fields, request_path_template
+from .openapi_generation import inferred_read_name, request_keyword_expressions, request_path_template
 
 if TYPE_CHECKING:
     from .generation import GeneratedProject
@@ -96,7 +96,7 @@ def describe_operation(
     if has_path_parameters and sdk_arguments & {"help", "url"}:
         return None
     if has_path_parameters:
-        url = request_builder_fields(builder).get("url")
+        url = request_keyword_expressions(builder).get("url")
         path_arguments = path_mapping(url, path)
         mapping.update({("path", wire): name for wire, name in path_arguments.items()})
 
@@ -135,10 +135,32 @@ def path_mapping(url: ast.expr | None, path: str) -> dict[str, str]:
     sdk_path = request_path_template(url)
     if not isinstance(url, ast.Call) or sdk_path is None:
         return {}
-    if PATH_PARAMETER.sub("{}", path) != PATH_PARAMETER.sub("{}", sdk_path):
+    declared_route_shape = PATH_PARAMETER.sub("{}", path)
+    sdk_route_shape = PATH_PARAMETER.sub("{}", sdk_path)
+    if declared_route_shape != sdk_route_shape:
         return {}
 
-    format_arguments = {}
+    declared_placeholders = PATH_PARAMETER.findall(path)
+    sdk_placeholders = PATH_PARAMETER.findall(sdk_path)
+    argument_by_sdk_placeholder = _quoted_format_arguments(url)
+    if set(argument_by_sdk_placeholder) != set(sdk_placeholders):
+        return {}
+
+    placeholder_pairs = zip(declared_placeholders, sdk_placeholders, strict=True)
+    return {declared: argument_by_sdk_placeholder[generated] for declared, generated in placeholder_pairs}
+
+
+def _quoted_format_arguments(url: ast.Call) -> dict[str, str]:
+    """Read the SDK argument name for each quoted URL format placeholder.
+
+    Args:
+        url: The SDK's parsed URL format call.
+
+    Returns:
+        A mapping from each format keyword to the Python argument it quotes.
+        Return an empty mapping if a keyword does not use `quote(str(argument), safe="")`.
+    """
+    argument_by_placeholder = {}
     for keyword in url.keywords:
         if keyword.arg is None:
             return {}
@@ -148,15 +170,10 @@ def path_mapping(url: ast.expr | None, path: str) -> dict[str, str]:
                 args=[ast.Call(func=ast.Name(id="str"), args=[ast.Name(id=name)], keywords=[])],
                 keywords=[ast.keyword(arg="safe", value=ast.Constant(value=""))],
             ):
-                format_arguments[keyword.arg] = name
+                argument_by_placeholder[keyword.arg] = name
             case _:
                 return {}
-
-    wire_slots = PATH_PARAMETER.findall(path)
-    sdk_slots = PATH_PARAMETER.findall(sdk_path)
-    if set(format_arguments) != set(sdk_slots):
-        return {}
-    return {wire: format_arguments[slot] for wire, slot in zip(wire_slots, sdk_slots, strict=True)}
+    return argument_by_placeholder
 
 
 def query_mapping(function: ast.FunctionDef) -> dict[str, str]:
@@ -231,11 +248,18 @@ def pagination_fields(operation: PublicOperation, spec: dict[str, Any], schema: 
         operation: Generated public read with verified operation arguments.
         spec: Source OpenAPI document, used to resolve response references.
         schema: Schema for the operation's JSON response.
+
+    Returns:
+        The cursor argument and response field for the next page, or None if
+        there is no supported pair.
     """
     if len(operation.parameters) != 1:
         return None
     parameter = operation.parameters[0]
-    if parameter.location != "query" or parameter.required or parameter.type != "string" or not CURSOR_ARGUMENT.fullmatch(parameter.wire):
+    has_optional_string_cursor = (
+        parameter.location == "query" and not parameter.required and parameter.type == "string" and CURSOR_ARGUMENT.fullmatch(parameter.wire) is not None
+    )
+    if not has_optional_string_cursor:
         return None
     if not isinstance(schema, dict):
         return None
@@ -282,15 +306,10 @@ def render_method(operation: PublicOperation) -> str:
     declarations = [render_parameter(parameter) for parameter in required_first]
     signature = ", *, " + ", ".join(declarations) if declarations else ""
     arguments = ", ".join(repr(parameter.python) + ": " + parameter.python for parameter in operation.parameters)
-    docstring = [f"Read GET {operation.path} using the recorded API and private login profile."]
-    if required_first:
-        docstring.extend(["", "Args:"])
-        for parameter in required_first:
-            detail = parameter.description or f"Value for the `{parameter.wire}` {parameter.location} parameter."
-            if not parameter.required:
-                detail += " Omit to leave this parameter out of the request."
-            docstring.append(f"    {parameter.python}: {detail}")
-    docstring.extend(["", "Returns:", f"    The parsed response model ({operation.annotation})."])
+    argument_help = [_render_argument_help(parameter) for parameter in required_first]
+    argument_section = ["", "Args:", *argument_help] if argument_help else []
+    return_section = ["", "Returns:", f"    The parsed response model ({operation.annotation})."]
+    docstring = [f"Read GET {operation.path} using the recorded API and private login profile.", *argument_section, *return_section]
     return template(
         "public_method.py.tmpl",
         name=operation.name,
@@ -300,6 +319,18 @@ def render_method(operation: PublicOperation) -> str:
         quoted_name=repr(operation.name),
         docstring=repr("\n".join(docstring)),
     )
+
+
+def _render_argument_help(parameter: Parameter) -> str:
+    """Render one docstring line with the argument name, description and omission rule.
+
+    Args:
+        parameter: Public argument whose type and name were verified against the SDK.
+    """
+    detail = parameter.description or f"Value for the `{parameter.wire}` {parameter.location} parameter."
+    if not parameter.required:
+        detail += " Omit to leave this parameter out of the request."
+    return f"    {parameter.python}: {detail}"
 
 
 def render_parameter(parameter: Parameter, *, scalar_types: Mapping[str, str] = SCALAR_TYPES) -> str:

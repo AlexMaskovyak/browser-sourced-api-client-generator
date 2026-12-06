@@ -68,11 +68,16 @@ def guard_endpoint_request_builders(path):
     path.write_text("from ... import _openapi_request\n" + "".join(lines))
 
 
-def request_builder_fields(function: ast.FunctionDef) -> dict[str, ast.expr]:
-    """Find the HTTP method and URL expressions in the SDK request builder.
+def request_keyword_expressions(function: ast.FunctionDef) -> dict[str, ast.expr]:
+    """Read the SDK request dictionary from the parsed Python source.
 
     Args:
-        function: Parsed SDK function that prepares request keyword arguments.
+        function: The SDK's `_get_kwargs` function as a Python syntax tree.
+
+    Returns:
+        Literal keys from the first dictionary that has both `method` and `url`,
+        mapped to their unevaluated Python expressions. Return an empty mapping
+        when no dictionary has both keys.
     """
     for dictionary in ast.walk(function):
         if not isinstance(dictionary, ast.Dict):
