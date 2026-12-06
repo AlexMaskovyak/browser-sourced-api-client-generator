@@ -141,12 +141,16 @@ def test_exports_both_graphql_operations_without_private_comments_or_values(priv
     }
 
 
-@pytest.mark.parametrize("literal", ['"private-inline-value"', "123", "PRIVATE_ENUM", "true"])
-def test_graphql_literal_values_are_not_exported(literal: str) -> None:
+@pytest.mark.parametrize(
+    ("literal", "private_marker"),
+    [('"private-inline-value"', "private-inline-value"), ("123", None), ("PRIVATE_ENUM", "PRIVATE_ENUM"), ("true", None)],
+)
+def test_graphql_literal_values_are_not_exported(literal: str, private_marker: str | None) -> None:
     """Require documents with literal arguments to be excluded from exported operations.
 
     Args:
         literal: GraphQL string, integer, enum or boolean literal to include in the request.
+        private_marker: Distinct literal value to check for across every saved file.
     """
     discovery = Discovery()
     discovery.add(
@@ -164,6 +168,8 @@ def test_graphql_literal_values_are_not_exported(literal: str) -> None:
     exported_operation_documents = [name for name in files if name.endswith(".graphql")]
     assert exported_operation_documents == []
     assert next(iter(discovery.endpoints.values()))["graphql"]["document"] is None
+    if private_marker is not None:
+        assert private_marker not in json.dumps(files)
 
 
 def test_exports_a_schema_from_a_successful_introspection_response() -> None:
@@ -297,12 +303,14 @@ def test_decodes_base64_json_and_exports_only_redacted_values(private_value: str
     discovery = Discovery()
 
     discovery.add(captured)
-    saved_har = json.loads(discovery.files("har")["capture.har"])
+    saved_files = discovery.files("har")
+    saved_har = json.loads(saved_files["capture.har"])
 
     [saved_exchange] = saved_har["log"]["entries"]
     saved_response_body = saved_exchange["response"]["content"]
     assert json.loads(saved_response_body["text"]) == expected_redacted_body
     assert "encoding" not in saved_response_body
+    assert private_value not in json.dumps(saved_files)
 
 
 def test_malformed_har_reports_the_format_error_without_echoing_input(tmp_path: Path, private_value: str) -> None:

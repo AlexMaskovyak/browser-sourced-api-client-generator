@@ -109,6 +109,32 @@ def test_login_generates_an_openapi_package_with_no_endpoints(tmp_path: Path) ->
     )
 
 
+def test_readme_uses_package_sign_in_when_an_api_operation_is_named_login(tmp_path: Path) -> None:
+    """Require the README to distinguish browser sign-in from the API login command.
+
+    Args:
+        tmp_path: Directory in which to generate the client that exposes the API operation.
+    """
+    fixture = Path(__file__).resolve().parents[1] / "fixtures/openapi.json"
+    definition = json.loads(fixture.read_text())
+    definition["paths"]["/items/{item_id}"]["get"]["operationId"] = "login"
+    output = tmp_path / "client"
+
+    report = generate_login_client("https://example.test", output, definition=definition)
+    sign_in_help = subprocess.run(
+        [sys.executable, "-m", "login_client._login", "login", "--help"],
+        cwd=output,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    readme = (output / "README.md").read_text()
+    assert "login" in report["operations"]
+    assert "python3 -m login_client._login login" in readme
+    assert "HTTPS website sign-in address" in sign_in_help.stdout
+
+
 @pytest.mark.parametrize(
     ("error", "expected_exit"),
     [(KeyboardInterrupt(), 130), (BrowserError("Browser unavailable"), 1)],
