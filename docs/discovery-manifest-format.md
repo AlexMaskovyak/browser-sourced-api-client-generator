@@ -5,18 +5,24 @@ generator. For installation, commands and recovery, start with
 [the pipeline guide](discovery-pipeline.md). A discovery manifest is one JSON file
 containing API definitions, supporting evidence and their relationships.
 
-## See how a GraphQL API points to its definitions
+## See how a service points to its definitions
 
-The [sample GraphQL query](../tests/fixtures/operations.graphql) uses the
-[sample schema](../tests/fixtures/schema.graphql). The example producer stores the
-two files as separate entries in `artifacts`, then adds one entry to `services`
-for `https://api.example.com/graphql`. That entry points to the schema through
-`schemaArtifact` and the query document through `operationArtifacts`. Each
-reference uses the ID of a stored document, so the API and its definitions still
-match after you move the manifest.
+Each service names its API address and refers to the documents stored in
+`artifacts`. Both examples below use document IDs in those references, so the
+definitions still match the right service after you move the manifest.
 
-Generate and inspect this example by following the
-[standard-library producer example](discovery-pipeline.md#connect-a-different-producer).
+- **REST.** Suppose `https://api.example.com/` serves `GET /items/{item_id}`.
+  Store the OpenAPI file as one document and put its ID in the service's
+  `schemaArtifact` field. Leave `operationArtifacts` empty because the
+  OpenAPI file already describes the GET. [Sample OpenAPI file](../tests/fixtures/openapi.json)
+- **GraphQL.** Suppose `https://api.example.com/graphql` serves `GetItem`.
+  Store the schema and the named queries and mutations as separate documents.
+  Put the schema's ID in `schemaArtifact` and the operation document's ID in
+  `operationArtifacts`. [Sample schema](../tests/fixtures/schema.graphql) ·
+  [Sample operations](../tests/fixtures/operations.graphql)
+
+Run either offline import example to see how its definitions become a client.
+[Import examples](discovery-pipeline.md#connect-a-different-producer)
 
 ## Version 1 fields
 

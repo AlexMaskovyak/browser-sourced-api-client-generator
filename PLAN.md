@@ -12,29 +12,6 @@ for browser-captured REST and GraphQL operations. Follow
 [Architecture](ARCHITECTURE.md) for component ownership and
 [the test guide](tests/README.md) for runnable checks.
 
-## Workflows to support
-
-- **Start from a dashboard.** Create a login-capable package before opening Chrome.
-  When the dashboard makes a supported JSON read, infer its OpenAPI operation and
-  expose it in Python and the CLI. Keep the starter package if login is interrupted
-  or discovery finds no supported operation. [Quick start](README.md#quick-start)
-- **Generate from observed requests.** Save the sign-in URL and selected API address
-  during normal navigation. Normalize the saved manifest, select the API and build
-  its package offline. [Record requests](README.md#record-requests-manually) and
-  [generate from a manifest](README.md#generate-from-a-discovery-manifest).
-- **Read with a saved session.** Run the installed `login` command, sign in and confirm
-  from the signed-in site. After Chrome closes, call the read with its operation
-  arguments. Python and the CLI use the recorded API address for one direct request.
-  [Use a saved session](README.md#use-a-saved-session-for-a-captured-read)
-- **Generate from supplied definitions.** Accept caller-supplied connection settings
-  when the definition lacks a recorded sign-in address. Show the precise CLI
-  commands and Python methods in each generated README.
-  [OpenAPI](README.md#generate-directly-from-openapi) ·
-  [GraphQL](README.md#generate-from-graphql-operations)
-- **Run the other installed workflows.** Preserve the documented inputs and request
-  behavior for pagination, linked HTML reads, per-operation login, confirmed writes
-  and selected downloads. [Use generated clients](README.md#using-generated-clients)
-
 ## Review repository-wide contributor standards
 
 Review all tracked files on `main` against [the contributor rules](AGENTS.md).
@@ -77,6 +54,36 @@ tests and contributor checks before each commit. Ask an independent reviewer to
 trace the workflow, check test assertions and follow the instructions from a
 clean environment. Run the complete synthetic suite at the proposed head and
 record the result in the draft before reporting review readiness.
+
+## Workflows to support
+
+- **Prepare a client during login.** The generator creates a login-capable
+  package before opening Chrome. A supported dashboard JSON read produces an
+  inferred OpenAPI operation, a Python method and a CLI command. Keep the
+  starter package if login is interrupted or discovery finds no supported
+  operation. [Quick start](README.md#quick-start).
+- **Capture and generate offline.** Record an operation during normal
+  navigation. Keep the sign-in address and selected API address with the
+  saved evidence. Normalize the manifest, select a service, and build
+  offline. [Record requests](README.md#record-requests-manually) and
+  [generate from a manifest](README.md#generate-from-a-discovery-manifest).
+- **Read with a saved session.** Run the installed client's `login` command.
+  Sign in, return to the signed-in site and confirm. Chrome closes after
+  saving the private session. Both interfaces then send a direct request
+  to the recorded API. Supply only the operation arguments.
+  [Use a saved session](README.md#use-a-saved-session-for-a-captured-read).
+- **Generate from OpenAPI.** Preserve the supplied REST methods, routes, inputs
+  and response types in the Python and CLI interfaces. Use caller-supplied
+  connection settings when the evidence lacks a recorded sign-in address.
+  [Generate from OpenAPI](README.md#generate-directly-from-openapi).
+- **Generate from GraphQL operation documents.** Use an optional schema for
+  stronger validation and models. Document the Python methods, CLI commands
+  and connection inputs.
+  [Generate from GraphQL operations](README.md#generate-from-graphql-operations).
+- **Keep other installed workflows working.** Preserve the documented inputs
+  and request behavior for pagination, linked HTML reads, per-operation sign-in,
+  confirmed writes and selected downloads.
+  [Other installed workflows](README.md#using-generated-clients).
 
 ## Boundaries
 
