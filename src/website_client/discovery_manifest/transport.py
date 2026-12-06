@@ -3,15 +3,25 @@
 import json
 import os
 import sys
+from os import PathLike
 from pathlib import Path
+from typing import Any, NoReturn
 
 from ..browser import BrowserError
 from .model import MAX_BUNDLE_BYTES, encoded
 from .records import Manifest
 
 
-def read_text(source, limit=MAX_BUNDLE_BYTES):
-    """Read bounded UTF-8 from a file, manifest directory or noninteractive stdin."""
+def read_text(source: str | PathLike[str], limit: int = MAX_BUNDLE_BYTES) -> str:
+    """Return UTF-8 text from a file, manifest directory or noninteractive stdin.
+
+    Args:
+        source: Input path, directory containing `manifest.json`, or `-` for stdin.
+        limit: Maximum number of bytes to accept.
+
+    Raises:
+        BrowserError: The source cannot be read as UTF-8 within the size limit.
+    """
     try:
         if str(source) == "-":
             if sys.stdin.isatty():
@@ -32,8 +42,16 @@ def read_text(source, limit=MAX_BUNDLE_BYTES):
         raise BrowserError("Input could not be read. Supply a UTF-8 file, a manifest directory, or '-'.") from None
 
 
-def read_manifest(source, limit=MAX_BUNDLE_BYTES) -> Manifest:
-    """Parse strict JSON from a bounded source and construct a validated Manifest."""
+def read_manifest(source: str | PathLike[str], limit: int = MAX_BUNDLE_BYTES) -> Manifest:
+    """Parse and return a validated manifest from strict JSON.
+
+    Args:
+        source: Input path, directory containing `manifest.json`, or `-` for stdin.
+        limit: Maximum encoded size of the input in bytes.
+
+    Raises:
+        BrowserError: The input cannot be read or fails JSON or manifest validation.
+    """
     try:
         value = json.loads(
             read_text(source, limit),
@@ -47,18 +65,38 @@ def read_manifest(source, limit=MAX_BUNDLE_BYTES) -> Manifest:
     return Manifest.from_dict(value)
 
 
-def read_bundle(source, limit=MAX_BUNDLE_BYTES):
-    """Return a validated manifest as a legacy JSON-compatible dictionary."""
+def read_bundle(source: str | PathLike[str], limit: int = MAX_BUNDLE_BYTES) -> dict[str, Any]:
+    """Return a validated manifest as a JSON-compatible dictionary for legacy callers.
+
+    Args:
+        source: Input path, directory containing `manifest.json`, or `-` for stdin.
+        limit: Maximum encoded size of the input in bytes.
+
+    Returns:
+        Manifest data keyed by the public field names, including `services` and
+        `artifacts`.
+    """
     return read_manifest(source, limit).to_dict()
 
 
-def reject_constant(_value):
-    """Reject nonstandard JSON constants such as NaN and Infinity during parsing."""
+def reject_constant(_value: str) -> NoReturn:
+    """Raise ValueError when the JSON parser encounters a nonstandard constant.
+
+    Args:
+        _value: Rejected token, such as NaN or Infinity.
+    """
     raise ValueError("Non-standard JSON constant")
 
 
-def unique_object(pairs):
-    """Build a JSON object while rejecting duplicate keys that would hide earlier values."""
+def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Return a JSON object with each key present once.
+
+    Args:
+        pairs: Key and value pairs from the JSON decoder in source order.
+
+    Raises:
+        ValueError: The source lists a key more than once.
+    """
     result = {}
     for key, value in pairs:
         if key in result:
@@ -67,13 +105,26 @@ def unique_object(pairs):
     return result
 
 
-def write_bundle(value, output="-"):
-    """Validate a legacy dictionary before writing it through the manifest output path."""
+def write_bundle(value: object, output: str | PathLike[str] = "-") -> None:
+    """Validate manifest data from a legacy caller, then write canonical JSON.
+
+    Args:
+        value: JSON-compatible data to validate as a versioned manifest.
+        output: New private file path or `-` for stdout.
+    """
     write_manifest(Manifest.from_dict(value), output)
 
 
-def write_manifest(manifest: Manifest, output="-"):
-    """Write canonical JSON to stdout or a new private file without overwriting existing output."""
+def write_manifest(manifest: Manifest, output: str | PathLike[str] = "-") -> None:
+    """Write canonical JSON to stdout or create a new private file.
+
+    Args:
+        manifest: Validated manifest to serialize.
+        output: New path in an existing directory, or `-` for stdout.
+
+    Raises:
+        BrowserError: The manifest has the wrong type or the file cannot be created.
+    """
     if type(manifest) is not Manifest:
         raise BrowserError("Output requires a validated Manifest record.")
     text = encoded(manifest.to_dict())

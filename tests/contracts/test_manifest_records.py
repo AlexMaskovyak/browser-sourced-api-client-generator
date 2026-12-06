@@ -3,6 +3,7 @@
 import json
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -12,8 +13,8 @@ from website_client.discovery_manifest.records import Artifact, Manifest, Protoc
 from website_client.normalization import normalize_manifest
 
 
-def example_manifest():
-    """Create an OpenAPI service whose definition refers to the packaged sample document."""
+def example_manifest() -> dict[str, Any]:
+    """Return manifest JSON data for a service using the packaged OpenAPI definition."""
     item = artifact(
         "api.json",
         "openapi",
@@ -26,7 +27,7 @@ def example_manifest():
     )
 
 
-def test_record_round_trip_preserves_optional_fields_and_source_bytes():
+def test_record_round_trip_preserves_optional_fields_and_source_bytes() -> None:
     """Parsing and serializing a discovery manifest preserves bytes and absent status."""
     raw = example_manifest()
 
@@ -39,7 +40,7 @@ def test_record_round_trip_preserves_optional_fields_and_source_bytes():
     assert "status" not in parsed.to_dict()["services"][0]
 
 
-def test_parsed_records_do_not_share_mutable_input_or_output_data():
+def test_parsed_records_do_not_share_mutable_input_or_output_data() -> None:
     """Mutating source or serialized dictionaries cannot change parsed provenance."""
     raw = example_manifest()
 
@@ -52,7 +53,7 @@ def test_parsed_records_do_not_share_mutable_input_or_output_data():
     assert parsed.to_dict()["artifacts"][0]["provenance"]["producers"]
 
 
-def test_records_and_nested_collections_are_immutable():
+def test_records_and_nested_collections_are_immutable() -> None:
     """Records reject field assignment and nested collections reject appending."""
     parsed = Manifest.from_dict(example_manifest())
 
@@ -64,7 +65,7 @@ def test_records_and_nested_collections_are_immutable():
         parsed.artifacts[0].provenance.locations.append("https://other.test/")
 
 
-def test_direct_construction_rejects_plain_protocol_strings():
+def test_direct_construction_rejects_plain_protocol_strings() -> None:
     """Constructing a service with a string protocol raises a field error."""
     with pytest.raises(BrowserError, match="Service.protocol"):
         Service(
@@ -77,7 +78,7 @@ def test_direct_construction_rejects_plain_protocol_strings():
         )
 
 
-def test_replacement_revalidates_hash_and_nested_collection_types():
+def test_replacement_revalidates_hash_and_nested_collection_types() -> None:
     """Replacing record fields rejects stale hashes and mutable nested values."""
     document = Manifest.from_dict(example_manifest()).artifacts[0]
 
@@ -89,7 +90,7 @@ def test_replacement_revalidates_hash_and_nested_collection_types():
         replace(document, provenance=document.provenance.to_dict())
 
 
-def test_direct_service_replacement_rejects_invalid_status_and_endpoint():
+def test_direct_service_replacement_rejects_invalid_status_and_endpoint() -> None:
     """Replacing service fields rejects string statuses and noncanonical endpoints."""
     target = Manifest.from_dict(example_manifest()).services[0]
 
@@ -99,7 +100,7 @@ def test_direct_service_replacement_rejects_invalid_status_and_endpoint():
         replace(target, endpoint="https://EXAMPLE.test:443/")
 
 
-def test_record_manifest_checks_cross_document_references_and_boolean_versions():
+def test_record_manifest_checks_cross_document_references_and_boolean_versions() -> None:
     """Manifest replacements reject missing artifact references and boolean versions."""
     parsed = Manifest.from_dict(example_manifest())
 
@@ -109,7 +110,7 @@ def test_record_manifest_checks_cross_document_references_and_boolean_versions()
         replace(parsed, version=True)
 
 
-def test_document_parser_checks_content_hash_after_structural_validation():
+def test_document_parser_checks_content_hash_after_structural_validation() -> None:
     """An otherwise valid artifact with changed content fails its hash check."""
     raw = example_manifest()["artifacts"][0]
     raw["content"] = "changed without updating the hash"
@@ -118,7 +119,7 @@ def test_document_parser_checks_content_hash_after_structural_validation():
         Artifact.from_dict(raw)
 
 
-def test_typed_normalization_round_trips_all_metadata_and_is_idempotent():
+def test_typed_normalization_round_trips_all_metadata_and_is_idempotent() -> None:
     """Normalization preserves metadata, round-trips, and leaves discovery input unchanged."""
     original = Manifest.from_dict(example_manifest())
 
@@ -132,13 +133,13 @@ def test_typed_normalization_round_trips_all_metadata_and_is_idempotent():
     assert original.stage is Stage.DISCOVERY
 
 
-def test_typed_core_requires_the_validated_boundary():
+def test_typed_core_requires_the_validated_boundary() -> None:
     """Typed normalization rejects a dictionary instead of a validated manifest."""
     with pytest.raises(BrowserError, match="validated Manifest"):
         normalize_manifest(example_manifest())
 
 
-def test_typed_merging_preserves_immutable_inputs_and_combines_provenance():
+def test_typed_merging_preserves_immutable_inputs_and_combines_provenance() -> None:
     """Merging records combines source locations without changing either input."""
     from website_client.discovery_manifest.merging import merge_manifests
 
@@ -156,7 +157,7 @@ def test_typed_merging_preserves_immutable_inputs_and_combines_provenance():
     assert Manifest.from_dict(merged.to_dict()) == merged
 
 
-def test_typed_merge_requires_records_and_single_input_keeps_metadata():
+def test_typed_merge_requires_records_and_single_input_keeps_metadata() -> None:
     """Merging one record preserves metadata while dictionary inputs are rejected."""
     from website_client.discovery_manifest.merging import merge_manifests
 
@@ -170,7 +171,7 @@ def test_typed_merge_requires_records_and_single_input_keeps_metadata():
         merge_manifests((example_manifest(),))
 
 
-def test_typed_factories_reject_mutable_or_mislabelled_inputs():
+def test_typed_factories_reject_mutable_or_mislabelled_inputs() -> None:
     """Record factories reject mutable locations, string operations, and empty timestamps."""
     from website_client.discovery_manifest.records import Kind, Source
 
@@ -182,7 +183,7 @@ def test_typed_factories_reject_mutable_or_mislabelled_inputs():
         Manifest.create(created_at="")
 
 
-def test_merge_rejects_colliding_document_ids_with_different_valid_hashes():
+def test_merge_rejects_colliding_document_ids_with_different_valid_hashes() -> None:
     """Different valid content sharing an artifact ID makes merging fail."""
     from website_client.discovery_manifest import sha256
     from website_client.discovery_manifest.merging import merge_manifests
@@ -196,7 +197,7 @@ def test_merge_rejects_colliding_document_ids_with_different_valid_hashes():
         merge_manifests((first, second))
 
 
-def test_merge_uses_published_evidence_for_equal_bytes_without_mutating_inputs():
+def test_merge_uses_published_evidence_for_equal_bytes_without_mutating_inputs() -> None:
     """Published confidence wins in either input order without changing inferred input."""
     from website_client.discovery_manifest.merging import merge_manifests
     from website_client.discovery_manifest.records import Confidence
@@ -212,7 +213,7 @@ def test_merge_uses_published_evidence_for_equal_bytes_without_mutating_inputs()
     assert inferred.services[0].confidence is Confidence.INFERRED
 
 
-def test_merge_clears_computed_schema_selection_on_records():
+def test_merge_clears_computed_schema_selection_on_records() -> None:
     """Merging clears computed service state so normalization can recompute readiness."""
     from website_client.discovery_manifest.merging import merge_manifests
 
@@ -229,8 +230,12 @@ def test_merge_clears_computed_schema_selection_on_records():
     assert normalize_manifest(merged).services[0].status is Status.READY
 
 
-def test_capture_transport_and_api_selection_exchange_records(tmp_path):
-    """Captured records survive file transport and select a ready typed OpenAPI service."""
+def test_capture_transport_and_api_selection_exchange_records(tmp_path: Path) -> None:
+    """Captured records survive file transport and select a ready OpenAPI service.
+
+    Args:
+        tmp_path: Directory for the serialized capture manifest.
+    """
     from website_client.bundle_capture import capture_manifest
     from website_client.discovery import Discovery
     from website_client.discovery_manifest.transport import read_manifest, write_manifest
