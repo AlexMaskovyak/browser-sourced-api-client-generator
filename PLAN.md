@@ -98,3 +98,27 @@ for browser-captured REST and GraphQL operations. Follow
    standards checker and full relevant Docker suite, and report live service
    evidence separately from fixture results. Include tested commits and
    remaining limits in the review or handoff.
+
+## Verify saved GraphQL reads across sibling hosts
+
+1. Extend the synthetic header-protected test to serve its sign-in app at
+   `app.fixture.test` and its API at `api.fixture.test`. Docker maps both names
+   to loopback, and the fixture certificate covers both. The app owns sign-in,
+   the parent-domain session cookie and the host-only control cookie. The API
+   owns current records and the request log used to verify the generated client.
+2. Capture the operation in Chromium and install the generated wheel in a
+   separate environment. Complete installed login without visiting the read
+   view. Verify Chrome exits, block Playwright startup and change the API's
+   records in memory. For each installed interface require one HTTPS POST with
+   both recorded headers, the current session cookie, no app-only cookie and
+   the fresh records in server order. Check the existing cookie and header
+   scope tests alongside both installed cases.
+3. Run those two cases through Docker for pull requests to `main`, merge queue
+   candidates and pushes to `main`. Keep the contributor standards check on
+   proposed changes. Use the same test command in CI and locally. A build,
+   sign-in or assertion failure fails the job. To investigate, rerun the
+   focused command and inspect the first failure before rerunning CI.
+4. Run the full Docker suite and contributor checker before pushing. Verify
+   both checks at the pull request head. Require the installed test on
+   `main` once GitHub reports it on the pull request and preserve existing
+   protection settings. The first push run follows the merge.

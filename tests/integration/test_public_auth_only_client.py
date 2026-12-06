@@ -10,6 +10,7 @@ import subprocess
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, closing, contextmanager
+from http.cookies import SimpleCookie
 from pathlib import Path
 from string import Template
 from typing import TYPE_CHECKING, Protocol, TypedDict, cast
@@ -30,6 +31,8 @@ RECORDS_VIEW = "/records"
 API_PATH = "/record-api?operationName=ReadRecords"
 LANDING_PATH = "/record-api?operationName=Landing"
 CLIENT_NAME = "fixture-records"
+APP_HOST = "app.fixture.test"
+API_HOST = "api.fixture.test"
 READ_BODY = {"operationName": "ReadRecords", "variables": {}, "query": "query ReadRecords { records { id } }"}
 
 
@@ -69,6 +72,7 @@ class HeaderProtectedRecordsSite(RecordsSite, Protocol):
     app_origin: str
     api_origin: str
     role: str | None
+    app_only_cookie_seen: bool
     landing_receipts: list[dict[str, object]]
     read_receipts: list[dict[str, object]]
     api_requests: list[tuple[str, str]]
@@ -128,29 +132,31 @@ def test_installed_read_uses_app_headers_observed_at_recorded_api_origin(
     interface: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    forbid_playwright_start: Callable[[], dict[str, str]],
     *,
     api_path: str = API_PATH,
     expected_client_name: str = CLIENT_NAME,
     landing_path: str = LANDING_PATH,
 ) -> None:
-    """Each installed interface returns fresh records with one HTTPS POST after login observes the API headers during landing.
+    """Each installed interface reads fresh records over sibling-host HTTPS using the shared cookie and both headers.
 
     Args:
         interface: Installed Python or CLI entry point selected by pytest.
         tmp_path: Directory for the fixture certificates, installed package, and saved profile.
         monkeypatch: Fixture that restores the host environment and imports after the test.
+        forbid_playwright_start: Guard activated after the installed login closes Chrome.
         api_path: Fixture path that serves the recorded API operation.
         expected_client_name: Application identity required by the synthetic API.
         landing_path: Fixture API path used by the sign-in landing page.
     """
     prepare_installed_client_environment(tmp_path, monkeypatch)
     with header_protected_records_site(tmp_path) as site:
-        assert site.app_origin != site.api_origin
         installed = capture_and_install_record_client(site, tmp_path, wait_for_landing=True)
 
         (capture_receipt,) = site.read_receipts
         assert capture_receipt == expected_cross_origin_read(site, browser=True)
         assert site.record_visits == 1
+        assert site.app_only_cookie_seen, "The browser must accept the host-only control cookie"
         captured_role = site.role
         saved_manifest = (tmp_path / "capture/manifest.json").read_text()
         assert captured_role not in saved_manifest
@@ -160,11 +166,13 @@ def test_installed_read_uses_app_headers_observed_at_recorded_api_origin(
         site.read_receipts.clear()
         site.landing_receipts.clear()
         site.api_requests.clear()
+        site.app_only_cookie_seen = False
         profile = tmp_path / "private-profile"
         run_installed_login(installed / "bin/record-client", site, profile, wait_for_landing=True)
 
         assert site.counts == {"password": 1, "mfa": 1, "app": 1}
         assert site.record_visits == 0
+        assert site.app_only_cookie_seen, "Installed login must receive the host-only control cookie"
         assert site.read_receipts == [], "Login must not request the recorded GraphQL query"
         assert site.role != captured_role, "The installed login must supply a new session role"
         assert site.api_requests == [("OPTIONS", landing_path), ("POST", landing_path)]
@@ -181,13 +189,15 @@ def test_installed_read_uses_app_headers_observed_at_recorded_api_origin(
         expected_records = {"records": site.records.copy()}
         requests_before = len(site.api_requests)
 
+        forbid_playwright_start()
         result = run_installed_read(installed, interface, profile, tmp_path)
 
         actual_requests = site.api_requests[requests_before:]
         assert actual_requests == [("POST", api_path)], "Expected one direct request at the recorded API origin"
         (receipt,) = site.read_receipts
         assert receipt["method"] == "POST"
-        assert receipt["authenticated"] is True, "The saved session cookie must reach the recorded API"
+        assert receipt["authenticated"] is True, "The parent-domain session cookie must reach the sibling API host"
+        assert receipt["app_only_cookie_seen"] is False, "The API must never receive the app-only cookie"
         assert receipt["browser"] is False, "The installed call must work after Chrome closes"
         assert receipt["status"] == 200, (
             f"Recorded API returned HTTP {receipt['status']} "
@@ -510,7 +520,7 @@ def auth_only_records_site(tmp_path: Path) -> AbstractContextManager[AuthOnlyRec
 
 @contextmanager
 def header_protected_records_site(tmp_path: Path) -> Iterator[HeaderProtectedRecordsSite]:
-    """Serve the signed-in app and captured API on separately bound HTTPS origins.
+    """Serve the app and API on sibling HTTPS hosts mapped to Docker loopback.
 
     Args:
         tmp_path: Directory for the certificate shared by the separate loopback origins.
@@ -518,8 +528,10 @@ def header_protected_records_site(tmp_path: Path) -> Iterator[HeaderProtectedRec
     from fixture_site import Site
 
     with closing(Site(tmp_path, handler=header_protected_app_handler())) as site:
-        site.app_origin = site.url.removesuffix("/app")
+        site.app_origin = f"https://{APP_HOST}:{site.server.server_port}"
+        site.url = site.app_origin + "/app"
         site.role = None
+        site.app_only_cookie_seen = False
         site.records = [{"id": "before-generation"}]
         site.record_visits = 0
         site.landing_receipts = []
@@ -527,7 +539,7 @@ def header_protected_records_site(tmp_path: Path) -> Iterator[HeaderProtectedRec
         site.api_requests = []
         api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), header_protected_api_handler())
         api.site = site
-        site.api_origin = f"https://127.0.0.1:{api.server_port}"
+        site.api_origin = f"https://{API_HOST}:{api.server_port}"
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(tmp_path / "server.crt", tmp_path / "server.key")
         api.socket = context.wrap_socket(api.socket, server_side=True)
@@ -555,11 +567,17 @@ def header_protected_app_handler() -> type[SiteRequestHandler]:
                 path: URL path to return in the redirect response.
                 cookie: Optional session cookie from the sign-in handler, rotated on MFA success.
             """
-            if path == "/app" and cookie:
-                self.site.secrets["cookie"] = uuid4().hex
-                self.site.role = f"reader-{uuid4().hex}"
-                cookie = "session=" + self.site.secrets["cookie"]
-            return super().redirect(path, cookie)
+            if path != "/app" or not cookie:
+                return super().redirect(path, cookie)
+
+            self.site.secrets["cookie"] = uuid4().hex
+            self.site.role = f"reader-{uuid4().hex}"
+            self.send_response(303)
+            self.send_header("Location", path)
+            session = self.site.secrets["cookie"]
+            self.send_header("Set-Cookie", f"session={session}; Domain=fixture.test; Path=/; Secure; HttpOnly; SameSite=Lax")
+            self.send_header("Set-Cookie", "app_only=synthetic; Path=/; Secure; HttpOnly; SameSite=Lax")
+            self.end_headers()
 
         def do_GET(self, *, fixtures_directory: Path = FIXTURES, records_view: str = RECORDS_VIEW) -> None:
             """Serve the ordinary signed-in landing and the separate recorded read view.
@@ -579,6 +597,8 @@ def header_protected_app_handler() -> type[SiteRequestHandler]:
 
             if self.path == "/app":
                 self.site.counts["app"] += 1
+                cookies = SimpleCookie(self.headers.get("Cookie", ""))
+                self.site.app_only_cookie_seen = "app_only" in cookies
                 view = "landing"
             else:
                 self.site.record_visits += 1
@@ -642,7 +662,10 @@ def header_protected_api_handler() -> type[SiteRequestHandler]:
             origin = self.headers.get("Origin")
             client_name = self.headers.get("apollographql-client-name")
             role = self.headers.get("x-role-id")
-            if not self.authenticated:
+            cookies = SimpleCookie(self.headers.get("Cookie", ""))
+            session = cookies.get("session")
+            authenticated = session is not None and session.value == self.site.secrets["cookie"]
+            if not authenticated:
                 status = 401
             elif client_name != expected_client_name or role != self.site.role:
                 status = 403
@@ -659,8 +682,9 @@ def header_protected_api_handler() -> type[SiteRequestHandler]:
                 self.site.read_receipts.append(
                     {
                         "method": self.command,
-                        "url": f"{self.site.api_origin}{self.path}",
-                        "authenticated": self.authenticated,
+                        "url": f"https://{self.headers['Host']}{self.path}",
+                        "authenticated": authenticated,
+                        "app_only_cookie_seen": "app_only" in cookies,
                         "browser": self.headers.get("Sec-Fetch-Mode") == "cors",
                         "origin": origin,
                         "body": body,
@@ -706,6 +730,7 @@ def expected_cross_origin_read(
         "method": "POST",
         "url": site.api_origin + api_path,
         "authenticated": True,
+        "app_only_cookie_seen": False,
         "browser": browser,
         "origin": site.app_origin if browser else None,
         "body": expected_read_body,

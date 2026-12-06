@@ -310,3 +310,17 @@ header scope. A caller-provided endpoint or transport does not use the saved
 headers. The API owns the current records and decides whether the session is
 valid. Each read attempts the request once without following redirects. A
 rejected or expired session requires another explicit login.
+
+## Installed read test across hosts
+
+Docker resolves `app.fixture.test` and `api.fixture.test` to container loopback.
+The test creates a temporary certificate for both names. The app issues a session
+cookie for their shared parent domain and a control cookie for the app host only.
+The API records the actual request host, cookie scope, headers and result.
+
+The test captures a GraphQL operation and installs the generated wheel. Installed
+login saves a private profile from the app's landing request. Once Chrome exits,
+the API replaces its records in memory and the test blocks Playwright startup.
+Each installed caller must send one verified HTTPS request to the API and return
+the current records in order. The API log identifies a request or authorization
+failure. All server state and the private profile are disposable.
