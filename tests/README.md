@@ -182,25 +182,28 @@ Use these directories to locate regressions or run a smaller set while developin
 
 Older component and integration tests retain their original coverage. Their presence does not establish that an independent author wrote them in advance. Use the independent installed-application test to judge the message-client milestone.
 
-## Verify saved GraphQL reads across hosts
+## Verify saved REST and GraphQL reads across hosts
 
 Start Docker, then run this command from the repository root. It builds a local
-test image and runs both the installed Python and CLI cases.
+test image and runs the installed Python and CLI cases for each protocol.
 
 ```sh
 ./scripts/test-docker.sh \
-  tests/integration/test_public_auth_only_client.py::test_installed_read_uses_app_headers_observed_at_recorded_api_origin
+  tests/integration/test_public_auth_only_client.py::test_installed_read_uses_app_headers_observed_at_recorded_api_origin \
+  tests/integration/test_public_auth_only_client.py::test_installed_openapi_read_uses_saved_cookie_at_sibling_host
 ```
 
 The image build needs network access for dependencies. The test container uses
 loopback with external networking disabled. It creates disposable credentials
 and records. The app and API run on different HTTPS hostnames. After Chrome
-closes, each installed caller must make one direct request with both required
-headers and the shared session cookie. The test uses the API's request log to
-check that the app-only cookie is absent. It also compares the caller's output
-with the current records in server order.
+closes, each installed caller must make one direct request with the shared
+session cookie and no app-only cookie. The REST API checks the path and query
+values on a GET. The REST case also verifies that empty and dot path values
+fail before any request. The GraphQL API checks the body and both application
+headers on a POST. Each test compares the output with current records in
+server order.
 
-Expect two passes. If the build fails, check that Docker is running and can
+Expect four passes. If the build fails, check that Docker is running and can
 reach its dependency sources. If a test fails, read its first failing assertion
 and the reported request or sign-in result, then rerun the same command.
 

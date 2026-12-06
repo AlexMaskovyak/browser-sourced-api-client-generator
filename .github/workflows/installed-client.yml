@@ -24,3 +24,4 @@ jobs:
         run: >-
           ./scripts/test-docker.sh
           tests/integration/test_public_auth_only_client.py::test_installed_read_uses_app_headers_observed_at_recorded_api_origin
+          tests/integration/test_public_auth_only_client.py::test_installed_openapi_read_uses_saved_cookie_at_sibling_host
