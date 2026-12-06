@@ -103,7 +103,10 @@ def add_login_arguments(parser: argparse.ArgumentParser, *, recorded_website: st
         parser: Parser that accepts the sign-in address and browser options.
         recorded_website: Sign-in address supplied by generation, when available.
     """
-    parser.add_argument("--url", default=recorded_website, help="HTTPS website sign-in address. Omit to use the recorded address.")
+    url_help = "HTTPS website sign-in address. Omit to use the recorded address."
+    if recorded_website is None:
+        url_help = "Required HTTPS website sign-in address."
+    parser.add_argument("--url", default=recorded_website, help=url_help)
     parser.add_argument("--browser", choices=["chrome", "chromium"], default="chrome", help="Installed browser to open. Default: chrome.")
     parser.add_argument("--browser-path", help="Absolute path to the installed browser executable.")
 

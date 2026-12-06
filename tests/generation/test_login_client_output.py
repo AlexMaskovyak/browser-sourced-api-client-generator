@@ -156,4 +156,10 @@ def test_invalid_url_still_creates_client_in_default_directory(tmp_path: Path, m
     [project_directory] = (tmp_path / "website-clients").iterdir()
     assert (project_directory / "README.md").is_file()
     assert all(b"PRIVATE_TEST_VALUE" not in data for data in project_files(project_directory).values())
-    subprocess.run([sys.executable, str(project_directory / "client.py"), "--help"], check=True)
+    launcher = project_directory / "client.py"
+    help_result = subprocess.run([sys.executable, str(launcher), "login", "--help"], check=True, capture_output=True, text=True)
+    missing_url = subprocess.run([sys.executable, str(launcher), "login"], check=False, capture_output=True, text=True)
+
+    assert "Required HTTPS website sign-in address." in help_result.stdout
+    assert missing_url.returncode == 2, missing_url.stderr
+    assert "Supply the website login address" in missing_url.stderr
