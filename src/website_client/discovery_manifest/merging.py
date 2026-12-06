@@ -188,8 +188,10 @@ def _merge_limit_message(max_bundle_count: int, max_bundle_bytes: int) -> str:
         max_bundle_bytes: Maximum combined bytes in canonical input JSON.
     """
     mebibytes, remainder_bytes = divmod(max_bundle_bytes, 1024 * 1024)
-    size = f"{max_bundle_bytes:,} bytes" if remainder_bytes else f"{mebibytes} MiB"
-    return f"Merge at most {max_bundle_count} bundles totaling at most {size}."
+    byte_unit = "byte" if max_bundle_bytes == 1 else "bytes"
+    size = f"{max_bundle_bytes:,} {byte_unit}" if remainder_bytes else f"{mebibytes} MiB"
+    bundle_unit = "bundle" if max_bundle_count == 1 else "bundles"
+    return f"Merge at most {max_bundle_count} {bundle_unit} totaling at most {size}."
 
 
 def merge_bundles(
