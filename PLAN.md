@@ -47,6 +47,23 @@ for browser-captured REST and GraphQL operations. Follow
   checking the server before any retry. A documented download may make a
   separate request for the selected file.
 
+## Keep schema discovery working when header storage fills
+
+1. Replay synthetic browser request events to reproduce two failures. A late
+   GraphQL request should be found after headerless requests from many origins
+   and after the observer has stored headers for the maximum number of origins.
+2. Keep candidate recognition independent of the in-memory session-header store
+   in the discovery observer. Store allowed headers only for their own origin,
+   and preserve the request filters, candidate limits and probe limits. If the
+   store is full, a new origin can still supply a candidate. A probe may be
+   rejected if the origin requires headers the observer could not retain.
+3. Verify both regressions, existing observer and probe behavior, contributor
+   standards and the full Docker suite before submitting for review. The
+   change is complete when both late requests supply a candidate, headerless
+   requests consume no slots, and headers remain bounded and origin-scoped.
+   Keep each observer test focused on one action, with separate setup and
+   assertions that identify whether discovery or header storage failed.
+
 ## Lessons that affect implementation
 
 - The login page and API can have different origins. An origin is a URL's
@@ -106,18 +123,3 @@ for browser-captured REST and GraphQL operations. Follow
    standards checker and full relevant Docker suite, and report live service
    evidence separately from fixture results. Include tested commits and
    remaining limits in the review or handoff.
-
-## Keep schema discovery working when header storage fills
-
-1. Replay synthetic browser request events to reproduce two failures. A late
-   GraphQL request should be found after headerless requests from many origins
-   and after the observer has stored headers for the maximum number of origins.
-2. Keep candidate recognition independent of the in-memory session-header store
-   in the discovery observer. Store allowed headers only for their own origin,
-   and preserve the request filters, candidate limits and probe limits. If the
-   store is full, a new origin can still supply a candidate. A probe may be
-   rejected if the origin requires headers the observer could not retain.
-3. Verify both regressions, existing observer and probe behavior, contributor
-   standards and the full Docker suite before submitting for review. The
-   change is complete when both late requests supply a candidate, headerless
-   requests consume no slots, and headers remain bounded and origin-scoped.
