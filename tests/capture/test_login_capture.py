@@ -1,12 +1,12 @@
 """The login listener must never pair a same-origin request with a redirected body."""
 
 import json
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
 
+from website_client.browser import BrowserSession
 from website_client.login_capture import LoginCapture
 
 
@@ -98,7 +98,7 @@ def test_finish_exports_only_the_upstream_contract_and_sanitized_evidence(monkey
         monkeypatch: Replaces the HAR inference function with a controlled converter.
     """
     capture, _ = _login_listener()
-    expected_definition: dict[str, Any] = {
+    converter_definition: dict[str, Any] = {
         "openapi": "3.1.0",
         "info": {"title": "Records", "version": "1"},
         "paths": {"/records": {"get": {"responses": {"200": {"description": "Observed"}}}}},
@@ -110,9 +110,13 @@ def test_finish_exports_only_the_upstream_contract_and_sanitized_evidence(monkey
 
         Args:
             sanitized_har: Serialized HAR passed to the inference function.
+
+        Returns:
+            The converter's OpenAPI dictionary followed by its name and version
+            as a separate dictionary.
         """
         observed_inference_inputs.append(sanitized_har)
-        return expected_definition, {"backend": "har2sdk", "version": "0.6.15"}
+        return converter_definition, {"backend": "har2sdk", "version": "0.6.15"}
 
     monkeypatch.setattr("website_client.login_capture.infer_har", infer)
 
@@ -131,7 +135,7 @@ def _login_listener() -> tuple[LoginCapture, Mock]:
     """Pair a capture listener with a mock browser that returns identifiable private values."""
     connection = Mock()
     connection.call.return_value = {"body": json.dumps({"id": "private-id", "subject": "private-subject"})}
-    session = SimpleNamespace(_origin=("example.test", 443), _connection=connection)
+    session = Mock(spec=BrowserSession, _origin=("example.test", 443), _connection=connection)
     return LoginCapture(session), connection
 
 

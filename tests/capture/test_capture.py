@@ -1,11 +1,11 @@
 """Browser events retain paired, bounded observations without private values."""
 
 import json
-from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import pytest
 
+from website_client.browser import BrowserSession
 from website_client.capture import NetworkCapture
 
 
@@ -155,7 +155,7 @@ def test_pending_limits_reject_overflow_without_retaining_its_bytes(
         max_capture_body_bytes=body_limit_bytes,
         max_pending_body_bytes=pending_limit_bytes,
     )
-    expected_pending_bytes = len(request_bodies[0].encode("utf-8"))
+    expected_pending_bytes = sum(len(body.encode("utf-8")) for index, body in enumerate(request_bodies) if str(index) in expected_ids)
 
     for index, body in enumerate(request_bodies):
         _send_request(capture, identifier=str(index), post_data=body)
@@ -166,10 +166,19 @@ def test_pending_limits_reject_overflow_without_retaining_its_bytes(
     connection.call.assert_not_called()
 
 
-def test_response_body_failure_preserves_endpoint_metadata_and_reports_gap() -> None:
-    """A body-read exception increments the failure count and preserves the endpoint."""
-    capture, connection = _network_capture()
-    connection.call.side_effect = RuntimeError("private-token")
+@pytest.mark.parametrize("read_fails", [True, False], ids=["read-error", "oversized-body"])
+def test_response_body_failure_preserves_endpoint_metadata_and_reports_gap(read_fails: bool) -> None:
+    """A response retrieval failure or oversized body preserves the endpoint and counts the gap.
+
+    Args:
+        read_fails: Raise an error while retrieving the body instead of returning
+            JSON larger than the recorder allows.
+    """
+    capture, connection = _network_capture(max_capture_body_bytes=8)
+    if read_fails:
+        connection.call.side_effect = RuntimeError("private-token")
+    else:
+        connection.call.return_value = {"body": '{"private":123}'}
     _send_request(capture)
     _send_response(capture)
 
@@ -178,6 +187,26 @@ def test_response_body_failure_preserves_endpoint_metadata_and_reports_gap() -> 
 
     assert capture.body_failures == 1
     assert len(capture.discovery.endpoints) == 1
+    [exchange] = capture.discovery.entries
+    assert "text" not in exchange["response"]["content"]
+
+
+def test_manual_capture_applies_browser_buffer_and_cleans_up_when_cancelled() -> None:
+    """A cancelled recording uses the configured browser buffer and detaches its listener."""
+    capture, connection = _network_capture(max_capture_body_bytes=8)
+    _send_request(capture)
+    capture.session.wait_for_enter.side_effect = KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        capture.run(max_network_buffer_bytes=32)
+
+    expected_browser_calls = [
+        call("Network.enable", {"maxTotalBufferSize": 32, "maxResourceBufferSize": 8, "maxPostDataSize": 8}),
+        call("Network.disable"),
+    ]
+    assert connection.call.call_args_list == expected_browser_calls
+    assert connection.on_event is None
+    assert not capture.pending
 
 
 def test_failed_load_releases_pending_body_without_fetching_response_body() -> None:
@@ -205,7 +234,7 @@ def _network_capture(*, defer_bodies: bool = False, **capture_limits: int) -> tu
     """
     connection = Mock()
     connection.call.return_value = {"body": "{}"}
-    session = SimpleNamespace(_connection=connection, _origin=("example.test", 443))
+    session = Mock(spec=BrowserSession, _connection=connection, _origin=("example.test", 443))
     return NetworkCapture(session, defer_bodies=defer_bodies, **capture_limits), connection
 
 
@@ -225,7 +254,7 @@ def _send_request(
         identifier: Request ID to reuse for response and completion events.
         url: Destination address of the synthetic request.
         document_url: Address of the page that sent it.
-        headers: Synthetic request headers, or None to omit them.
+        headers: Synthetic request headers, or None to send an empty mapping.
         post_data: Text to include in the request body.
     """
     capture.event(

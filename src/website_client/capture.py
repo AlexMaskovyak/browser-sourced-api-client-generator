@@ -59,6 +59,63 @@ class NetworkCapture:
         self.max_capture_body_bytes = max_capture_body_bytes
         self.max_pending_body_bytes = max_pending_body_bytes
 
+    def run(
+        self,
+        input_stream: TextIO | None = None,
+        output_stream: TextIO | None = None,
+        *,
+        max_network_buffer_bytes: int = MAX_NETWORK_BUFFER_BYTES,
+        capture_drain_seconds: float = CAPTURE_DRAIN_SECONDS,
+    ) -> Discovery:
+        """Capture until confirmation, briefly drain pending work and return discovery.
+
+        Always remove the listener, clear in-flight storage and best-effort disable network
+        events, including when the user cancels.
+
+        Args:
+            input_stream: Stream connected to an interactive terminal. Omit to
+                use standard input.
+            output_stream: Stream for the capture prompt. Omit to use standard error.
+            max_network_buffer_bytes: Combined size of Chrome's network capture buffer.
+            capture_drain_seconds: Time after confirmation during which a new
+                drain pass can start. An in-progress pass can finish after it.
+
+        Returns:
+            Discovery results with sanitized entries and counts of omitted or failed captures.
+        """
+        self.connection.on_event = self.event
+        try:
+            self.connection.call(
+                "Network.enable",
+                {
+                    "maxTotalBufferSize": max_network_buffer_bytes,
+                    "maxResourceBufferSize": self.max_capture_body_bytes,
+                    "maxPostDataSize": self.max_capture_body_bytes,
+                },
+            )
+            self.session.wait_for_enter(
+                "Capture started. Reload the page and browse the workflows to cover. Press Enter here to save the HAR and definitions. Ctrl+C cancels.",
+                input_stream,
+                output_stream,
+                self.drain,
+            )
+            deadline = time.monotonic() + capture_drain_seconds
+            while time.monotonic() < deadline:
+                self.drain()
+                if not self.pending:
+                    break
+            self.discovery.omitted += len(self.pending)
+            self.discovery.capture_failures += self.body_failures
+            return self.discovery
+        finally:
+            self.connection.on_event = None
+            self.pending.clear()
+            self.finished.clear()
+            try:
+                self.connection.call("Network.disable")
+            except Exception:
+                pass
+
     def event(self, method: str, params: dict[str, Any]) -> None:
         """Pair browser events by request ID, keeping redirects and completions in order.
 
@@ -204,59 +261,3 @@ class NetworkCapture:
                 content["encoding"] = "base64"
         except Exception:
             self.body_failures += 1
-
-    def run(
-        self,
-        input_stream: TextIO | None = None,
-        output_stream: TextIO | None = None,
-        *,
-        max_network_buffer_bytes: int = MAX_NETWORK_BUFFER_BYTES,
-        capture_drain_seconds: float = CAPTURE_DRAIN_SECONDS,
-    ) -> Discovery:
-        """Capture until confirmation, briefly drain pending work and return discovery.
-
-        Always remove the listener, clear in-flight storage and best-effort disable network
-        events, including when the user cancels.
-
-        Args:
-            input_stream: Interactive stream used by the browser session. Omit
-                to use standard input.
-            output_stream: Stream for the capture prompt. Omit to use standard error.
-            max_network_buffer_bytes: Combined size of Chrome's network capture buffer.
-            capture_drain_seconds: Maximum time in seconds to drain events after confirmation.
-
-        Returns:
-            Discovery results with sanitized entries and counts of omitted or failed captures.
-        """
-        self.connection.on_event = self.event
-        try:
-            self.connection.call(
-                "Network.enable",
-                {
-                    "maxTotalBufferSize": max_network_buffer_bytes,
-                    "maxResourceBufferSize": self.max_capture_body_bytes,
-                    "maxPostDataSize": self.max_capture_body_bytes,
-                },
-            )
-            self.session.wait_for_enter(
-                "Capture started. Reload the page and browse the workflows to cover. Press Enter here to save the HAR and definitions. Ctrl+C cancels.",
-                input_stream,
-                output_stream,
-                self.drain,
-            )
-            deadline = time.monotonic() + capture_drain_seconds
-            while time.monotonic() < deadline:
-                self.drain()
-                if not self.pending:
-                    break
-            self.discovery.omitted += len(self.pending)
-            self.discovery.capture_failures += self.body_failures
-            return self.discovery
-        finally:
-            self.connection.on_event = None
-            self.pending.clear()
-            self.finished.clear()
-            try:
-                self.connection.call("Network.disable")
-            except Exception:
-                pass
