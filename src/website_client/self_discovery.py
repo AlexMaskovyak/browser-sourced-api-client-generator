@@ -3,8 +3,8 @@
 import json
 import re
 import time
-from collections.abc import Mapping
-from typing import Literal, Self
+from collections.abc import Collection, Mapping
+from typing import Any, Literal, Self
 from urllib.parse import parse_qs, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -97,11 +97,16 @@ class DiscoveryObserver:
         self.schema_links = []
         self.discovering = False
 
-    def event(self, method, params):
-        """Observe selected headers and, during discovery, query-free definition candidates.
+    def event(self, method: str, params: Mapping[str, Any], *, max_candidates: int = MAX_CANDIDATES) -> None:
+        """Observe headers and, during discovery, query-free definition candidates.
 
-        Accept traffic only from the website document origin; bound observed API origins
-        and header sizes without retaining cookies or request payloads.
+        Ignore events from documents outside the website origin. Candidate collection
+        can continue after storage fills for headers from new origins.
+
+        Args:
+            method: Chrome DevTools event name.
+            params: Event payload with the document URL and request metadata.
+            max_candidates: Maximum number of entries in each candidate list.
         """
         if method != "Network.requestWillBeSent":
             return
@@ -110,18 +115,7 @@ class DiscoveryObserver:
                 return
             request = params["request"]
             target_origin = origin(request["url"])
-            if target_origin not in self.headers and len(self.headers) >= MAX_AUTH_ORIGINS:
-                return
-            selected = self.headers.setdefault(target_origin, {})
-            for name, value in request.get("headers", {}).items():
-                if (
-                    name.lower() in DEFAULT_HEADERS
-                    and isinstance(value, str)
-                    and len(value.encode()) <= MAX_SESSION_HEADER_VALUE_BYTES
-                    and "\r" not in value
-                    and "\n" not in value
-                ):
-                    selected[name.lower()] = value
+            self._record_headers(target_origin, request.get("headers", {}))
             if not self.discovering:
                 return
             parsed = urlsplit(request["url"])
@@ -130,13 +124,49 @@ class DiscoveryObserver:
             # Query strings can contain variables or tokens. They are not
             # forwarded to schema probes or persisted in the probe report.
             endpoint = urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
-            if graphql_request(request) and endpoint not in self.graphql_endpoints and len(self.graphql_endpoints) < MAX_CANDIDATES:
+            if graphql_request(request) and endpoint not in self.graphql_endpoints and len(self.graphql_endpoints) < max_candidates:
                 self.graphql_endpoints.append(endpoint)
             linked = schema_url(self.url, request["url"])
-            if linked and linked not in self.schema_links and len(self.schema_links) < MAX_CANDIDATES:
+            if linked and linked not in self.schema_links and len(self.schema_links) < max_candidates:
                 self.schema_links.append(linked)
         except (KeyError, BrowserError, TypeError, ValueError):
             return
+
+    def _record_headers(
+        self,
+        target_origin: tuple[str, int],
+        request_headers: Mapping[str, object],
+        *,
+        max_auth_origins: int = MAX_AUTH_ORIGINS,
+        allowed_header_names: Collection[str] = DEFAULT_HEADERS,
+        max_header_value_bytes: int = MAX_SESSION_HEADER_VALUE_BYTES,
+    ) -> None:
+        """Update the destination's session headers when storage allows it.
+
+        Args:
+            target_origin: HTTPS host and port of the observed request.
+            request_headers: Header names and values from the browser event.
+            max_auth_origins: Maximum number of origins with stored headers.
+            allowed_header_names: Lowercase names of headers eligible for storage.
+            max_header_value_bytes: Maximum UTF-8 byte length of a stored value.
+        """
+        if target_origin not in self.headers and len(self.headers) >= max_auth_origins:
+            return
+
+        selected = {}
+        for name, value in request_headers.items():
+            header_name = name.lower()
+            if (
+                header_name in allowed_header_names
+                and isinstance(value, str)
+                and len(value.encode()) <= max_header_value_bytes
+                and "\r" not in value
+                and "\n" not in value
+            ):
+                selected[header_name] = value
+
+        if selected:
+            self.headers.setdefault(target_origin, {}).update(selected)
 
     def clear(self):
         """Erase selected session header values while preserving discovered endpoint evidence."""

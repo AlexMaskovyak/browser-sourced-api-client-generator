@@ -9,7 +9,7 @@ from graphql import parse
 
 from website_client.browser import BrowserError
 from website_client.cli import main
-from website_client.self_discovery import DiscoveryObserver, SelfDiscovery, schema_url, validate_settings
+from website_client.self_discovery import MAX_AUTH_ORIGINS, DiscoveryObserver, SelfDiscovery, schema_url, validate_settings
 from website_client.session_http import BrowserLoginTransport
 
 
@@ -64,6 +64,51 @@ def test_observer_keeps_headers_scoped_and_discovers_only_after_login():
     observer.clear()
 
     assert observer.headers == {}
+
+
+def test_headerless_origins_do_not_hide_a_late_graphql_endpoint() -> None:
+    """A GraphQL request after headerless assets supplies the only stored origin."""
+    observer = DiscoveryObserver("https://example.test/app")
+    observer.discovering = True
+    endpoint = "https://api.example.test/graphql"
+    expected_headers = {("api.example.test", 443): {"authorization": "fixture-token"}}
+    for number in range(MAX_AUTH_ORIGINS + 2):
+        send_observer_request(observer, f"https://asset{number}.test/script.js")
+
+    send_observer_request(observer, endpoint, headers={"Authorization": "fixture-token"}, graphql=True)
+
+    assert observer.graphql_endpoints == [endpoint]
+    assert observer.headers == expected_headers
+
+
+def test_full_header_store_does_not_hide_a_late_graphql_endpoint() -> None:
+    """A GraphQL request with an unstorable header still supplies a query-free endpoint."""
+    observer = DiscoveryObserver("https://example.test/app")
+    observer.discovering = True
+    endpoint = "https://late.example.test/graphql"
+    expected_headers = {(f"api{number}.test", 443): {"authorization": f"fixture-token-{number}"} for number in range(MAX_AUTH_ORIGINS)}
+    for (host, _port), headers in expected_headers.items():
+        send_observer_request(observer, f"https://{host}/data", headers=headers)
+
+    send_observer_request(observer, f"{endpoint}?private=omit", headers={"Authorization": "unstored-token"}, graphql=True)
+
+    assert observer.graphql_endpoints == [endpoint]
+    assert observer.headers == expected_headers
+
+
+def send_observer_request(observer: DiscoveryObserver, url: str, *, headers: dict[str, str] | None = None, graphql: bool = False) -> None:
+    """Deliver a synthetic browser request event from the fixture website.
+
+    Args:
+        observer: Observer that receives the request event.
+        url: Destination of the observed request.
+        headers: Optional request headers. Omit to simulate a headerless request.
+        graphql: Send a GraphQL query in a POST body when true. Otherwise send a GET.
+    """
+    request = {"url": url, "method": "POST" if graphql else "GET", "headers": headers or {}}
+    if graphql:
+        request["postData"] = json.dumps({"query": "query Probe { __typename }"})
+    observer.event("Network.requestWillBeSent", {"documentURL": "https://example.test/app", "request": request})
 
 
 def session():
