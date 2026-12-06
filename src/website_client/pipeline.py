@@ -19,7 +19,7 @@ from .normalization import normalize_manifest, select_service
 
 
 def add_commands(
-    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+    commands: argparse._SubParsersAction,
     generate_command: argparse.ArgumentParser,
     definition: argparse._MutuallyExclusiveGroup,
 ) -> None:
@@ -239,7 +239,7 @@ def _read_normalization_inputs(
         BrowserError: An input is invalid or exceeds a limit.
     """
     if len(sources) > max_merge_inputs:
-        raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
+        raise BrowserError(f"Merge at most {max_merge_inputs} manifests.")
     if sources.count("-") > 1:
         raise BrowserError("Only one bundle input can use stdin.")
 

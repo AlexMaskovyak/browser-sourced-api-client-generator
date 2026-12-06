@@ -8,7 +8,7 @@ from typing import Any
 from jsonschema import Draft202012Validator, FormatChecker
 
 from ..browser import BrowserError
-from .model import MAX_ARTIFACT_BYTES, MAX_BUNDLE_BYTES, SCHEMA_PATH, VERSION, encoded, endpoint_url, sha256
+from .model import MAX_ARTIFACT_BYTES, MAX_BUNDLE_BYTES, SCHEMA_PATH, encoded, endpoint_url, sha256
 
 
 @cache
@@ -55,7 +55,6 @@ def validate_record(pointer: str, value: object) -> None:
 def validate_bundle(
     value: object,
     *,
-    supported_version: int = VERSION,
     max_bundle_bytes: int = MAX_BUNDLE_BYTES,
     max_artifact_bytes: int = MAX_ARTIFACT_BYTES,
 ) -> dict[str, Any]:
@@ -63,7 +62,6 @@ def validate_bundle(
 
     Args:
         value: Decoded JSON value to validate as a manifest.
-        supported_version: Accepted version number for the bundled schema.
         max_bundle_bytes: Maximum bytes in the canonical JSON manifest.
         max_artifact_bytes: Maximum UTF-8 bytes in each stored document.
 
@@ -73,14 +71,15 @@ def validate_bundle(
     Raises:
         BrowserError: The version, format, hash, endpoint, size or reference is invalid.
     """
-    if not isinstance(value, dict) or type(value.get("version")) is not int or value["version"] != supported_version:
-        raise BrowserError("Unsupported discovery bundle version; expected version 1.")
     schema = manifest_schema()
+    supported_version = schema["properties"]["version"]["const"]
+    if not isinstance(value, dict) or type(value.get("version")) is not int or value["version"] != supported_version:
+        raise BrowserError(f"Unsupported discovery bundle version; expected version {supported_version}.")
     validator = Draft202012Validator(schema, format_checker=FormatChecker())
     if next(validator.iter_errors(value), None):
         raise BrowserError("Invalid discovery bundle. Check discovery-bundle-v1.schema.json.")
     if len(encoded(value).encode()) > max_bundle_bytes:
-        raise BrowserError("Discovery bundle exceeds the 64 MiB limit.")
+        raise BrowserError(f"Discovery bundle exceeds the {max_bundle_bytes:,}-byte limit.")
 
     artifacts = _index_artifacts(value["artifacts"], max_artifact_bytes)
     _validate_services(value["services"], artifacts)
@@ -100,8 +99,10 @@ def _index_artifacts(documents: list[dict[str, Any]], max_artifact_bytes: int) -
     """
     artifacts = {}
     for item in documents:
-        if item["id"] in artifacts or len(item["content"].encode()) > max_artifact_bytes:
-            raise BrowserError("Duplicate artifact ID or artifact larger than 32 MiB.")
+        if item["id"] in artifacts:
+            raise BrowserError("Duplicate artifact ID.")
+        if len(item["content"].encode()) > max_artifact_bytes:
+            raise BrowserError(f"Artifact exceeds the {max_artifact_bytes:,}-byte limit.")
         if sha256(item["content"]) != item["sha256"]:
             raise BrowserError("Artifact hash mismatch; no generation was performed.")
         artifacts[item["id"]] = item

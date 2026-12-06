@@ -28,10 +28,12 @@ def read_document(path: str | Path, *, max_document_bytes: int = MAX_API_DOCUMEN
     try:
         document = Path(path)
         if document.stat().st_size > max_document_bytes:
-            raise ValueError()
+            raise BrowserError(f"Definition exceeds the {max_document_bytes:,}-byte limit.")
         return document.read_text(encoding="utf-8")
+    except BrowserError:
+        raise
     except Exception:
-        raise BrowserError("Definition could not be read or exceeds the 8 MiB limit.") from None
+        raise BrowserError("Definition could not be read. Supply a readable UTF-8 file.") from None
 
 
 def no_external_refs(value: object, depth: int = 0, *, max_nesting_depth: int = MAX_REFERENCE_NESTING_DEPTH) -> None:
