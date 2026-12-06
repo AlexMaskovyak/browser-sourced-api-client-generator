@@ -8,12 +8,14 @@ original capture bundle for normalization and client generation.
 import hashlib
 import json
 import re
+from collections.abc import MutableMapping
 from dataclasses import dataclass
 from urllib.parse import unquote_plus, urlsplit
 
 from graphql import parse
 
 from .operation_contracts import method_name
+from .operation_requests import sanitized_graphql_body
 
 AUTH_OPERATION = re.compile(r"auth|token|password|credential|session|log.?in|sign.?in", re.I)
 TOKEN_FIELDS = {"confirmation_token", "approval_token"}
@@ -90,8 +92,13 @@ class ApprovalCapture:
             digest = hashlib.sha256(declaration["document"].encode()).hexdigest()
             self.submissions.setdefault(transfer, set()).add(digest)
 
-    def publish(self, documents, sources):
-        """Expose only unambiguous grants whose exact token and input reached a stored-object write."""
+    def publish(self, documents: MutableMapping[str, str], sources: MutableMapping[str, set[str]]) -> None:
+        """Expose only unambiguous grants whose exact token and input reached a stored-object write.
+
+        Args:
+            documents: Sanitized GraphQL documents keyed by content digest, updated in place.
+            sources: Observed endpoint addresses keyed by document digest, updated in place.
+        """
         grants = {}
         for pending in self.pending:
             documents.pop(pending.digest, None)
@@ -110,7 +117,7 @@ class ApprovalCapture:
             sources.setdefault(pending.digest, set()).add(pending.address)
             pending.endpoint["graphql"] = declaration
             pending.endpoint["graphqlUnmodeled"] = False
-            pending.request["postData"]["text"] = json.dumps({"operationName": declaration["name"], "query": declaration["document"], "variables": {}})
+            pending.request["postData"]["text"] = sanitized_graphql_body(declaration)
 
 
 def approval_candidate(document, selected):

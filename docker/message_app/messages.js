@@ -3,7 +3,7 @@ async function loadMessage() {
   const subject = document.querySelector("#subject");
   try {
     const parameters = new URLSearchParams({ [subject.dataset.queryParameter]: "m1" });
-    const response = await fetch(`/message?${parameters}`);
+    const response = await fetch(`${subject.dataset.messagePath}?${parameters}`);
     if (!response.ok) throw new Error("Message unavailable");
     const message = await response.json();
     subject.textContent = message.subject;

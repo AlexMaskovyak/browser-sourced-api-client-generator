@@ -134,6 +134,32 @@ def test_generated_methods_send_exact_requests_and_guard_mutations(tmp_path, mon
     assert_generated_cli_help_and_write_confirmation(output)
 
 
+def test_generated_clients_reject_the_live_tab_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The generated Python and CLI interfaces do not accept the retired browser option.
+
+    Args:
+        tmp_path: Temporary directory for the operation manifest and generated client.
+        monkeypatch: Makes the generated package importable for the duration of the test.
+    """
+    output = tmp_path / "client"
+    source = manifest(tmp_path, "query ListRecords { records { id } }")
+    generate_bundle(source, output, "record-client")
+    monkeypatch.syspath_prepend(str(output))
+    module = importlib.import_module("record_client.client")
+
+    with pytest.raises(TypeError, match="browser_handoff"):
+        module.Client("https://example.test/graphql", browser_handoff=True)
+    rejected = subprocess.run(
+        [sys.executable, "-m", "record_client._cli", "ListRecords", "--url", "https://example.test/graphql", "--browser-handoff"],
+        cwd=output,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert rejected.returncode == 2
+    assert "unrecognized arguments: --browser-handoff" in rejected.stderr
+
+
 def test_operation_only_import_normalize_generate_pipe(tmp_path):
     """Operation documents pass through import, normalization, and generation using standard-input pipes."""
     cli = [sys.executable, "-m", "website_client.cli"]

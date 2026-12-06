@@ -1,5 +1,7 @@
 """Drive real browser login and independent installed consumers without API hints."""
 
+from __future__ import annotations
+
 import gzip
 import json
 import os
@@ -7,22 +9,34 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from docker.message_site import MessageSite
+    from docker.terminal_command import Command
 
 BROWSER_PATH = "/work/docker/test-chromium.sh"
 BROWSER = ["--browser", "chromium", "--browser-path", BROWSER_PATH]
 
 
-def observe_natural_message(command, site):
-    """Observe the page's own fetch and rendering without injecting a request."""
+def observe_natural_message(command: Command, site: MessageSite) -> dict[str, object]:
+    """Observe the page's own fetch and rendering without injecting a request.
+
+    Args:
+        command: Terminal command that owns the browser used for sign-in.
+        site: Message backend that supplies the expected record, URL, and wire encoding.
+    """
     from terminal_command import eventually
     from test_login import complete_login
 
     page = command.connection.page
     origin = site.url.rsplit("/", 1)[0]
     expected_message = dict(site.messages["m1"])
-    message_path = f"/message?{site.query_parameter}=m1"
-    with page.expect_response(site.url) as dashboard_response, page.expect_response(origin + message_path) as message_response:
+    message_path = f"{site.message_path}?{site.query_parameter}=m1"
+    message_url = origin + message_path
+
+    with page.expect_response(site.url) as dashboard_response, page.expect_response(message_url) as message_response:
         complete_login(command, site)
 
     assert dashboard_response.value.headers["content-type"] == "text/html"
@@ -31,7 +45,8 @@ def observe_natural_message(command, site):
     assert response.request.method == "GET"
     assert response.status == 200
     assert response.headers["content-type"] == "application/json"
-    assert response.headers.get("content-encoding", "identity") == ("gzip" if site.gzip_json else "identity")
+    expected_encoding = "gzip" if site.gzip_json else "identity"
+    assert response.headers.get("content-encoding", "identity") == expected_encoding
     assert response.json() == expected_message
     eventually(lambda: page.locator("#subject").inner_text() == expected_message["subject"])
     if site.parent_domain_cookie:
@@ -106,8 +121,14 @@ class InstalledApplication:
     environment: dict
 
 
-def install_application(generated_application, tmp_path, *, consumer_filename="consume_message.py"):
-    """Install the wheel in isolation and prepare a consumer with only its saved profile."""
+def install_application(generated_application: GeneratedApplication, tmp_path: Path, *, consumer_filename: str = "consume_message.py") -> InstalledApplication:
+    """Install the wheel in isolation and prepare a consumer with only its saved profile.
+
+    Args:
+        generated_application: Generated project and the private profile to give its consumer.
+        tmp_path: Temporary directory for installation and the separate consumer workspace.
+        consumer_filename: Fixture script to copy into the consumer workspace.
+    """
     from test_login import install_generated_wheel
 
     environment_directory = tmp_path / "installed-application"
@@ -124,6 +145,7 @@ def install_application(generated_application, tmp_path, *, consumer_filename="c
             # API execution must not start another browser or prompt for credentials.
             "WEBSITE_CLIENT_BROWSER_PATH": str(tmp_path / "no-browser-executable"),
             "NODE_EXTRA_CA_CERTS": str(tmp_path / "ca.crt"),
+            "SSL_CERT_FILE": str(tmp_path / "ca.crt"),
         }
     )
     return InstalledApplication(
@@ -167,20 +189,30 @@ def assert_message_wire_response(site, request):
 
 
 def assert_single_message_request(
-    site,
-    requests_before,
-    message_id,
-    status,
-    authenticated,
+    site: MessageSite,
+    requests_before: int,
+    message_id: str,
+    status: int,
+    authenticated: bool,
     *,
-    query_parameter="message_id",
-):
-    """Return the backend response body after checking the sole request made by this call."""
+    query_parameter: str = "message_id",
+) -> dict[str, str]:
+    """Return the backend response body after checking the sole request made by this call.
+
+    Args:
+        site: Message backend whose request log records the installed call.
+        requests_before: Number of entries in the log before the installed call.
+        message_id: Message ID expected in the backend request.
+        status: Expected HTTP status code.
+        authenticated: Whether the backend should recognize the request as authenticated.
+        query_parameter: Name of the message lookup parameter in this fixture scenario.
+    """
     new_requests = site.message_requests[requests_before:]
     assert len(new_requests) == 1, "Installed call must make exactly one backend request."
     actual_request = new_requests[0]
     assert actual_request["method"] == "GET"
-    assert actual_request["path"] == f"/message?{query_parameter}={message_id}"
+    expected_path = f"{site.message_path}?{query_parameter}={message_id}"
+    assert actual_request["path"] == expected_path
     assert actual_request["status"] == status, (
         f'{actual_request["method"]} {actual_request["path"]}: '
         f'expected HTTP {status}, received HTTP {actual_request["status"]}; '

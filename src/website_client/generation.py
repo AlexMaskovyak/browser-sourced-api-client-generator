@@ -10,18 +10,23 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from collections.abc import Collection, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from string import Template
+from typing import Any
 
 import tomlkit
 from graphql import build_schema, parse, print_ast, validate
+from graphql.language.ast import OperationDefinitionNode
+from openapi_python_client.strings import ClassName
 
 from .browser import BrowserError
 from .definitions import graphql_schema, openapi_document, openapi_operations, read_document
 from .discovery import new_output
 from .openapi_generation import configure_openapi_writes
+from .operation_requests import RequestStyle
 
 GENERATOR_TIMEOUT_SECONDS = 120
 PRIVATE_DIRECTORY_MODE = 0o700
@@ -33,7 +38,10 @@ RUNTIME_SOURCES = {
     "_cli.py": "client_cli.py",
     "browser.py": "browser.py",
     "dashboard_links.js": "dashboard_links.js",
+    "browser_fetch.js": "browser_fetch.js",
     "session_http.py": "session_http.py",
+    "session_handoff.py": "session_handoff.py",
+    "native_page_read.py": "native_page_read.py",
     "http_response.py": "http_response.py",
 }
 
@@ -84,23 +92,40 @@ def run_generator(module, arguments, cwd):
         raise BrowserError("Upstream generation failed. Check the validated definition and " "supported upstream features; no client was published.")
 
 
-def generated_http_method(tree):
-    """Read the verb emitted by the upstream request builder, not its filename."""
-    method = None
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Dict):
+def generated_request_route(tree: ast.Module) -> tuple[str | None, str | None]:
+    """Return the SDK request builder's verb and path, if the path is literal.
+
+    Args:
+        tree: Parsed SDK endpoint module containing the request builder.
+    """
+    request_builder = next((node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_get_kwargs"), None)
+    if request_builder is None:
+        return None, None
+    for dictionary in ast.walk(request_builder):
+        if not isinstance(dictionary, ast.Dict):
             continue
-        for key, value in zip(node.keys, node.values):
-            if isinstance(key, ast.Constant) and key.value == "method" and isinstance(value, ast.Constant):
-                method = value.value
-    return method
+        request_fields = {key.value: value for key, value in zip(dictionary.keys, dictionary.values, strict=True) if isinstance(key, ast.Constant)}
+        if "method" not in request_fields or "url" not in request_fields:
+            continue
+        method_node = request_fields["method"]
+        path_node = request_fields["url"]
+        http_method = method_node.value if isinstance(method_node, ast.Constant) and isinstance(method_node.value, str) else None
+        literal_path = path_node.value if isinstance(path_node, ast.Constant) and isinstance(path_node.value, str) else None
+        return http_method, literal_path
+    return None, None
 
 
-def operation_metadata(project, package):
+def operation_metadata(project: Path, package: str, *, read_only_http_methods: Collection[str] = READ_ONLY_HTTP_METHODS) -> dict[str, dict[str, Any]]:
     """Inspect generated OpenAPI endpoint modules to build the CLI operation inventory.
 
-    Read the actual request verb from syntax instead of guessing read/write behavior
-    from a filename. Endpoint modules remain the sole request builders."""
+    Read the verb for write guards and the literal path for matching typed reads.
+    Endpoint modules remain the sole request builders.
+
+    Args:
+        project: Staged package root.
+        package: Import name of the generated SDK.
+        read_only_http_methods: HTTP methods classified as reads.
+    """
     operations = {}
     for path in sorted((project / package / "api").rglob("*.py")):
         tree = ast.parse(path.read_text())
@@ -108,7 +133,7 @@ def operation_metadata(project, package):
         if not has_endpoint:
             continue
 
-        method = generated_http_method(tree)
+        method, request_path = generated_request_route(tree)
         if method is None or path.stem in operations:
             raise BrowserError("Generated operation names or methods are ambiguous. " "Review the OpenAPI operation identifiers.")
         method = method.upper()
@@ -117,20 +142,27 @@ def operation_metadata(project, package):
             "kind": "openapi",
             "module": module,
             "httpMethod": method,
-            "write": method not in READ_ONLY_HTTP_METHODS,
+            "httpPath": request_path,
+            "write": method not in read_only_http_methods,
             "description": method + " endpoint",
         }
 
     return operations
 
 
-def configure_openapi_package(project, name, package, *, public_client=False):
+def configure_openapi_package(project: Path, name: str, package: str, *, public_client: bool = False) -> None:
     """Add the selected runtime to upstream Poetry metadata, preserving its SDK setup.
 
     openapi-python-client owns the build settings and endpoint dependencies. Adapt
     its parsed TOML only after selecting public Python methods, so the final command
     and extra runtime dependencies are declared once. A formatting-preserving
     writer retains upstream comments and unrelated dependency/script entries.
+
+    Args:
+        project: Staged package root.
+        name: Distribution and installed command name.
+        package: Python import name.
+        public_client: Whether the package exposes saved-session methods.
     """
     metadata_path = project / "pyproject.toml"
     metadata = tomlkit.parse(metadata_path.read_text())
@@ -138,6 +170,7 @@ def configure_openapi_package(project, name, package, *, public_client=False):
     dependencies = poetry["dependencies"]
     # Browser login uses Playwright in both package variants.
     dependencies["playwright"] = ">=1.58,<2"
+    dependencies["graphql-core"] = ">=3.2,<3.4"
     if public_client:
         # The public client locates a private session profile and locks it during reads.
         dependencies["filelock"] = ">=3.20,<4"
@@ -171,11 +204,44 @@ def openapi_generator_input(spec):
     return prepared
 
 
-def generate_openapi_project(stage, name, package, source):
+def openapi_class_overrides(spec: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Give an OpenAPI model a unique Python name if it shadows the omission sentinel.
+
+    Args:
+        spec: Validated OpenAPI definition passed to the upstream generator.
+
+    Returns:
+        Class-name overrides keyed by the upstream generator's normalized names.
+    """
+    schemas = spec.get("components", {}).get("schemas", {})
+    model_names = {ClassName(schema_name, "field_") for schema_name in schemas}
+    if "Unset" not in model_names:
+        return {}
+
+    # Endpoint modules import the omission sentinel under the name Unset.
+    replacement_name = "UnsetModel"
+    suffix = 2
+    while replacement_name in model_names:
+        replacement_name = f"UnsetModel{suffix}"
+        suffix += 1
+    return {"Unset": {"class_name": replacement_name}}
+
+
+def generate_openapi_project(stage: Path, name: str, package: str, source: str) -> GeneratedProject:
     """Run openapi-python-client and inspect its SDK in private staging.
 
     Reject backend warnings and disable post-generation shell hooks. Publication
-    is the caller's responsibility after metadata extraction succeeds."""
+    is the caller's responsibility after metadata extraction succeeds.
+
+    Args:
+        stage: Private workspace for the prepared definition and generated project.
+        name: Distribution name passed to the upstream generator.
+        package: Import name for the generated Python package.
+        source: OpenAPI document as JSON or YAML.
+
+    Returns:
+        Staged SDK and its operation metadata.
+    """
     spec = openapi_document(source)
     definition_path = stage / "openapi.json"
     configuration_path = stage / "config.json"
@@ -186,6 +252,7 @@ def generate_openapi_project(stage, name, package, source):
         {
             "project_name_override": name,
             "package_name_override": package,
+            "class_overrides": openapi_class_overrides(spec),
             # The wrapper supplies its own runtime; no shell hooks are needed.
             "post_hooks": [],
         },
@@ -214,8 +281,27 @@ def generate_openapi_project(stage, name, package, source):
     return GeneratedProject(project, package, operations, "openapi-python-client")
 
 
-def generate_openapi_client(output, name, source, *, website=None, lineage=None, linked_page=None):
-    """Generate and publish one SDK for an OpenAPI document of any endpoint count."""
+def generate_openapi_client(
+    output: str | Path,
+    name: str,
+    source: str,
+    *,
+    website: str | None = None,
+    api_base_url: str | None = None,
+    lineage: dict[str, Any] | None = None,
+    linked_page: str | None = None,
+) -> dict[str, Any]:
+    """Generate and publish one SDK for an OpenAPI document of any endpoint count.
+
+    Args:
+        output: New directory where the finished package is published.
+        name: Distribution and installed command name.
+        source: Validated OpenAPI document text.
+        website: Recorded page that opens for sign-in.
+        api_base_url: Recorded API base address used for reads.
+        lineage: Evidence linking this output to its source bundle.
+        linked_page: Optional path for the separate linked-page reader.
+    """
     output = new_output(output)
     package = package_name_for(name)
     with tempfile.TemporaryDirectory(prefix="website-client-generation-") as directory:
@@ -237,23 +323,31 @@ def generate_openapi_client(output, name, source, *, website=None, lineage=None,
                     operation=next(iter(project.operations)),
                 )
             )
-        public_client = add_public_client(project, name, source, website)
+        public_client = add_public_client(project, name, source, website, api_base_url)
         configure_openapi_package(project.directory, name, package, public_client=public_client)
         report = write_generation_report(project, source, lineage=lineage)
         publish_tree(project.directory, output)
         return report
 
 
-def add_public_client(project, name, source, website):
-    """Package supported website reads; return whether the public CLI is available."""
+def add_public_client(project: GeneratedProject, name: str, source: str, website: str | None, api_base_url: str | None) -> bool:
+    """Package supported website reads; return whether the public CLI is available.
+
+    Args:
+        project: Staged OpenAPI SDK.
+        name: Installed command name.
+        source: OpenAPI document describing the available reads.
+        website: Recorded sign-in page, if available.
+        api_base_url: Selected API base address. Omit for a same-site dashboard.
+    """
     if not website:
         return False
     from .public_generation import public_operations, write_public_readme, write_public_sources
 
-    operations = public_operations(project, openapi_document(source))
+    operations = public_operations(project, openapi_document(source), browser_manifest=api_base_url is not None)
     if not operations:
         return False
-    write_public_sources(project, website, operations)
+    write_public_sources(project, website, api_base_url or website, operations)
     write_public_readme(project, name, website, operations)
     return True
 
@@ -299,14 +393,18 @@ def validated_graphql_operations(schema_sdl, operations_path):
         raise BrowserError("GraphQL operations must be named, valid against the schema, " "and queries or mutations.") from None
 
 
-def graphql_operation_metadata(selected):
-    """Map validated operations to Ariadne method names and explicit write flags."""
-    from ariadne_codegen.utils import str_to_snake_case
+def graphql_operation_metadata(selected: list[OperationDefinitionNode]) -> dict[str, dict[str, Any]]:
+    """Map validated operations to Ariadne method names and explicit write flags.
+
+    Args:
+        selected: Named operations passed to the uncustomized Ariadne generator.
+    """
+    from ariadne_codegen.utils import process_name
 
     operations = {
         item.name.value: {
             "kind": "graphql",
-            "method": str_to_snake_case(item.name.value),
+            "method": process_name(item.name.value, convert_to_snake_case=True),
             "write": item.operation.value == "mutation",
             "description": "GraphQL " + item.operation.value,
         }
@@ -338,11 +436,18 @@ def write_graphql_configuration(stage, project, package, schema_sdl, document):
     return configuration_path
 
 
-def generate_graphql_project(stage, name, package, source, operations_path):
+def generate_graphql_project(stage: Path, name: str, package: str, source: str, operations_path: Path | None) -> GeneratedProject:
     """Build a schema-backed synchronous GraphQL SDK through Ariadne in private staging.
 
     Validate the supplied schema and operations before invoking Ariadne. The schema
     supplies the response model types. Subscriptions cannot run through this synchronous CLI.
+
+    Args:
+        stage: Private build directory.
+        name: Distribution and installed command name.
+        package: Python import name.
+        source: GraphQL schema text.
+        operations_path: File containing the named operations to generate.
     """
     if not operations_path:
         raise BrowserError("GraphQL generation requires --operations as well as --graphql-schema.")
@@ -358,26 +463,78 @@ def generate_graphql_project(stage, name, package, source, operations_path):
     )
 
     operations = graphql_operation_metadata(selected)
+    from .schema_session_generation import document_sdk_methods
+
+    document_sdk_methods(project / package / "client.py", selected, operations)
     (project / "pyproject.toml").write_text(render_template("graphql_pyproject.toml.tmpl", name=name, package=package))
     (project / "schema.graphql").write_text(schema_sdl)
     (project / "operations.graphql").write_text(print_ast(document) + "\n")
     return GeneratedProject(project, package, operations, "ariadne-codegen")
 
 
-def write_runtime_files(project):
-    """Copy only the standalone runtime, never the generator implementation."""
+def write_runtime_files(project: GeneratedProject, *, runtime_sources: Mapping[str, str] = RUNTIME_SOURCES) -> None:
+    """Copy only the standalone runtime, never the generator implementation.
+
+    Args:
+        project: Staged SDK with its package path and generated operation metadata.
+        runtime_sources: Generated runtime filenames paired with their source filenames.
+    """
     target = project.directory / project.package_name
-    for output_name, source_name in RUNTIME_SOURCES.items():
+    target.joinpath("py.typed").write_text("")
+    for output_name, source_name in runtime_sources.items():
         target.joinpath(output_name).write_text(Path(__file__).with_name(source_name).read_text())
     write_json(target / "_operations.json", project.operations)
 
 
-def write_project_readme(project, name):
-    """Prepend shared install and command instructions to the backend README."""
+def write_project_readme(
+    project: GeneratedProject, name: str, *, saved_session: str = "", recorded_endpoint: bool = False, browser_login: bool = False
+) -> None:
+    """Prepend install and command instructions for the interfaces this package exposes.
+
+    Args:
+        project: Staged SDK whose README receives the usage instructions.
+        name: Installed command name.
+        saved_session: Rendered instructions for the saved-session read, if available.
+        recorded_endpoint: Whether the reader can find the API address in the generation report.
+        browser_login: Whether login is reserved for the sign-in command.
+    """
     readme = project.directory / "README.md"
     upstream_readme = readme.read_text() if readme.exists() else ""
-    introduction = render_template("client_readme.md.tmpl", name=name, package=project.package_name)
-    readme.write_text(introduction + upstream_readme)
+    openapi = project.generator_name == "openapi-python-client"
+    commands = "".join(f"- `{operation}`\n" for operation in sorted(project.operations) if operation != "login" or not browser_login)
+    if openapi:
+        endpoint_instructions = (
+            "For an OpenAPI command, copy the service base URL from `servers[].url` in "
+            "`openapi.json`. If it is relative or missing, get the full base URL from the service's API documentation."
+        )
+    elif recorded_endpoint:
+        endpoint_instructions = (
+            "Use the full GraphQL endpoint, including its path. Copy `lineage.service.endpoint` from the generated "
+            "`generation.json`. That is the selected service's `services[].endpoint` in the input manifest. "
+            "If you received only the wheel, ask the person who generated it for that endpoint."
+        )
+    else:
+        endpoint_instructions = "Get the full GraphQL endpoint, including its path, from the service's API documentation or the service owner."
+    if saved_session:
+        endpoint_instructions = (
+            "Use these commands only when you want to supply the API address explicitly. "
+            "The saved-session read above already uses the recorded endpoint.\n\n" + endpoint_instructions
+        )
+    saved_note = (
+        " When the top-level help labels a command “Reads remote data,” it " "also works with a saved session and operation arguments alone."
+        if saved_session
+        else ""
+    )
+    introduction = render_template(
+        "client_readme.md.tmpl",
+        name=name,
+        saved_session=saved_session,
+        saved_note=saved_note,
+        commands=commands,
+        endpoint_instructions=endpoint_instructions,
+    )
+    openapi_examples = (render_template("openapi_usage_readme.md.tmpl") + "\n") if openapi else ""
+    readme.write_text(introduction + openapi_examples + upstream_readme)
 
 
 def write_generation_report(project, source, operations_source=None, lineage=None):
@@ -422,18 +579,36 @@ def publish_tree(source, output):
 
 
 def generate(
-    output,
-    name="service-client",
-    openapi=None,
-    schema=None,
-    operations=None,
-    lineage=None,
-):
+    output: str | Path,
+    name: str = "service-client",
+    openapi: str | Path | None = None,
+    schema: str | Path | None = None,
+    operations: str | Path | None = None,
+    lineage: dict[str, Any] | None = None,
+    *,
+    website: str | None = None,
+    api_endpoint: str | None = None,
+    observed_request_styles: dict[str, RequestStyle] | None = None,
+    recorded_operations: tuple[str, ...] = (),
+) -> dict[str, Any]:
     """Generate a schema-backed client, then publish it into a new directory.
 
     Read local OpenAPI or GraphQL definitions, invoke the selected backend in private
     staging and add shared runtime files. Existing output is never overwritten.
-    Operation-only generation is dispatched separately by pipeline.generate_bundle."""
+    Operation-only generation is dispatched separately by pipeline.generate_bundle.
+
+    Args:
+        output: New directory where the finished package is published.
+        name: Distribution and installed command name.
+        openapi: File containing an OpenAPI specification.
+        schema: File containing a GraphQL schema.
+        operations: File containing the selected GraphQL operations.
+        lineage: Evidence linking the output to its source bundle.
+        website: Recorded sign-in page, if available.
+        api_endpoint: Recorded API address used after sign-in.
+        observed_request_styles: HTTP conventions observed for named operations.
+        recorded_operations: Original operation documents used to preserve captured request text.
+    """
     if openapi:
         return generate_openapi_client(output, name, read_document(openapi), lineage=lineage)
 
@@ -448,7 +623,14 @@ def generate(
             operations.write_text(operations_source, encoding="utf-8")
         project = generate_graphql_project(stage, name, package, source, operations)
         write_runtime_files(project)
-        write_project_readme(project, name)
+        saved_session = ""
+        if website and api_endpoint:
+            from .operation_generation import saved_session_documentation
+            from .schema_session_generation import add_schema_saved_session
+
+            reads = add_schema_saved_session(project, name, website, api_endpoint, operations_source, recorded_operations, observed_request_styles or {})
+            saved_session = saved_session_documentation(reads, package, name)
+        write_project_readme(project, name, saved_session=saved_session, recorded_endpoint=lineage is not None, browser_login=bool(saved_session))
         report = write_generation_report(project, source, operations_source, lineage)
         publish_tree(project.directory, output)
         return report

@@ -3,6 +3,7 @@
 import copy
 import json
 import secrets
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from fixture_site import SITE_PAGES, Site
@@ -10,8 +11,12 @@ from message_site import MessageRequestHandler, MessageSite
 
 
 class PaginationRequestHandler(MessageRequestHandler):
-    def do_GET(self):
-        """Serve the paginated read and its ordinary browser script without publishing a schema."""
+    def do_GET(self, *, site_pages: Path = SITE_PAGES) -> None:
+        """Serve the paginated read and its ordinary browser script without publishing a schema.
+
+        Args:
+            site_pages: Directory holding the synthetic website's HTML and scripts.
+        """
         target = urlsplit(self.path)
         if target.path == "/messages":
             self.serve_messages(parse_qs(target.query, keep_blank_values=True))
@@ -20,17 +25,21 @@ class PaginationRequestHandler(MessageRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/javascript")
             self.end_headers()
-            self.wfile.write((SITE_PAGES / "pagination.js").read_bytes())
+            self.wfile.write((site_pages / "pagination.js").read_bytes())
             return
-        super().do_GET()
+        super().do_GET(site_pages=site_pages)
 
-    def serve_dashboard(self):
-        """Show the two-page dashboard only after both sign-in steps succeed."""
+    def serve_dashboard(self, *, site_pages: Path = SITE_PAGES) -> None:
+        """Show the two-page dashboard only after both sign-in steps succeed.
+
+        Args:
+            site_pages: Directory holding the synthetic website's HTML and scripts.
+        """
         if not self.authenticated:
             self.redirect("/login")
             return
         self.site.counts["app"] += 1
-        self.send_html((SITE_PAGES / "pagination.html").read_text())
+        self.send_html((site_pages / "pagination.html").read_text())
 
     def serve_messages(self, query):
         """Record each actual request and return a page, invalid-cursor error or authentication error."""

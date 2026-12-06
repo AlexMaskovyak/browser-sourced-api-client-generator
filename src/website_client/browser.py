@@ -1,26 +1,61 @@
-"""Own a temporary login browser through Playwright's Python API."""
+"""Manage temporary browser ownership or detach-only attachment through Playwright."""
 
 import os
+import re
 import selectors
 import shutil
 import signal
 import sys
 import tempfile
 import threading
+from collections.abc import Callable
 from pathlib import Path
-from urllib.parse import urlsplit
+from typing import Any, Self
+from urllib.parse import urlsplit, urlunsplit
 
+from playwright.sync_api import CDPSession, Page, Request
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 BROWSER_START_TIMEOUT_MILLISECONDS = 20_000
+ATTACHMENT_PERMISSION_TIMEOUT_MILLISECONDS = 120_000
 NAVIGATION_TIMEOUT_MILLISECONDS = 30_000
 EVENT_POLL_SECONDS = 0.1
 MAX_ORIGIN_URL_CHARACTERS = 8192
 ASCII_SPACE_CODEPOINT = 32
+MAX_DEVTOOLS_DISCOVERY_BYTES = 1024
+
+# Chrome defines the fields available to each command and network event.
+CDPEventHandler = Callable[[str, dict[str, Any]], None]
 
 
 class BrowserError(Exception):
     """A bounded message safe to show without browser diagnostics."""
+
+
+class BrowserControlError(BrowserError):
+    """Identify a failed Chrome command without retaining its private diagnostic."""
+
+    def __init__(self, method: str, diagnostic: str) -> None:
+        """Map recognized protocol failures to fixed descriptions.
+
+        Args:
+            method: Chrome DevTools Protocol command that failed.
+            diagnostic: Original browser error text used to choose a safe reason.
+        """
+        super().__init__("The browser could not complete a control request.")
+        self.method = method
+        normalized = diagnostic.lower()
+        if "target page, context or browser has been closed" in normalized or "session closed" in normalized or "target closed" in normalized:
+            self.reason = "Chrome closed the control session"
+        elif "invalid interceptionid" in normalized:
+            self.reason = "Chrome no longer recognizes the intercepted request"
+        elif "frame was detached" in normalized or "frame not found" in normalized:
+            self.reason = "Chrome no longer recognizes the selected page frame"
+        elif "no resource with given identifier" in normalized or "no data found for resource" in normalized:
+            self.reason = "Chrome no longer has the response body"
+        else:
+            self.reason = "Chrome rejected the control command"
 
 
 def origin(value):
@@ -47,16 +82,23 @@ class Connection:
     This adapter only selects events and bounds user-facing error messages.
     """
 
-    def __init__(self, page, session):
-        """Forward selected CDP network and interception events through one replaceable callback."""
+    def __init__(self, page: Page, session: CDPSession) -> None:
+        """Forward selected CDP network and interception events through one replaceable callback.
+
+        Args:
+            page: Playwright page used to keep browser events flowing.
+            session: Chrome DevTools Protocol session attached to the page.
+        """
         self.page = page
         self.session = session
-        self.on_event = None
+        self.on_event: CDPEventHandler | None = None
         for method in (
             "Network.requestWillBeSent",
             "Network.responseReceived",
+            "Network.responseReceivedExtraInfo",
             "Network.loadingFinished",
             "Network.loadingFailed",
+            "Network.requestServedFromCache",
             "Fetch.requestPaused",
             "Network.webSocketCreated",
             "Network.webTransportCreated",
@@ -69,14 +111,19 @@ class Connection:
         if self.on_event:
             self.on_event(method, params)
 
-    def call(self, method, params=None):
-        """Send a CDP command, preserving cancellation but replacing browser error details."""
+    def call(self, method: str, params: dict[str, object] | None = None) -> dict[str, Any]:
+        """Send a CDP command, preserving cancellation but replacing browser error details.
+
+        Args:
+            method: Chrome DevTools Protocol command to send.
+            params: Command-specific fields. Omit these for a command without inputs.
+        """
         try:
             return self.session.send(method, params or {})
         except KeyboardInterrupt:
             raise
-        except Exception:
-            raise BrowserError("The browser could not complete a control request.") from None
+        except Exception as error:
+            raise BrowserControlError(method, str(error)) from None
 
     def pump(self, timeout=EVENT_POLL_SECONDS):
         """Wait through Playwright so browser events continue dispatching during terminal waits."""
@@ -129,16 +176,26 @@ class BrowserSession:
 
     def __init__(
         self,
-        url,
-        browser="chrome",
-        browser_path=None,
-        on_event=None,
-        block_service_workers=False,
-    ):
+        url: str,
+        browser: str = "chrome",
+        browser_path: str | os.PathLike[str] | None = None,
+        on_event: CDPEventHandler | None = None,
+        block_service_workers: bool = False,
+        *,
+        on_request: Callable[[Request], None] | None = None,
+    ) -> None:
         """Validate the website and executable and stage ownership of a temporary browser.
 
         No browser is launched until context entry; an optional network listener is
         installed before the first navigation.
+
+        Args:
+            url: HTTPS website to open in the temporary browser.
+            browser: Chrome or Chromium executable to find when no path is supplied.
+            browser_path: Optional absolute path to the browser executable.
+            on_event: Optional callback for selected Chrome network events.
+            block_service_workers: Block service workers when starting the browser.
+            on_request: Optional Playwright request listener installed before navigation.
         """
         self._origin = origin(url)
         self._url = url
@@ -152,16 +209,26 @@ class BrowserSession:
         self._cancelled = False
         self._on_event = on_event
         self._block_service_workers = block_service_workers
+        self._on_request = on_request
 
     def __repr__(self):
         """Return a fixed session description without URLs or authentication state."""
         return "<BrowserSession temporary; credentials not exported>"
 
-    def __enter__(self):
+    def __enter__(
+        self,
+        *,
+        browser_start_timeout_milliseconds: int = BROWSER_START_TIMEOUT_MILLISECONDS,
+        navigation_timeout_milliseconds: int = NAVIGATION_TIMEOUT_MILLISECONDS,
+    ) -> Self:
         """Launch an isolated visible browser, attach observation and navigate to the website.
 
         Block downloads and optionally service workers. On startup failure, release the
         profile, driver and signal handlers before reporting a bounded error.
+
+        Args:
+            browser_start_timeout_milliseconds: Time in milliseconds allowed for Chrome to start.
+            navigation_timeout_milliseconds: Time in milliseconds allowed for browser navigation.
         """
         try:
             if threading.current_thread() is threading.main_thread():
@@ -177,7 +244,7 @@ class BrowserSession:
                 chromium_sandbox=True,
                 accept_downloads=False,
                 service_workers="block" if self._block_service_workers else "allow",
-                timeout=BROWSER_START_TIMEOUT_MILLISECONDS,
+                timeout=browser_start_timeout_milliseconds,
                 handle_sigint=False,
                 handle_sigterm=False,
                 handle_sighup=False,
@@ -190,11 +257,13 @@ class BrowserSession:
             if self._on_event:
                 self._connection.on_event = self._on_event
                 self._connection.call("Network.enable")
+            if self._on_request is not None:
+                self._page.on("request", self._on_request)
 
             self._page.goto(
                 self._url,
                 wait_until="domcontentloaded",
-                timeout=NAVIGATION_TIMEOUT_MILLISECONDS,
+                timeout=navigation_timeout_milliseconds,
             )
             return self
         except (KeyboardInterrupt, BrowserError):
@@ -355,3 +424,123 @@ class BrowserSession:
     def __exit__(self, *_args):
         """Release the owned browser resources when leaving the context manager."""
         self.close()
+
+
+class AttachedBrowserSession:
+    """Own only a driver and protocol session connected to an existing Chrome page."""
+
+    def __init__(self, url: str, profile_directory: str | os.PathLike[str], on_event: CDPEventHandler | None) -> None:
+        """Stage a loopback attachment without inspecting credentials or launching Chrome.
+
+        Args:
+            url: HTTPS address whose origin must match exactly one open tab.
+            profile_directory: Absolute Chrome user-data directory containing DevToolsActivePort.
+            on_event: Optional callback for selected Chrome network events.
+        """
+        self._origin = origin(url)
+        self._url = url
+        self._endpoint = _published_browser_socket(profile_directory)
+        self._on_event = on_event
+        self._playwright = self._context = self._page = self._connection = None
+
+    def __enter__(self, *, attachment_permission_timeout_milliseconds: int = ATTACHMENT_PERMISSION_TIMEOUT_MILLISECONDS) -> Self:
+        """Select one existing HTTPS tab and install observation before returning.
+
+        Args:
+            attachment_permission_timeout_milliseconds: Time in milliseconds to wait for Chrome attachment permission.
+        """
+        try:
+            self._playwright = sync_playwright().start()
+            try:
+                browser = self._playwright.chromium.connect_over_cdp(
+                    self._endpoint,
+                    timeout=attachment_permission_timeout_milliseconds,
+                    no_defaults=True,
+                )
+            except PlaywrightTimeoutError:
+                raise BrowserError(
+                    "Chrome attachment timed out after 120 seconds. Retry attachment, then click Allow in Chrome's remote debugging permission prompt within 120 seconds."
+                ) from None
+            except TypeError:
+                raise BrowserError("Chrome attachment requires Playwright 1.61 or newer. Upgrade Playwright in this client's Python environment.") from None
+
+            matches = [(context, page) for context in browser.contexts for page in context.pages if _matches_page_origin(page.url, self._origin)]
+            if len(matches) != 1:
+                raise BrowserError("Keep exactly one existing HTTPS tab open for the declared login origin, then retry attachment.")
+            self._context, self._page = matches[0]
+            self._connection = Connection(self._page, self._context.new_cdp_session(self._page))
+            self._connection.on_event = self._on_event
+            self._connection.call("Network.enable")
+            return self
+        except BaseException as error:
+            self.close()
+            if isinstance(error, (BrowserError, KeyboardInterrupt, SystemExit)):
+                raise
+            raise BrowserError("Could not attach to existing Chrome. Check remote debugging permission and the supplied user-data directory.") from None
+
+    def _check(self) -> None:
+        """Stop the read when the user closes the selected page."""
+        if self._page is None or self._page.is_closed():
+            raise BrowserError("The attached Chrome tab closed. Open the application tab and attach again.")
+
+    def close(self) -> None:
+        """Detach our protocol session and driver while preserving every user-owned resource."""
+        for resource, action in ((self._connection, "close"), (self._playwright, "stop")):
+            if resource is None:
+                continue
+            try:
+                getattr(resource, action)()
+            except BaseException:
+                # Cancellation must not leave the local driver attached or close Chrome.
+                pass
+        self._connection = self._playwright = self._context = self._page = None
+
+    def __exit__(self, *_args: object) -> None:
+        """Detach without closing the browser, context or page on every outcome.
+
+        Args:
+            _args: Context-manager exception details. Cleanup is the same for every outcome.
+        """
+        self.close()
+
+
+def _published_browser_socket(profile_directory: str | os.PathLike[str], *, max_devtools_discovery_bytes: int = MAX_DEVTOOLS_DISCOVERY_BYTES) -> str:
+    """Read only Chrome's bounded discovery file and construct a loopback-only socket.
+
+    Args:
+        profile_directory: Absolute Chrome user-data directory containing DevToolsActivePort.
+        max_devtools_discovery_bytes: Maximum readable size of Chrome's endpoint discovery file in bytes.
+    """
+    try:
+        directory = Path(profile_directory).expanduser()
+        if not directory.is_absolute():
+            raise ValueError()
+        discovery = directory / "DevToolsActivePort"
+        if discovery.is_symlink() or not discovery.is_file():
+            raise ValueError()
+        with discovery.open("rb") as source:
+            contents = source.read(max_devtools_discovery_bytes + 1)
+        if len(contents) > max_devtools_discovery_bytes:
+            raise ValueError()
+        lines = contents.decode("ascii").splitlines()
+        if len(lines) != 2 or not re.fullmatch(r"[0-9]{1,5}", lines[0]):
+            raise ValueError()
+        port = int(lines[0])
+        if not 1 <= port <= 65535 or not re.fullmatch(r"/devtools/browser(?:/[A-Za-z0-9-]+)?", lines[1]):
+            raise ValueError()
+        return f"ws://127.0.0.1:{port}{lines[1]}"
+    except (OSError, ValueError, TypeError):
+        raise BrowserError("Chrome did not publish a valid DevToolsActivePort. Enable remote debugging and supply its absolute user-data directory.") from None
+
+
+def _matches_page_origin(url: str, expected: tuple[str, int]) -> bool:
+    """Ignore unrelated browser pages while matching the HTTPS origin and effective port.
+
+    Args:
+        url: Open tab address, which may contain a fragment.
+        expected: Lowercase HTTPS hostname and effective port to match.
+    """
+    try:
+        return origin(urlunsplit(urlsplit(url)._replace(fragment=""))) == expected
+    except BrowserError:
+        return False

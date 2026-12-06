@@ -100,18 +100,26 @@ def command(project, package, args, stdin=None):
     )
 
 
-def test_real_upstream_generators_emit_standalone_packages(generated):
-    """REST and GraphQL generation bundle their runtime files without importing the generator package."""
+def test_real_upstream_generators_emit_standalone_packages(generated: tuple[Path, Path, dict[str, object], dict[str, object]]) -> None:
+    """REST and GraphQL generation bundle their runtime files without importing the generator package.
+
+    Args:
+        generated: Both generated projects and the result reports from the REST and GraphQL generators.
+    """
     rest_project, graphql_project, rest_report, graphql_report = generated
     assert rest_report["generator"] == "openapi-python-client"
     assert graphql_report["generator"] == "ariadne-codegen"
-    # BrowserSession uses this bundled script to read the URL and links in one DOM snapshot.
-    snapshot_source = Path(__file__).resolve().parents[2] / "src/website_client/dashboard_links.js"
+    # Both browser operations use packaged source rather than inline JavaScript.
+    runtime_sources = Path(__file__).resolve().parents[2] / "src/website_client"
+    runtime_assets = ("dashboard_links.js", "browser_fetch.js")
     for project, package_name in ((rest_project, "sample_rest"), (graphql_project, "sample_graphql")):
         assert (project / "pyproject.toml").exists()
-        bundled_snapshot = project / package_name / "dashboard_links.js"
-        assert list(project.rglob("*.js")) == [bundled_snapshot]
-        assert bundled_snapshot.read_bytes() == snapshot_source.read_bytes()
+        assert not (project / package_name / "self_discovery.py").exists()
+        assert all("_SchemaProbeTransport" not in path.read_text() for path in project.rglob("*.py"))
+        bundled_assets = {project / package_name / asset for asset in runtime_assets}
+        assert set(project.rglob("*.js")) == bundled_assets
+        for asset in runtime_assets:
+            assert (project / package_name / asset).read_bytes() == (runtime_sources / asset).read_bytes()
         assert all("import website_client" not in path.read_text() for path in project.rglob("*.py"))
         assert "playwright" in (project / "pyproject.toml").read_text()
     assert (graphql_project / "sample_graphql/client.py").exists()
