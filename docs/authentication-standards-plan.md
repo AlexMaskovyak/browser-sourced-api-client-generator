@@ -1,0 +1,33 @@
+# Review browser authentication code and tests
+
+Keep the existing browser and sign-in contract while making its Python types,
+side effects and test expectations easier to read. The browser code also ships
+inside generated clients. Use the contributor rules in [AGENTS.md](../AGENTS.md).
+
+## Ownership and boundaries
+
+`browser.py` owns sign-in URL checks, temporary browser launch, readiness
+confirmation and cleanup. Playwright supplies browser objects and Chrome
+DevTools Protocol events. Chrome supplies the current tab, frame and login
+view. The confirmation step reports the user's acknowledgement. It sends no
+service API request and makes no claim about the resulting API authorization.
+
+Temporary sessions dispose of their own browser and profile after use. Attached
+sessions release only the connection and event listener they opened. Existing
+errors keep their exit behavior. Anyone retrying after a temporary launch
+failure starts a fresh session.
+
+## Milestones and tests
+
+1. Trace how the CLI and generated clients open and close browser sessions.
+   Check the types and docstrings for the browser helpers and event handlers.
+   Preserve runtime defaults, exception behavior and session ownership.
+2. Read the authentication tests against those entry points. Give fixtures and
+   helpers accurate types, and separate the action from assertions where it
+   clarifies the failed expectation. Run `python -m pytest tests/authentication`
+   from the repository root after installing the Poetry development dependencies.
+3. Run the contributor checker and the full Docker fixture suite. The work is
+   ready when the complete diff has an independent review and the same browser
+   startup, confirmation and cleanup results still pass, including installed
+   clients and attached-browser callers. Keep the tested revision and outcomes
+   in the pull request.
