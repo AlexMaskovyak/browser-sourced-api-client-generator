@@ -106,3 +106,32 @@ for browser-captured REST and GraphQL operations. Follow
    standards checker and full relevant Docker suite, and report live service
    evidence separately from fixture results. Include tested commits and
    remaining limits in the review or handoff.
+
+## Review repository-wide contributor standards
+
+Review all tracked files on `main` against [the contributor rules](AGENTS.md).
+Keep this work on a separate branch. The generator, its package templates and
+the synthetic test sites remain the sources for their current behavior. Use
+[the architecture guide](ARCHITECTURE.md) to trace browser observations through
+the manifest and into an installed client before editing across a boundary.
+
+1. **Inventory.** List the tracked source, templates, test sites, tests, scripts,
+   configuration and documentation. Check which files the changed-Python
+   standards checker covers. Review annotations, parameter and result
+   descriptions, keyword-only defaults, function structure and test diagnostics
+   directly. Use generated output to review template behavior.
+2. **Correct in focused passes.** Group changes by the component or test
+   boundary they affect. Keep published commands, package layout, API arguments,
+   capture and session behavior, and expected fixture requests compatible. Run
+   focused tests and the standards checker before each commit. Compare affected
+   files with open PRs [#9](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/9)
+   and [#13](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/13)
+   before editing their behavior. Keep proposed architecture and plan changes
+   with [#42](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/42).
+3. **Verify and hand off.** Review the complete diff against `main` and compare
+   affected generated signatures, command help and examples with installed
+   output. Run the [full Docker suite](tests/README.md#component-and-integration-tests)
+   and the [host Chrome sign-in checks](tests/README.md#check-the-sign-in-from-your-own-chrome-installation)
+   against synthetic sites. Record the tested revision, results, overlap with
+   open PRs and any deferred findings in the review. Leave merging to the
+   maintainer.
