@@ -73,15 +73,20 @@ for browser-captured REST and GraphQL operations. Follow
 1. **Discovery and generation.** Verify the saved manifest identifies the website
    and observed operation. Build from that manifest in a separate directory. Check
    that equivalent input preserves stable operation names, documented arguments
-   and package contents.
+   and package contents. For a published OpenAPI GET, expose required scalar path
+   arguments only when discovery identifies the API base URL and the SDK's route
+   and arguments match the definition.
 2. **Installed behavior.** Build and install the wheel in a clean environment.
-   Verify separate `login` and read commands. Use disposable HTTPS fixtures for
-   REST and GraphQL, including a separate API origin. Complete login without
-   visiting the recorded read view. After Chrome closes, run the CLI and Python
-   in separate processes with Playwright startup blocked. Require the expected
-   result and one matching authenticated request per process. Verify cookie
-   scope and response cookie renewal in a later process. Check missing data and expired sessions
-   separately.
+   Verify separate `login` and read commands. Complete login without visiting the
+   recorded read view. After Chrome closes, run the CLI and Python in separate
+   processes with Playwright startup blocked. Require the expected result and one
+   matching authenticated request per process. Run the [tests with separate
+   HTTPS hosts](tests/README.md#verify-saved-rest-and-graphql-reads-across-hosts).
+   Verify that the API receives the shared session cookie and that the host-only
+   cookie stays on the sign-in host. Verify the REST path and query values and
+   both GraphQL application headers. Reject empty and dot path values before any
+   request. Verify cookie renewal in a later process. Check missing data and
+   expired sessions separately.
 3. **Request routing and test diagnostics.** Keep the saved-session connection
    choice explicit in the GraphQL client. Verify that caller-managed connections
    still bypass the private profile and that discovery only accepts its fixed
@@ -91,7 +96,10 @@ for browser-captured REST and GraphQL operations. Follow
    parameters, response types where the definition supports them, and the
    installed `py.typed` marker. Review the complete diff against the merge target,
    including inherited changes from stacked branches. Check source, templates,
-   fixtures and tests against the [contributor rules](AGENTS.md).
+   fixtures and tests against the [contributor rules](AGENTS.md). Pass the
+   OpenAPI path-matching patterns as defaults at the function boundary and
+   document how an OpenAPI path parameter maps to a generated Python argument.
+   Verify that default matching still exposes both installed REST interfaces.
 5. **Regression and service verification.** Reproduce a confirmed product defect
    in a synthetic test before editing its implementation. Use the
    [independent acceptance checks](tests/README.md#acceptance-tests), run the

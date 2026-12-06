@@ -68,6 +68,44 @@ def guard_endpoint_request_builders(path):
     path.write_text("from ... import _openapi_request\n" + "".join(lines))
 
 
+def request_keyword_expressions(function: ast.FunctionDef) -> dict[str, ast.expr]:
+    """Read the SDK request dictionary from the parsed Python source.
+
+    Args:
+        function: The SDK's `_get_kwargs` function as a Python syntax tree.
+
+    Returns:
+        Literal keys from the first dictionary that has both `method` and `url`,
+        mapped to their unevaluated Python expressions. Return an empty mapping
+        when no dictionary has both keys.
+    """
+    for dictionary in ast.walk(function):
+        if not isinstance(dictionary, ast.Dict):
+            continue
+        fields = {
+            key.value: value
+            for key, value in zip(dictionary.keys, dictionary.values, strict=True)
+            if isinstance(key, ast.Constant) and isinstance(key.value, str)
+        }
+        if "method" in fields and "url" in fields:
+            return fields
+    return {}
+
+
+def request_path_template(url: ast.expr | None) -> str | None:
+    """Read a literal URL or the template in the SDK's generated format call.
+
+    Args:
+        url: SDK request builder's URL expression.
+    """
+    match url:
+        case ast.Constant(value=str() as path):
+            return path
+        case ast.Call(func=ast.Attribute(value=ast.Constant(value=str() as path), attr="format"), args=[]):
+            return path
+    return None
+
+
 def inferred_read_name(path: str, used_names: Collection[str], *, operation_suffix_hex_characters: int = OPERATION_SUFFIX_HEX_CHARACTERS) -> str:
     """Name a literal GET route consistently and distinguish colliding spellings.
 

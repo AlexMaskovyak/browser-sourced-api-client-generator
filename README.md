@@ -554,9 +554,9 @@ the command's help asks for an API URL, see [Sign in for one operation](#sign-in
    `{"authentication": "user-confirmed", "sessionClosed": true}`. The next
    step checks whether the API accepts that session.
 
-2. Pick the read from `poetry run site-client --help` and use that read's
-   `--help` to find its arguments. This example reads records and takes no
-   arguments:
+2. Pick the read from `poetry run site-client --help`. Use the read's `--help`
+   for its CLI flags and the generated README for its Python arguments. This
+   example reads records and takes no arguments.
 
    ```sh
    poetry run site-client read-records
@@ -571,10 +571,18 @@ the command's help asks for an API URL, see [Sign in for one operation](#sign-in
    print(Client().read_records())
    ```
 
-   Both calls use the saved session and recorded API address to fetch the
-   current records without opening Chrome. Supply only the read's arguments.
-   If the call reports `authentication_required`, run `login` again and
-   retry the read.
+   Supply only the operation's arguments. For example, a published OpenAPI GET
+   can take a required `collection-id` in `/collections/{collection-id}/records`
+   and a `record_kind` query filter. The generated Python method uses
+   `collection_id` and `record_kind` as keyword arguments. The CLI uses
+   `--collection-id` and `--record-kind`.
+
+   Both interfaces fetch current records after Chrome closes. They use the
+   recorded API address, which can be on a separate host from the sign-in website.
+
+   If the call reports `invalid_path_argument`, replace the empty value, `.` or
+   `..` with the intended identifier. If it reports `authentication_required`,
+   run `login` again and retry the read.
 
 ### Call an operation on the command line
 
@@ -623,7 +631,8 @@ For dashboard JSON reads, use the generated package's `Client` and its generated
 as in the [message example](#browser-sourced-api-client-generator). Results are models. Read
 attributes or call `to_dict()`.
 
-For a direct OpenAPI package, import the SDK client and its endpoint module. Run this from
+To supply an OpenAPI base URL yourself, import `Client` from the generated package's `.client`
+module and import the SDK endpoint module. Run this example from
 `generated/example-rest-client` after installation. Enter the API base URL for a service that
 implements the example definition. The call sends a GET and prints the item name if the response
 matches the definition.
@@ -950,8 +959,10 @@ poetry build
 
 The Docker command builds and installs the generator wheel and runs the full suite, including headed
 Chromium and a local HTTPS login fixture. A skipped host browser test provides no browser
-verification. See the [component and integration test
-guide](tests/README.md#component-and-integration-tests) to run a narrower set.
+verification. To reproduce the **Offline installed client** check, run the
+[saved REST and GraphQL read tests](tests/README.md#verify-saved-rest-and-graphql-reads-across-hosts).
+See the [component and integration test guide](tests/README.md#component-and-integration-tests)
+for other focused runs.
 
 To run the PR standards check locally, use an installed Python 3.12 and Poetry 2.5.1, the versions
 used by CI. These setup commands select the interpreter, install dependencies and refresh the local

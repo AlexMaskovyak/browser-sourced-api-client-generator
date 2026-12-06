@@ -63,10 +63,36 @@ to display the complete record.
 
 $usage_examples
 Reads use the selected API base address and the saved session without a browser or
-terminal input. TLS certificates must be trusted by Playwright's request runtime.
-A missing record raises `not_found (HTTP 404)`. If a call reports
-`authentication_required`, run `$name login` again.
+terminal input. Python's HTTPX client verifies the API's TLS certificate.
+If your API uses a private certificate authority, obtain its trusted certificate
+bundle and set `SSL_CERT_FILE` to the bundle's absolute path before reading.
 
-Reads never prompt for login, follow redirects or retry automatically. This public
-interface supports GET operations returning JSON objects with scalar query arguments.
-Other request shapes continue to use the upstream SDK.
+A missing record raises `not_found (HTTP 404)`. If a call reports
+`authentication_required`, run `$name login` again. If a call reports
+`invalid_path_argument`, replace the empty string, `.` or `..` with a value
+for the requested record or collection.
+
+Reads never prompt for login, follow redirects or retry automatically. The saved
+session supports GET operations returning JSON objects with scalar query arguments
+and required scalar path arguments from a published definition with a recorded API
+base address. Run `$name --help` to find the available commands. Run a read
+command with `--help` to identify its flags.
+
+## Supply your own API address
+
+For an explicit connection in Python, import the upstream SDK client.
+Replace `<api-base-url>` with the API base address you intend to call.
+
+```python
+from $package.client import Client
+
+client = Client(base_url="<api-base-url>")
+```
+
+Run `$name --help` to find commands labeled as requiring an explicit API
+address. Use the upstream operation name and `--url` to see the available
+flags for an explicit connection. Replace both placeholders in this example:
+
+```sh
+$name '<operation>' --url '<api-base-url>' --help
+```

@@ -25,7 +25,7 @@ from openapi_python_client.strings import ClassName
 from .browser import BrowserError
 from .definitions import graphql_schema, openapi_document, openapi_operations, read_document
 from .discovery import new_output
-from .openapi_generation import configure_openapi_writes
+from .openapi_generation import configure_openapi_writes, request_keyword_expressions, request_path_template
 from .operation_requests import RequestStyle
 
 GENERATOR_TIMEOUT_SECONDS = 120
@@ -93,7 +93,7 @@ def run_generator(module, arguments, cwd):
 
 
 def generated_request_route(tree: ast.Module) -> tuple[str | None, str | None]:
-    """Return the SDK request builder's verb and path, if the path is literal.
+    """Return the SDK request builder's verb and its literal or parameterized route.
 
     Args:
         tree: Parsed SDK endpoint module containing the request builder.
@@ -101,24 +101,16 @@ def generated_request_route(tree: ast.Module) -> tuple[str | None, str | None]:
     request_builder = next((node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_get_kwargs"), None)
     if request_builder is None:
         return None, None
-    for dictionary in ast.walk(request_builder):
-        if not isinstance(dictionary, ast.Dict):
-            continue
-        request_fields = {key.value: value for key, value in zip(dictionary.keys, dictionary.values, strict=True) if isinstance(key, ast.Constant)}
-        if "method" not in request_fields or "url" not in request_fields:
-            continue
-        method_node = request_fields["method"]
-        path_node = request_fields["url"]
-        http_method = method_node.value if isinstance(method_node, ast.Constant) and isinstance(method_node.value, str) else None
-        literal_path = path_node.value if isinstance(path_node, ast.Constant) and isinstance(path_node.value, str) else None
-        return http_method, literal_path
-    return None, None
+    fields = request_keyword_expressions(request_builder)
+    method = fields.get("method")
+    http_method = method.value if isinstance(method, ast.Constant) and isinstance(method.value, str) else None
+    return http_method, request_path_template(fields.get("url"))
 
 
 def operation_metadata(project: Path, package: str, *, read_only_http_methods: Collection[str] = READ_ONLY_HTTP_METHODS) -> dict[str, dict[str, Any]]:
     """Inspect generated OpenAPI endpoint modules to build the CLI operation inventory.
 
-    Read the verb for write guards and the literal path for matching typed reads.
+    Read the verb for write guards and the route template for matching typed reads.
     Endpoint modules remain the sole request builders.
 
     Args:
