@@ -109,9 +109,35 @@ docker compose -f docker/payroll.compose.yaml down
 
 ## Writing a test
 
-Give every test function a docstring that explains the scenario and the result a reader should expect. For example, a missing-record test should say that the installed client reports HTTP 404 after exactly one backend request. Name the expected value and where the actual value comes from. Keep setup, the call under test, and assertions easy to distinguish.
+Group test files by the capability they cover. Name the file and test for the
+behavior they check. Give each test function a docstring that describes the
+scenario and expected result. For example, a missing-record test should explain
+that the installed client reports HTTP 404 after exactly one backend request.
+Separate setup, the call under test, and assertions. Name the expected and
+observed values so a failure tells the reader what differed.
 
 Pytest checks for a nonempty docstring during collection and lists any test that needs one. A reviewer checks that the explanation matches the assertions. See the [contributor rules](../AGENTS.md).
+
+## Review the change independently
+
+Give a reviewer who did not implement the change the proposed commit, its base,
+the expected behavior, and the test evidence. Use the actual PR base for stacked
+changes. Ask the reviewer to do the following before approving:
+
+1. Read the full diff against that base, including tests, fixtures, templates and
+   documentation. Read the surrounding function when a diff only shows part of
+   it. Check caller compatibility and the complete behavior change.
+2. Read each changed function's main path in order. Ask for a focused, named
+   helper if low-level detail interrupts the flow, even if the helper has one
+   caller. Check that the name explains the step and that the helper has one
+   job. Reuse an existing function when it already owns that behavior.
+3. Check that failing assertions identify the behavior that broke. Check other
+   instances of recurring findings in the changed scope. For generated behavior,
+   also verify that the tests still use the acceptance expectations established
+   before implementation.
+4. Record the reviewed commit and findings. Check that the test evidence
+   identifies the tested commit and observed results. Renew the review after a
+   code push.
 
 ## Assign independent agents
 
@@ -123,8 +149,8 @@ Assign a different agent to each of the five roles below. The coordinator suppli
    Keep proposed fixes out of the brief. Save the test revision and baseline result.
 2. **Implementer.** Give the implementer the agreed contract, test and baseline result.
    The implementer can add unit tests to diagnose or prevent a component failure.
-3. **Code reviewer.** Have the reviewer check the change against the contract and verify that the
-   acceptance expectations still match those the test author established.
+3. **Code reviewer.** Give the reviewer the agreed contract and the original acceptance
+   expectations. Follow [Review the change independently](#review-the-change-independently).
 4. **Generator runner.** Give the runner the tested revision and the fixture's public dashboard URL.
    Have them run the normal generator entry point and record a SHA-256 digest of the wheel or delivered package archive.
    Give each fixture run its own output directory, profile and request log so a retry cannot overwrite another run's evidence.
@@ -136,6 +162,8 @@ Assign a different agent to each of the five roles below. The coordinator suppli
 For a generated read, change the fixture record after generation. Compare each installed interface's return value
 and authenticated request with the backend's own records. Save the role assignments, tested revision, package digest,
 commands and sanitized results. Record the first failed step and any checks that could not run.
+Keep evidence for a particular run with the review or handoff. Commit the
+repeatable test procedure and the fixtures needed to run it.
 
 If the README requires coaching, fix the generated instructions, regenerate and give a new agent the revised distribution.
 A scripted regression and a fresh user exercise answer different questions. Only the latter checks whether a reader can
