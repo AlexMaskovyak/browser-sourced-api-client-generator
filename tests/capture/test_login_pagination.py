@@ -17,13 +17,14 @@ def page_entry(path: str = "/messages", body: dict[str, Any] | None = None) -> d
         path: Request path relative to the fixture's HTTPS origin.
         body: JSON object to serialize. Omit to supply a list and redacted cursor.
     """
+    response_body = {"items": [], "next_cursor": "[REDACTED]"} if body is None else body
     return {
         "request": {"url": "https://example.test" + path, "method": "GET"},
-        "response": {"status": 200, "content": {"mimeType": "application/json", "text": json.dumps(body or {"items": [], "next_cursor": "[REDACTED]"})}},
+        "response": {"status": 200, "content": {"mimeType": "application/json", "text": json.dumps(response_body)}},
     }
 
 
-@pytest.mark.parametrize("body", [{"items": [], "next_cursor": None}, {"items": [], "next_cursor": 1}, {"next_cursor": "[REDACTED]"}, {"items": []}])
+@pytest.mark.parametrize("body", [{"items": [], "next_cursor": None}, {"items": [], "next_cursor": 1}, {"next_cursor": "[REDACTED]"}, {"items": []}, {}])
 def test_missing_list_or_string_continuation_never_authorizes_a_control(body: dict[str, Any]) -> None:
     """An ordinary response or terminal page does not authorize automatic pagination.
 
@@ -211,16 +212,19 @@ def test_existing_worker_or_socket_channels_skip_the_action(channel_seen: bool, 
         workers: Synthetic page worker list.
         service_workers: Synthetic browser context service worker list.
     """
-    page = page_with(control())
+    selected = control()
+    page = page_with(selected)
     page.workers = workers
-    context = Mock(service_workers=service_workers)
+    context = Mock(service_workers=service_workers, pages=[page])
     capture = Mock()
     capture.discovery.entries = [page_entry()]
-    session = SimpleNamespace(_context=context, _page=page)
+    connection = Mock(on_event=None)
+    session = SimpleNamespace(_context=context, _page=page, _connection=connection, _origin=("example.test", 443))
 
     follow_next(session, capture, lambda: channel_seen)
 
     context.route.assert_not_called()
+    selected.click.assert_not_called()
 
 
 @pytest.mark.parametrize("event_stage", ["drain", "interception"])

@@ -204,9 +204,9 @@ def next_control(
 
     Args:
         page: Confirmed Playwright page with the observed collection.
-        max_controls: Maximum number of controls to inspect.
+        max_controls: Reject the selection if the initial inventory exceeds this count.
         text_timeout_milliseconds: Time allowed to read a candidate's text in milliseconds.
-        next_label_pattern: Pattern for the accessible label or text of a Next control.
+        next_label_pattern: Pattern matched against the control's aria-label or visible text.
     """
     controls = page.locator('button, [role="button"], a[href]')
     if controls.count() > max_controls:
