@@ -5,8 +5,10 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, NotRequired, TypedDict
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 import yaml
@@ -18,7 +20,8 @@ from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
 from .graphql_approvals import AUTH_OPERATION, ApprovalCapture, approval_candidate
 from .graphql_downloads import DownloadCapture
-from .operation_contracts import MAX_DOCUMENT_TOKENS
+from .operation_contracts import MAX_DOCUMENT_TOKENS, document_text
+from .operation_requests import sanitized_graphql_body
 
 MAX_CAPTURE_BODY_BYTES = 1024 * 1024
 ENDPOINT_ID_HEX_CHARACTERS = 12
@@ -181,20 +184,45 @@ class LiteralCheck(Visitor):
             self.found = True
 
 
-def operation(payload, *, include_authorization_candidate=False):
+class _CapturedOperation(TypedDict):
+    """Sanitized GraphQL declaration used in a discovery report."""
+
+    name: str
+    kind: str
+    document: str | None
+    variables: dict[str, str]
+    postFields: NotRequired[list[str]]
+
+
+def operation(
+    payload: object,
+    *,
+    include_authorization_candidate: bool = False,
+    max_query_bytes: int = MAX_CAPTURE_BODY_BYTES,
+    max_document_tokens: int = MAX_DOCUMENT_TOKENS,
+    authentication_name: re.Pattern[str] = AUTH_OPERATION,
+) -> _CapturedOperation | None:
     """Describe one selected named, nonauthentication GraphQL operation.
 
     Reject ambiguous or invalid documents; preserve variable types but omit exported
     document text whenever any definition contains a scalar literal.
+
+    Args:
+        payload: Decoded browser request body or query parameters before validation.
+        include_authorization_candidate: Include an eligible approval mutation for private correlation.
+        max_query_bytes: Maximum captured GraphQL document size in UTF-8 bytes.
+        max_document_tokens: Maximum number of GraphQL tokens the parser may read.
+        authentication_name: Pattern identifying authentication operation names.
     """
     if not isinstance(payload, dict) or not isinstance(payload.get("query"), str):
         return None
-    text = payload["query"]
-    if len(text.encode()) > MAX_CAPTURE_BODY_BYTES:
+    query_text = payload["query"]
+    if len(query_text.encode()) > max_query_bytes:
         return None
     try:
-        document = parse(text, max_tokens=MAX_DOCUMENT_TOKENS)
-        operations = [item for item in document.definitions if item.kind == "operation_definition"]
+        document = parse(query_text, max_tokens=max_document_tokens)
+        operation_definitions = (item for item in document.definitions if item.kind == "operation_definition")
+        operations = list(operation_definitions)
         if any(item.name is None for item in operations):
             return None
         name = payload.get("operationName")
@@ -210,19 +238,26 @@ def operation(payload, *, include_authorization_candidate=False):
             selected = None
         if selected is None or selected.name is None:
             return None
-        if AUTH_OPERATION.search(selected.name.value):
-            if not include_authorization_candidate or not approval_candidate(document, selected):
-                return None
+        is_authentication_operation = authentication_name.search(selected.name.value) is not None
+        if is_authentication_operation and (not include_authorization_candidate or not approval_candidate(document, selected)):
+            return None
         checker = LiteralCheck()
         visit(document, checker)
-        if any(item is not selected and AUTH_OPERATION.search(item.name.value) for item in operations):
-            document = separate_operations(document)[selected.name.value]
-        return {
+        selected_definitions = None
+        unrelated_authentication_operations = (item for item in operations if item is not selected and authentication_name.search(item.name.value))
+        if any(unrelated_authentication_operations):
+            selected_definitions = separate_operations(document)[selected.name.value].definitions
+        declaration: _CapturedOperation = {
             "name": selected.name.value,
             "kind": selected.operation.value,
-            "document": None if checker.found else print_ast(document),
+            "document": None if checker.found else document_text(document, selected_definitions),
             "variables": {item.variable.name.value: print_ast(item.type) for item in selected.variable_definitions},
         }
+        standard_post_fields = (key for key in payload if key in {"operationName", "query", "variables"})
+        fields = list(standard_post_fields)
+        if "query" in fields:
+            declaration["postFields"] = fields
+        return declaration
     except Exception:
         return None
 
@@ -281,11 +316,24 @@ class Discovery:
         self.capture_failures = 0
         self.seen = 0
 
-    def add(self, entry):
+    def add(
+        self,
+        entry: Mapping[str, Any],
+        *,
+        authentication_name: re.Pattern[str] = AUTH_OPERATION,
+        max_http_version_characters: int = MAX_HTTP_VERSION_CHARACTERS,
+        max_entry_duration_milliseconds: int = MAX_ENTRY_DURATION_MILLISECONDS,
+    ) -> None:
         """Sanitize one observed exchange and accumulate inferred endpoint and schema evidence.
 
         Strip headers, cookies and values before retaining HAR entries. Invalid or over-limit
         observations count as omissions; successful responses may supply real definitions.
+
+        Args:
+            entry: Original browser or imported HAR exchange before redaction.
+            authentication_name: Pattern identifying authentication operations kept out of public evidence.
+            max_http_version_characters: Maximum characters to inspect in an HTTP version field.
+            max_entry_duration_milliseconds: Maximum timing value retained in the exported HAR.
         """
         self.seen += 1
         if len(self.entries) >= self.max_entries:
@@ -304,8 +352,8 @@ class Discovery:
                 parts = dict(parse_qsl(urlsplit(request["url"]).query))
                 if "query" in parts:
                     payload = parts
-            graphql = operation(payload, include_authorization_candidate=True)
-            authorization_candidate = graphql and AUTH_OPERATION.search(graphql["name"])
+            graphql = operation(payload, include_authorization_candidate=True, authentication_name=authentication_name)
+            authorization_candidate = graphql and authentication_name.search(graphql["name"])
             graphql_unknown = not graphql and _contains_graphql_query(payload)
             if graphql or graphql_unknown:
                 self.graphql_endpoints.add(request["url"])
@@ -320,10 +368,11 @@ class Discovery:
             if "json" in response_mime and isinstance(body, dict) and type(body.get("id")) in {str, int}:
                 response_record_id = str(body["id"]) or None
             collection_key = (base, path.rstrip("/") or "/")
-            if method == "POST" and status == 201 and not graphql and not graphql_unknown and response_record_id is not None:
-                if collection_key in self.collection_ids:
-                    self.collection_ids[collection_key].add(hashlib.sha256(response_record_id.encode()).digest())
-            if method == "GET" and 200 <= status < 300 and not graphql and not graphql_unknown:
+            is_rest_exchange = not graphql and not graphql_unknown
+            if method == "POST" and status == 201 and is_rest_exchange and response_record_id is not None and collection_key in self.collection_ids:
+                record_digest = hashlib.sha256(response_record_id.encode()).digest()
+                self.collection_ids[collection_key].add(record_digest)
+            if method == "GET" and 200 <= status < 300 and is_rest_exchange:
                 if binary_response:
                     base, path, path_params = route(request["url"], self.collection_ids)
                 elif "json" in response_mime:
@@ -332,9 +381,10 @@ class Discovery:
                     observed_ids = collection_record_ids(body)
                     if observed_ids:
                         self.collection_ids.setdefault((base, path.rstrip("/") or "/"), set()).update(observed_ids)
-            key = (base, path, method, graphql["name"] if graphql else "")
+
+            endpoint_key = (base, path, method, graphql["name"] if graphql else "")
             endpoint = self.endpoints.setdefault(
-                key,
+                endpoint_key,
                 {
                     "origin": base,
                     "path": path,
@@ -368,11 +418,12 @@ class Discovery:
                 digest = hashlib.sha256(graphql["document"].encode()).hexdigest()
                 self.documents[digest] = graphql["document"]
                 self.document_sources.setdefault(digest, set()).add(request["url"])
+
             safe_url = base + quote(path, safe="/%-._~")
             if query_names:
                 safe_url += "?" + urlencode([(key, "[REDACTED]") for key in query_names])
-            request_version = str(request.get("httpVersion", ""))[:MAX_HTTP_VERSION_CHARACTERS]
-            response_version = str(response.get("httpVersion", ""))[:MAX_HTTP_VERSION_CHARACTERS]
+            request_version = str(request.get("httpVersion", ""))[:max_http_version_characters]
+            response_version = str(response.get("httpVersion", ""))[:max_http_version_characters]
             versions = {"HTTP/1.0", "HTTP/1.1", "HTTP/2.0", "HTTP/3.0"}
             safe_request = {
                 "method": method,
@@ -385,12 +436,8 @@ class Discovery:
                 "bodySize": -1,
             }
             if payload is not None:
-                safe_payload = (
-                    {"operationName": graphql["name"], "query": graphql["document"], "variables": {}}
-                    if graphql and not authorization_candidate
-                    else redact(payload)
-                )
-                safe_request["postData"] = {"mimeType": "application/json", "text": json.dumps(safe_payload)}
+                body_text = sanitized_graphql_body(graphql) if graphql and not authorization_candidate else json.dumps(redact(payload))
+                safe_request["postData"] = {"mimeType": "application/json", "text": body_text}
             elif post.get("text"):
                 safe_request["_bodyOmitted"] = True
             safe_response = {
@@ -407,7 +454,7 @@ class Discovery:
             if body is not None:
                 safe_response["content"]["text"] = json.dumps(redact(body))
             safe_response["content"]["size"] = len(safe_response["content"].get("text", "").encode())
-            duration = max(0, min(float(entry.get("time", 0)), MAX_ENTRY_DURATION_MILLISECONDS))
+            duration = max(0, min(float(entry.get("time", 0)), max_entry_duration_milliseconds))
             try:
                 started = datetime.fromisoformat(entry["startedDateTime"]).isoformat()
             except Exception:
@@ -495,11 +542,17 @@ class Discovery:
             + "\n"
         )
 
-    def files(self, source):
+    def files(self, source: str, *, sign_in_url: str | None = None, endpoint_id_hex_characters: int = ENDPOINT_ID_HEX_CHARACTERS) -> dict[str, str]:
         """Assemble sanitized HAR, inferred REST schemas, real definitions and coverage reporting.
 
         Keep GraphQL documents individually and combine them only when named definitions
-        do not conflict; inferred shapes never claim complete or live-verified coverage.
+        do not conflict. Inferred shapes describe the traffic observed during capture.
+
+        Args:
+            source: Capture source recorded in the report, such as browser or har.
+            sign_in_url: Browser starting URL saved for later interactive sign-in.
+                The observed requests supply the API endpoints.
+            endpoint_id_hex_characters: Number of hexadecimal characters in a generated endpoint ID.
         """
         self._approvals.publish(self.documents, self.document_sources)
         self._downloads.publish()
@@ -519,7 +572,7 @@ class Discovery:
                     "x-discovery-limitations": "Observed traffic only. Shapes are inferred, required fields and completeness are unknown.",
                 },
             )
-            digest = hashlib.sha256((endpoint["method"] + endpoint["path"]).encode()).hexdigest()[:ENDPOINT_ID_HEX_CHARACTERS]
+            digest = hashlib.sha256((endpoint["method"] + endpoint["path"]).encode()).hexdigest()[:endpoint_id_hex_characters]
             parameters = [{"name": key, "in": "path", "required": True, "schema": {"type": "string"}} for key in endpoint["pathParameters"]]
             parameters += [{"name": key, "in": "query", "required": False, "schema": {"type": "string"}} for key in endpoint["queryParameters"]]
             item = {
@@ -545,7 +598,7 @@ class Discovery:
             # A document may contain multiple operations and shared fragments.
             # Preserve distinct documents separately to avoid duplicate definitions.
             for index, text in enumerate(self.documents.values(), 1):
-                files[f"operations-{index:04}.graphql"] = text + "\n"
+                files[f"operations-{index:04}.graphql"] = text
                 for definition in parse(text).definitions:
                     key = (definition.kind, definition.name.value)
                     if key in combined and print_ast(combined[key]) != print_ast(definition):
@@ -557,6 +610,7 @@ class Discovery:
             json.dumps(
                 {
                     "source": source,
+                    **({"website": urlsplit(sign_in_url)._replace(query="").geturl()} if sign_in_url else {}),
                     "observations": self.seen,
                     "harEntries": len(self.entries),
                     "omitted": self.omitted,

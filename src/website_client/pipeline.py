@@ -1,8 +1,10 @@
 """Offline command orchestration for interoperable discovery producers."""
 
+import json
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from .browser import BrowserError
 from .definitions import MAX_API_DOCUMENT_BYTES, graphql_schema, openapi_document
@@ -214,12 +216,20 @@ def artifact_reference(document: Artifact):
     }
 
 
-def generate_bundle(source, output, name, identifier=None, allow_inferred=False):
+def generate_bundle(source: str | Path, output: str | Path, name: str, identifier: str | None = None, allow_inferred: bool = False) -> dict[str, Any]:
     """Normalize saved inputs, select one service and dispatch its SDK backend.
 
     Without a GraphQL schema, compile captured operation documents directly. With
     a full schema, use the schema-backed generator. Preserve source hashes in the
-    generation report; refuse unusable or ambiguous services before publication."""
+    generation report; refuse unusable or ambiguous services before publication.
+
+    Args:
+        source: Manifest file or standard input when set to '-'.
+        output: New directory where the generated package is published.
+        name: Distribution and installed command name.
+        identifier: Service ID when the manifest contains multiple APIs.
+        allow_inferred: Permit generation from an inferred API definition.
+    """
     from .generation import generate
 
     original = read_manifest(source)
@@ -259,12 +269,28 @@ def generate_bundle(source, output, name, identifier=None, allow_inferred=False)
         return generate_operation_client(original, target, output, name, lineage)
     if schema is None:
         raise BrowserError("Selected API has no usable HTTP definition.")
+    from .bundle_capture import captured_website
+
+    if target.protocol is Protocol.OPENAPI:
+        from .generation import generate_openapi_client
+
+        website = captured_website(original, target, openapi_paths=json.loads(schema.content).get("paths", {}))
+        return generate_openapi_client(
+            output,
+            name,
+            schema.content,
+            website=website,
+            api_base_url=target.endpoint if website else None,
+            lineage=lineage,
+        )
+    from .operation_requests import request_styles
+
+    website = captured_website(original, target)
+
     with tempfile.TemporaryDirectory(prefix="website-client-contract-") as directory:
         root = Path(directory)
         schema_path = root / "schema"
         schema_path.write_text(schema.content, encoding="utf-8")
-        if target.protocol is Protocol.OPENAPI:
-            return generate(output, name, openapi=schema_path, lineage=lineage)
         if operations is None:
             raise BrowserError("Selected GraphQL API has no validated operation document.")
         operations_path = root / "operations.graphql"
@@ -275,4 +301,8 @@ def generate_bundle(source, output, name, identifier=None, allow_inferred=False)
             schema=schema_path,
             operations=operations_path,
             lineage=lineage,
+            website=website,
+            api_endpoint=target.endpoint if website else None,
+            observed_request_styles=request_styles(original, target.endpoint) if website else None,
+            recorded_operations=tuple(artifacts[ref].content for ref in target.operation_artifacts) if website else (),
         )

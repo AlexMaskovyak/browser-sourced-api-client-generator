@@ -29,8 +29,9 @@ Use a table when you introduce several names. -->
 ## Verification
 
 <!--
-Identify the tested commit. Give the command or manual check you ran, the
+Give the tested commit hash. Record the command or manual check you ran, the
 environment when relevant, and the observed result. For a generated-client
 change, identify which installed interface ran and what the fixture observed.
 State any relevant failure, skipped check or limit on what the result proves.
+Keep results and logs for this run with the PR evidence.
 -->

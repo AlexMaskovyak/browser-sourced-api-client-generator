@@ -1,11 +1,16 @@
-"""Add local write permission before the upstream OpenAPI request builders run."""
+"""Guard generated OpenAPI writes and name public reads inferred from traffic."""
 
 import ast
+import hashlib
+import re
+from collections.abc import Collection
 from pathlib import Path
 
 from .browser import BrowserError
+from .operation_contracts import method_name
 
 TEMPLATES = Path(__file__).with_name("templates")
+OPERATION_SUFFIX_HEX_CHARACTERS = 8
 
 
 def configure_openapi_writes(project, package, operations):
@@ -61,3 +66,56 @@ def guard_endpoint_request_builders(path):
         separator = ("," if remaining.startswith("\n") else ", ") if call.args or call.keywords else ""
         lines[line_index] = line[: call.func.col_offset] + "_openapi_request.build_request(_get_kwargs, client" + separator + remaining
     path.write_text("from ... import _openapi_request\n" + "".join(lines))
+
+
+def request_keyword_expressions(function: ast.FunctionDef) -> dict[str, ast.expr]:
+    """Read the SDK request dictionary from the parsed Python source.
+
+    Args:
+        function: The SDK's `_get_kwargs` function as a Python syntax tree.
+
+    Returns:
+        Literal keys from the first dictionary that has both `method` and `url`,
+        mapped to their unevaluated Python expressions. Return an empty mapping
+        when no dictionary has both keys.
+    """
+    for dictionary in ast.walk(function):
+        if not isinstance(dictionary, ast.Dict):
+            continue
+        fields = {
+            key.value: value
+            for key, value in zip(dictionary.keys, dictionary.values, strict=True)
+            if isinstance(key, ast.Constant) and isinstance(key.value, str)
+        }
+        if "method" in fields and "url" in fields:
+            return fields
+    return {}
+
+
+def request_path_template(url: ast.expr | None) -> str | None:
+    """Read a literal URL or the template in the SDK's generated format call.
+
+    Args:
+        url: SDK request builder's URL expression.
+    """
+    match url:
+        case ast.Constant(value=str() as path):
+            return path
+        case ast.Call(func=ast.Attribute(value=ast.Constant(value=str() as path), attr="format"), args=[]):
+            return path
+    return None
+
+
+def inferred_read_name(path: str, used_names: Collection[str], *, operation_suffix_hex_characters: int = OPERATION_SUFFIX_HEX_CHARACTERS) -> str:
+    """Name a literal GET route consistently and distinguish colliding spellings.
+
+    Args:
+        path: Literal observed GET path.
+        used_names: Read method names already assigned in the generated client.
+        operation_suffix_hex_characters: Number of hexadecimal characters in the operation-name suffix.
+    """
+    base_name = method_name("get_" + re.sub(r"[^a-zA-Z0-9_]+", "_", path).strip("_"))
+    if base_name in used_names:
+        suffix = hashlib.sha256(("GET " + path).encode()).hexdigest()[:operation_suffix_hex_characters]
+        return f"{base_name}_{suffix}"
+    return base_name

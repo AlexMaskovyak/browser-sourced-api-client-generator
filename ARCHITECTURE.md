@@ -133,6 +133,7 @@ Paths below are relative to `src/website_client/`.
 | `operation_contracts.py`, `operation_requests.py` | Parse operation/variable contracts and preserve captured request methods and URL parameter conventions. |
 | `operation_generation.py`, `operation_runtime.py` | Generate callable methods without a schema; send bounded requests and enforce variable constraints and write permission. |
 | `generation.py`, `templates/` | Run the upstream code generators and package their output with endpoint commands and authentication support. |
+| `public_generation.py`, `public_cli.py`, `public_runtime.py` | Map supported OpenAPI reads to saved-session methods and commands, then call the SDK with scoped session cookies. |
 | `client_cli.py`, `session_http.py` | Supply the generated client's command interface and browser-authenticated HTTP transport. |
 
 Project code is Python. Poetry manages dependencies and builds. Generated packages
@@ -213,7 +214,10 @@ During sign-in, `LoginCapture` admits eligible same-origin GET requests. If a re
 
 The login milestone uses a fresh temporary browser. The recorder attaches before its first navigation. On confirmation it supplies sanitized, same-origin HTTP exchanges to har2sdk for offline inference. The publisher gives an eligible JSON GET to OpenAPI Python Client, which owns query serialization and response models. The public `Client` method calls that generated operation. Its CLI adapter selects the method from the command name. Endpoint flags supply only method arguments, including a query argument named `operation`. An interrupted login leaves the initial package available.
 
-The website owns account records and session validity. The local runtime profile holds only the selected origin's authorization from the user's explicit sign-in. It lives outside the package. A new consumer process opens a Playwright API request context using that profile. Playwright supplies decoded response bytes. The shared HTTP response builder removes transfer encoding, content encoding and the original wire length before handing those bytes to the SDK. The transport restricts the destination, applies TLS verification, and serializes updates to the local session state. An authentication rejection ends the call. The caller signs in again explicitly.
+The installed read uses the [saved-session transport](#saved-sessions-for-captured-reads)
+after Chrome closes. It bounds the decoded response size and removes the original
+`Transfer-Encoding`, `Content-Encoding` and `Content-Length` headers before passing
+the decoded body to the SDK.
 
 ## Failure and recovery
 
@@ -232,9 +236,10 @@ files and `&&` when each command must succeed before the next starts. Runnable
 examples and recovery steps belong in the [pipeline guide](docs/discovery-pipeline.md).
 
 Unit tests exercise parsing and policies. Docker installs the built wheel and
-checks browser login, discovery, command chaining and both generated client types
-against a local HTTPS fixture. Compatibility with a real service requires its
-own verification.
+checks browser login, discovery and command chaining. The [installed read
+tests](tests/README.md#verify-saved-rest-and-graphql-reads-across-hosts) verify
+cookie scope and direct requests to a separate HTTPS API host. Compatibility
+with a real service requires its own verification.
 
 ## Bounded pagination after login
 
@@ -255,24 +260,21 @@ The policy covers HTTP traffic and the WebSocket behavior described above. WebTr
 
 ## Rules for readable code and tests
 
-Follow the [contributor standards](AGENTS.md) when you change a pipeline stage. Use named steps when one stage filters data and another transforms it. In this standalone example, each input record has a method, a path and an integer HTTP status. The function returns each successful GET path once, in a stable order.
+Name intermediate values for what they contain. This excerpt from the
+generated read-method renderer builds a list of docstring lines. The renderer
+has already put the required parameters first in `required_first`. The
+`operation` provides the API path and the Python return annotation.
 
 ```python
-def successful_get_paths(exchanges):
-    """Return the unique paths of successful GET requests in sorted order."""
-    reads = (exchange for exchange in exchanges if exchange["method"] == "GET")
-    successful_paths = (
-        read["path"] for read in reads if _is_successful_status(read["status"])
-    )
-    return sorted(set(successful_paths))
-
-
-def _is_successful_status(status):
-    """Return whether the server reported a successful HTTP response."""
-    return 200 <= status < 300
+argument_help = [_render_argument_help(parameter) for parameter in required_first]
+argument_section = ["", "Args:", *argument_help] if argument_help else []
+return_section = ["", "Returns:", f"    The parsed response model ({operation.annotation})."]
+docstring = [f"Read GET {operation.path} using the recorded API and private login profile.", *argument_section, *return_section]
 ```
 
-Both generators are consumed once. Sorting happens after the set removes duplicate paths. If a stage must record a separate reason for each rejected item, use an explicit loop so you can see where each decision takes effect.
+`argument_help` contains one help entry per parameter. `argument_section` adds
+the heading only when there are parameters to document. `return_section` names
+the model the method returns. The final line puts those pieces in reading order.
 
 ## Synthetic payroll websites
 
@@ -283,3 +285,125 @@ An authenticated employee reviews an expense before confirming it. The server au
 REST serves a selected paystub directly. GraphQL resolves a selected paystub to a download URL; the browser then requests the PDF with its session. Browser tests compare the downloaded file with that paystub's stored bytes.
 
 The standalone Docker launcher optionally adds an HTTP listener with `--http-port`. Both listeners use the same `PayrollSite` and request handler, so credentials, sessions and backend records have one owner. Compose publishes HTTP on localhost ports 18080 and 18081 for Chrome access without trusting a test certificate, alongside the existing HTTPS ports. Cookies retain `Secure`; Chrome permits them on `localhost`. Stopping the launcher closes both listeners. Tests that construct `PayrollSite` directly remain HTTPS-only.
+
+## Captured GraphQL requests
+
+When a site sends a named query without a published schema, capture saves the query text and removes comments. It omits documents that contain scalar literals, which can include private values. The compiler keeps the selected operation and its referenced fragments in their original order. When the whole document is eligible, it also keeps the original spacing and line endings.
+
+The discovery report records which standard JSON fields the site used and their order. For example, a POST containing only `query` produces a client that sends only `query` for an empty call. If the caller supplies variables, the client adds `variables` with the caller’s values. Older reports use the default order of `operationName`, `query`, and `variables`.
+
+Saved sanitized GraphQL POST bodies use compact UTF-8 JSON, matching ordinary browser `JSON.stringify` requests and the installed transport. Redaction still removes captured variable values, comments and extra fields. The saved body does not preserve arbitrary original JSON formatting.
+
+The runtime validates these field names before sending the request. Schema-backed clients use Ariadne Codegen’s request builder.
+
+## Browser-backed reads
+
+For browser-login reads, the signed-in document supplies the request context. The transport first validates the actual frame origin against the approved application origin. It then executes a normal fetch from a browser-isolated world tied to that document, without using replaceable page globals or setting browser-managed headers. Cross-origin credentialed responses require the server's ordinary CORS permission. Content-security restrictions and redirects remain browser-enforced; a denial has no navigation or direct-HTTP fallback.
+
+The transport uses known generated HTTP/GraphQL metadata before inspecting a body. Ordinary REST fields named `query` or `operationName` remain HTTP inputs. For GraphQL, it validates the selected parsed operation rather than treating every POST as a write; invalid, ambiguous or oversized GraphQL documents fail without a navigation fallback. Existing mutation confirmations remain in generated methods and CLI validation. One selected read consumes the existing request permission; a successful documented download query may permit its exact PDF GET. Request bytes, decoded response bytes and elapsed time remain bounded. Generated runtimes package the JavaScript source alongside Python, while upstream SDKs retain serialization and response models. Browser closure or document navigation aborts the read without retry, and a borrowed session remains owned by its caller.
+
+Schema discovery runs after exploration replaces active application pages with a blank tab, stopping page timers and business actions. Its repository-only probe adapter uses the existing separate-target request mechanism for a selected definition GET or the fixed introspection POST. It checks the exact endpoint, method and body before sending. Generated packages do not contain this adapter, and a failed page read never selects it as a fallback.
+
+## Existing Chrome attachment
+
+Chrome remains the owner of its user-data directory, browser contexts, pages and
+credentials. The caller explicitly supplies that directory and the HTTPS login
+origin. The runtime reads only `DevToolsActivePort`, validates its port and browser
+socket path, and connects on `127.0.0.1` without applying Playwright context defaults.
+Exactly one existing page must match the login origin, including its effective
+port. Missing or ambiguous pages fail without opening or navigating anything.
+
+The attachment owns only its Playwright driver and page-specific protocol session.
+It installs the existing network header observer before returning. The user then
+performs the website's native read, allowing selected origin-scoped request headers
+to be retained only in memory. No credential-store or page-storage extraction is
+used. A generated read uses the existing document validation, isolated-world fetch,
+CORS, redirect policy, byte limits and one-request permission. Attached writes fail
+before the navigation-based write path. Cleanup detaches the page protocol session
+and stops the local driver; it never closes the browser, context or page. Connection
+failure and cancellation use that same cleanup path. Recovery requires correcting
+Chrome permission or tab selection and making a new explicit attachment.
+
+## Optional application-owned reads in an attached tab
+
+`attach(..., read_from_page=True)` uses the already-open application view as the
+request sender. The generated method still owns serialization and response models.
+Chrome and the application own all authentication and selected-profile state. This
+mode installs no authentication-header observer and never copies or supplies the
+application's request headers.
+
+Each parameterless GraphQL query installs a temporary network listener before a
+GET navigation to the selected document's current HTTPS URL. It does not reload a
+possibly POST-created document. Requests must belong to that main frame and its
+new document, and match the generated endpoint, method and full JSON body. The
+configured base endpoint may accept the generated `operationName` query parameter
+only when it matches the JSON body; no other URL change is authorized. Response
+capture waits for network completion and rejects redirects, service-worker or
+browser-cache responses, failure status and oversized bytes. Earlier responses and
+HTML or rendered page contents cannot supply a result. Cleanup removes the listener
+without closing Chrome or changing profile selection. Failure never retries or
+switches to a generated fetch.
+
+A refresh can send other application requests and background traffic. This mode
+observes that traffic without replaying, cancelling or changing it. It cannot make
+an application refresh read-only or ensure that a site issues the desired query.
+Use it only on a view whose ordinary refresh is appropriate. Wrong views time out
+with an explicit no-match error; failed matching responses stop promptly. The
+application must preserve the intended profile across GET navigation. Caller
+arguments, mutations, downloads and cached-only views are outside this mode.
+
+## Low-level browser attachment transport
+
+`BrowserSessionHandoff.capture` attaches to the existing signed-in Chrome tab.
+It observes a fresh, successful native request for one parameterless GraphQL
+query and reads only that request's headers. It checks the exact HTTPS URL and
+request body, then detaches from Chrome. In-memory session state includes the
+cookie and application context from the matched request. The handoff never
+writes that state to a generated package or session file.
+
+The generated Python method sends its request through the returned HTTPX
+transport. The transport uses Python HTTP with TLS verification and consumes
+the handoff on the first matching request. A different URL or body is rejected.
+The transport follows no redirects and permits no retry. A new capture is
+required for another read or after the service expires the session.
+
+This lower-level transport is available for callers that explicitly construct
+and inject a transport. The generated CLI and default Python client use the
+saved-session workflow below.
+
+The Chrome connection maps failed control commands to fixed, safe reasons.
+The installed handoff can report the command and reason before Python sends
+the API request. It does not retain or print the underlying browser diagnostic.
+
+## Saved sessions for captured reads
+
+Browser discovery records the starting sign-in URL and the evidence used to
+select an API. The installed client uses the sign-in URL to open Chrome and
+the selected service address to send reads. These addresses can have different
+hosts. Imports without a recorded sign-in URL take an explicit address and
+runtime credentials.
+
+For a published OpenAPI definition with a recorded API base URL, generation
+can expose a GET that returns a JSON object. It looks for a single matching
+SDK route and verifies that the SDK arguments map to the definition's scalar
+query inputs and required scalar path inputs. OpenAPI Python Client builds the
+path and query, encodes the values and parses the response. The saved-session
+runtime rejects empty, `.` and `..` path values before sending a request.
+
+During installed login, the website issues cookies. For saved GraphQL reads,
+Chrome also observes supported application headers on ordinary requests to the
+recorded endpoint. When the user confirms sign-in, the profile store saves the
+scoped state atomically outside the package, keyed by the sign-in origin.
+Chrome then closes.
+
+The runtime uses HTTPX to send one verified HTTPS request without following
+redirects or retrying. Its cookie jar checks host, path, Secure and expiration
+rules. A shared parent-domain cookie can reach the API, while a host-only cookie
+goes only to its issuing host. Saved GraphQL headers go only to the recorded
+HTTPS endpoint. An explicit GraphQL endpoint or transport supplies its own
+authorization.
+
+The API owns the current records and decides whether the session is valid. A
+successful read saves renewed cookies under the profile lock and preserves other
+profile state. If the API rejects the session, the caller runs installed login
+again.

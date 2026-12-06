@@ -30,8 +30,8 @@ That source installation may download dependencies and build tools.
 
 ## Select your sign-in profile
 
-The generator's confirmed login is stored privately on this machine, outside this
-package. By default, each website has a separate profile in the operating system's
+Your confirmed login is stored privately on this machine, outside this package.
+By default, each website origin has a separate profile in the operating system's
 user state directory. If generation used `--profile DIR`, select that same absolute
 directory before calling this client. The following is an example only:
 
@@ -43,28 +43,56 @@ Replace the profile example with your chosen directory. Leave this variable unse
 when using the default profile. Profiles must belong to your user and allow no
 access to other users. Credentials never belong in this package or its output.
 
-Use the activated environment for the Python and shell examples below. Python
-reads return generated models. Access individual fields as attributes, or
-use `to_dict()` to display the complete record.
+## Sign in or renew the saved session
 
-$usage_examples
-Reads run without a browser or terminal input. TLS certificates must be trusted
-by Playwright's request runtime.
-
-A missing record raises `not_found (HTTP 404)`. Expired or missing login reports
-`authentication_required`. To recover, explicitly sign in again:
+If your saved session is missing or expired, run this command in the installed
+environment. The package opens its recorded sign-in address, `$website`.
 
 ```sh
-printf 'Website login URL: '
-read -r login_url
-$name login --url "$$login_url"
+$name login
 ```
 
 Complete sign-in and MFA, then return to the terminal and press Enter when the
-dashboard is ready. This renews the selected profile. Use `--browser chromium` or
+dashboard is ready. The client saves the session and closes Chrome. Use `--browser chromium` or
 `--browser-path /absolute/browser/path` to select an installed browser. Source deliveries
 also include the standalone `python3 client.py login` command.
 
-Reads never prompt for login, follow redirects or retry automatically. This public
-interface supports captured same-origin GET operations returning JSON objects with
-scalar query arguments. Other request shapes continue to use the upstream SDK.
+Use the activated environment for the Python and shell examples below. Python
+reads return generated models. Access fields as attributes or use `to_dict()`
+to display the complete record.
+
+$usage_examples
+Reads use the selected API base address and the saved session without a browser or
+terminal input. Python's HTTPX client verifies the API's TLS certificate.
+If your API uses a private certificate authority, obtain its trusted certificate
+bundle and set `SSL_CERT_FILE` to the bundle's absolute path before reading.
+
+A missing record raises `not_found (HTTP 404)`. If a call reports
+`authentication_required`, run `$name login` again. If a call reports
+`invalid_path_argument`, replace the empty string, `.` or `..` with a value
+for the requested record or collection.
+
+Reads never prompt for login, follow redirects or retry automatically. The saved
+session supports GET operations returning JSON objects with scalar query arguments
+and required scalar path arguments from a published definition with a recorded API
+base address. Run `$name --help` to find the available commands. Run a read
+command with `--help` to identify its flags.
+
+## Supply your own API address
+
+For an explicit connection in Python, import the upstream SDK client.
+Replace `<api-base-url>` with the API base address you intend to call.
+
+```python
+from $package.client import Client
+
+client = Client(base_url="<api-base-url>")
+```
+
+Run `$name --help` to find commands labeled as requiring an explicit API
+address. Use the upstream operation name and `--url` to see the available
+flags for an explicit connection. Replace both placeholders in this example:
+
+```sh
+$name '<operation>' --url '<api-base-url>' --help
+```
