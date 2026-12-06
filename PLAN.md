@@ -68,7 +68,47 @@ for supported browser-captured REST and GraphQL operations. Follow
   records and request log. For pagination, verify the ordered pages and each
   continuation cursor. For downloads, compare the bytes.
 
-## Implement and verify
+## Plan the portable evidence handoff
+
+Let a downstream user inspect, mock or generate a client from one reviewed
+manifest, even when the browser session and original source files are gone.
+Use the [current handoff](ARCHITECTURE.md#follow-a-request-from-the-browser-to-a-client)
+as the compatibility baseline and the [proposed stages](ARCHITECTURE.md#design-the-consolidated-output)
+as the implementation sequence. Keep private login and runtime authorization
+in the current session workflow. These milestones describe future changes.
+
+| Milestone | Component boundary | Acceptance check |
+| --- | --- | --- |
+| 1. Read private inputs | The capture and import readers turn authorized browser exchanges, local HAR, loaded scripts and supplied definitions into structural observations. | Use invented values in URLs, request and response bodies, and source strings. Check that persisted observations retain useful shapes and source locations without these values. A literal GraphQL query remains identifiable. A computed URL and an unassigned query remain unresolved. |
+| 2. Combine evidence | Normalize source facts, group by service before HTTP inference, then combine definitions using the manifest merger. | Give two HTTPS origins the same method and path with different response fields. Both contracts must survive. Two records of the same exchange retain both source links. Disagreement about required fields remains visible. An ambiguous endpoint association never creates a callable operation. |
+| 3. Review and publish | The publisher checks the complete proposed export and the manifest writer hashes approved content. | Insert distinct synthetic markers in every input class, including an imported schema description and a source filename. Verify that the manifest and extracted files contain none of them. A file with unresolved private content cannot replace the last approved output. A consumer can validate the approved hashes. |
+| 4. Use the handoff independently | A reader selects one manifest service. Existing SDK generators and the installed runtime own the resulting clients. | In a fresh environment with external networking disabled, use only the manifest to produce independent REST and GraphQL projects and load each REST definition in a mock. Install a wheel. With Chrome closed, run Python and CLI reads against changed fixture data and check the current result and each exact authenticated request. Repeat with rejected authentication to verify explicit re-login. |
+
+For each milestone, write the fixture's expected behavior before changing code.
+Use the [component and integration tests](tests/README.md#component-and-integration-tests)
+for capture, inference, manifest and pipeline coverage. Follow the
+[independent acceptance process](tests/README.md#assign-independent-agents)
+when generated behavior changes. Check the existing [cross-host installed reads](tests/README.md#verify-saved-rest-and-graphql-reads-across-hosts)
+alongside the new acceptance cases. Record results and their limits in the PR.
+
+### Keep adjacent regressions covered
+
+- During schema discovery, recognize a late GraphQL endpoint after both
+  headerless traffic and a full session-header store. Keep the header budget and
+  origin scope. [PR #9](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/9)
+  describes the defect. [PR #45](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/45)
+  carries the fix against current `main`.
+- With a saved capture from a separate GraphQL API origin and unusable REST
+  evidence, generate the usable GraphQL service and report the blocked REST
+  service. If the capture has only the blocked service, report failure and
+  preserve the input. [PR #46](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/46)
+  ports these cases from [PR #13](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/13),
+  which also explores browser asset loading and installed reads across hosts.
+
+Track these cases in their respective PRs. The portable handoff may depend on
+them once they land. This documentation update makes no runtime changes.
+
+## Verify current workflows
 
 1. **Discovery and generation.** Verify the saved manifest identifies the website
    and observed operation. Build from that manifest in a separate directory. Check
@@ -106,43 +146,3 @@ for supported browser-captured REST and GraphQL operations. Follow
    standards checker and full relevant Docker suite, and report live service
    evidence separately from fixture results. Include tested commits and
    remaining limits in the review or handoff.
-
-## Plan the portable evidence handoff
-
-Let a downstream user inspect, mock or generate a client from one reviewed
-manifest, even when the browser session and original source files are gone.
-Use the [current handoff](ARCHITECTURE.md#follow-a-request-from-the-browser-to-a-client)
-as the compatibility baseline and the [proposed stages](ARCHITECTURE.md#design-the-consolidated-output)
-as the implementation sequence. Keep private login and runtime authorization
-in the current session workflow. These milestones describe future changes.
-
-| Milestone | Component boundary | Acceptance check |
-| --- | --- | --- |
-| 1. Read private inputs | The capture and import readers turn authorized browser exchanges, local HAR, loaded scripts and supplied definitions into structural observations. | Use invented values in URLs, request and response bodies, and source strings. Check that persisted observations retain useful shapes and source locations without these values. A literal GraphQL query remains identifiable. A computed URL and an unassigned query remain unresolved. |
-| 2. Combine evidence | Normalize source facts, group by service before HTTP inference, then combine definitions using the manifest merger. | Give two HTTPS origins the same method and path with different response fields. Both contracts must survive. Two records of the same exchange retain both source links. Disagreement about required fields remains visible. An ambiguous endpoint association never creates a callable operation. |
-| 3. Review and publish | The publisher checks the complete proposed export and the manifest writer hashes approved content. | Insert distinct synthetic markers in every input class, including an imported schema description and a source filename. Verify that the manifest and extracted files contain none of them. A file with unresolved private content cannot replace the last approved output. A consumer can validate the approved hashes. |
-| 4. Use the handoff independently | A reader selects one manifest service. Existing SDK generators and the installed runtime own the resulting clients. | In a fresh environment with external networking disabled, use only the manifest to produce independent REST and GraphQL projects and load each REST definition in a mock. Install a wheel. With Chrome closed, run Python and CLI reads against changed fixture data and check the current result and each exact authenticated request. Repeat with rejected authentication to verify explicit re-login. |
-
-For each milestone, write the fixture's expected behavior before changing code.
-Use the [component and integration tests](tests/README.md#component-and-integration-tests)
-for capture, inference, manifest and pipeline coverage. Follow the
-[independent acceptance process](tests/README.md#assign-independent-agents)
-when generated behavior changes. Check the existing [cross-host installed reads](tests/README.md#verify-saved-rest-and-graphql-reads-across-hosts)
-alongside the new acceptance cases. Record results and their limits in the PR.
-
-### Keep adjacent regressions covered
-
-- [PR #9](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/9)
-  owns recognizing a late GraphQL endpoint during schema discovery. Cover both
-  earlier headerless traffic and a full session-header store. An endpoint seen
-  after the store fills must still be found, without adding header slots or
-  sharing credentials across origins.
-- [PR #13](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/13)
-  owns a local page that needs CDN assets and sends a GraphQL read to a separate
-  API origin. Verify an installed read when introspection fails or independent
-  REST inference fails. Require current backend data with API-origin context.
-  Keep mutation-only traffic from admitting an origin, and require clear failure
-  output if no working client can be produced.
-
-Track these cases in their respective PRs. The portable handoff may depend on
-them once they land. This documentation update makes no runtime changes.
