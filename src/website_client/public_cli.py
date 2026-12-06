@@ -6,7 +6,7 @@ import json
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from importlib.resources import files
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from ._cli import serialize
 from .http_response import AUTHENTICATION_REQUIRED
@@ -19,40 +19,48 @@ def boolean(value):
     return value.lower() == "true"
 
 
-QUERY_TYPES = {"string": str, "integer": int, "number": float, "boolean": boolean}
+SCALAR_TYPES = {"string": str, "integer": int, "number": float, "boolean": boolean}
 
 
-class _QueryParameter(TypedDict):
-    """Fields the CLI uses to expose a generated query parameter."""
+class _Argument(TypedDict):
+    """Fields the CLI uses to expose a generated operation argument."""
 
     python: str
     required: bool
     type: Literal["string", "integer", "number", "boolean"]
+    wire: str
+    location: NotRequired[Literal["path", "query"]]
+    description: NotRequired[str]
 
 
 class _PublicOperation(TypedDict):
     """Fields the CLI uses to expose a generated read."""
 
-    parameters: list[_QueryParameter]
+    parameters: list[_Argument]
 
 
-def add_query_argument(
-    command: argparse.ArgumentParser, parameter: _QueryParameter, *, query_types: Mapping[str, Callable[[str], object]] = QUERY_TYPES
+def add_operation_argument(
+    command: argparse.ArgumentParser, parameter: _Argument, *, scalar_types: Mapping[str, Callable[[str], object]] = SCALAR_TYPES
 ) -> None:
     """Map a CLI flag to its Python keyword and omit it when unsupplied.
 
     Args:
         command: Parser for the saved-session read.
         parameter: Recorded keyword, scalar type and requiredness.
-        query_types: CLI value converters keyed by OpenAPI scalar type.
+        scalar_types: CLI value converters keyed by OpenAPI scalar type.
     """
     name = parameter["python"]
+    location = parameter.get("location")
+    help_text = parameter.get("description") or None
+    if help_text is None and location is not None:
+        help_text = f"Value for the {parameter['wire']} {location} parameter."
     command.add_argument(
         "--" + name.replace("_", "-"),
         dest=name,
         required=parameter["required"],
-        type=query_types[parameter["type"]],
+        type=scalar_types[parameter["type"]],
         default=argparse.SUPPRESS,
+        help=help_text.replace("%", "%%") if help_text else None,
     )
 
 
@@ -60,7 +68,7 @@ def build_parser(operations: Mapping[str, _PublicOperation], explicit_address_co
     """Describe the available commands and parse only endpoint keywords into the namespace.
 
     Args:
-        operations: Recorded public reads and their CLI query parameters, keyed by Python method name.
+        operations: Recorded public reads and their CLI arguments, keyed by Python method name.
         explicit_address_commands: Commands for callers supplying their own API address.
     """
     parser = argparse.ArgumentParser(description="Read the recorded website using your private login profile.")
@@ -68,7 +76,7 @@ def build_parser(operations: Mapping[str, _PublicOperation], explicit_address_co
     for name, operation in operations.items():
         command = commands.add_parser(name.replace("_", "-"), help="Reads remote data.")
         for parameter in operation["parameters"]:
-            add_query_argument(command, parameter)
+            add_operation_argument(command, parameter)
     saved_commands = {name.replace("_", "-") for name in operations}
     for name in explicit_address_commands:
         if name == "login" or name in saved_commands:
@@ -115,12 +123,12 @@ def main(args: Sequence[str] | None = None, *, authentication_required_code: str
 
         return explicit_address_main(arguments)
     parser = build_parser(operations, explicit_address_commands)
-    query_arguments = vars(parser.parse_args(arguments))
+    operation_arguments = vars(parser.parse_args(arguments))
     # The first token is the validated command. Any keyword, including operation,
     # can therefore be used as an endpoint argument without affecting dispatch.
     try:
         client = importlib.import_module(__package__).Client()
-        result = getattr(client, method_name)(**query_arguments)
+        result = getattr(client, method_name)(**operation_arguments)
         print(json.dumps(serialize(result)))
         return 0
     except Exception as error:
