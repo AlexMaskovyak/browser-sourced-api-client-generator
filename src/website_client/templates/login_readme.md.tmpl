@@ -1,7 +1,9 @@
-# Sign in with your Python client
+# Sign in with your generated client
 
-Install Python 3.11 or newer and Chrome or Chromium. From the generated directory,
-create an environment and install the package. On macOS or Linux, run
+Open the website in a fresh browser and confirm sign-in from the terminal.
+Install Python 3.11 or newer and Chrome or Chromium first. On macOS or Linux,
+run these commands from the generated directory beside `requirements.txt`.
+They create a local Python environment and install the client.
 
 ```sh
 python3 -m venv .venv
@@ -18,11 +20,12 @@ read -r login_url
 $login_command --url "$$login_url"
 ```
 
-Complete sign-in and MFA in the browser. Once you see the intended dashboard,
+Complete sign-in and any multi-factor authentication in the browser. Once you see the intended dashboard,
 return to the terminal and press Enter. The command closes its browser and prints
 `{"authentication": "user-confirmed", "sessionClosed": true}`. Use
-`--browser chromium` for Chromium or `--browser-path` for a specific executable.
-Cancel with Ctrl+C and run the same command again to retry.
+`--browser chromium` for Chromium or pass the absolute path to an installed
+browser with `--browser-path`. If the address opens the wrong page, cancel
+with Ctrl+C and run the command again with the correct sign-in address.
 
 The `python3 client.py login` launcher also works from the generated directory.
 Each login starts a fresh browser. The generated directory contains no passwords

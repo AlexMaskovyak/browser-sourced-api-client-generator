@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from .browser import BrowserError, origin
@@ -16,8 +17,12 @@ if TYPE_CHECKING:
     from .page_link import PageLink
 
 
+FileIdentity = tuple[int, int, int, int, int]
+ProjectSnapshot = dict[Path, FileIdentity]
+
+
 def default_login_output() -> Path:
-    """Give each invocation its own directory without replacing prior clients."""
+    """Create the default parent directory and return an unused child path."""
     parent = Path.home() / "website-clients"
     parent.mkdir(mode=0o700, exist_ok=True)
     return parent / f"login-{uuid4().hex}"
@@ -28,10 +33,24 @@ def generate_login_client(
     output: Path,
     *,
     link: PageLink | None = None,
-    definition: dict | None = None,
-    evidence: dict | None = None,
-) -> dict:
-    """Package browser login and the discovered page, if any, in one SDK."""
+    definition: dict[str, Any] | None = None,
+    evidence: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Write a login-capable SDK and include any discovered reads and files.
+
+    Args:
+        url: Website login address. Only its HTTPS origin can enter the package.
+        output: New directory for the generated project.
+        link: Optional dashboard link to expose as an HTML read.
+        definition: Optional OpenAPI definition for the observed JSON reads.
+        evidence: Optional filename-to-text mapping for sanitized capture files.
+
+    Returns:
+        The generator report with package details and its delivered operation names.
+
+    Raises:
+        BrowserError: A capture filename is invalid or would replace a generated file.
+    """
     definition = (
         json.loads(json.dumps(definition))
         if definition is not None
@@ -65,7 +84,11 @@ def generate_login_client(
 
 
 def _website_default(url: str) -> str | None:
-    """Return a safe HTTPS origin to embed, or None when the input is invalid."""
+    """Return the HTTPS origin to embed, or None when the URL is invalid.
+
+    Args:
+        url: Supplied sign-in address, which may have a path or query.
+    """
     try:
         host, port = origin(url)
     except BrowserError:
@@ -75,9 +98,17 @@ def _website_default(url: str) -> str | None:
     return f"https://{hostname}" + (f":{port}" if port != 443 else "")
 
 
-def project_snapshot(directory: Path) -> dict:
-    """Identify the published tree so an upgrade cannot discard local edits."""
-    snapshot = {}
+def project_snapshot(directory: Path) -> ProjectSnapshot:
+    """Describe the published tree so an upgrade can detect local edits.
+
+    Args:
+        directory: Root of the generated project.
+
+    Returns:
+        Relative paths mapped to device, inode, file mode, size in bytes and
+        modification time in nanoseconds. Symlinks contribute their own metadata.
+    """
+    snapshot: ProjectSnapshot = {}
     for path in (directory, *directory.rglob("*")):
         info = path.lstat()
         snapshot[path.relative_to(directory)] = (
@@ -94,12 +125,30 @@ def upgrade_login_client(
     url: str,
     output: Path,
     link: PageLink | None,
-    initial: dict,
+    initial: ProjectSnapshot,
     *,
-    definition: dict | None = None,
-    evidence: dict | None = None,
-) -> dict:
-    """Build the linked client in full before replacing this run's initial package."""
+    definition: dict[str, Any] | None = None,
+    evidence: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Stage the complete client before replacing this run's login-only package.
+
+    Args:
+        url: Website login address to build into the package.
+        output: Existing login package directory to replace.
+        link: Optional dashboard link to expose as an HTML read.
+        initial: Snapshot taken before presenting the browser for sign-in.
+        definition: Optional OpenAPI definition for the observed JSON reads.
+        evidence: Optional filename-to-text mapping for sanitized capture files.
+
+    Returns:
+        The generation report for the replacement package.
+
+    Raises:
+        BrowserError: The package changed after the snapshot or generation
+            rejected an input.
+        OSError: A filesystem operation failed while staging or replacing the
+            package. The previous project is restored when possible.
+    """
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".linked-client-") as stage:
         linked = Path(stage) / "client"
         report = generate_login_client(url, linked, link=link, definition=definition, evidence=evidence)
