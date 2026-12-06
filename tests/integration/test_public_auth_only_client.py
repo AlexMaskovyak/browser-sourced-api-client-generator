@@ -314,7 +314,14 @@ def test_installed_openapi_read_uses_saved_cookie_at_sibling_host(
 
 
 def run_installed_rest_read(
-    installed: Path, interface: str, profile: Path, tmp_path: Path, collection_id: str, record_kind: str
+    installed: Path,
+    interface: str,
+    profile: Path,
+    tmp_path: Path,
+    collection_id: str,
+    record_kind: str,
+    *,
+    python_consumer: Path = FIXTURES / "read_sibling_rest_records.py",
 ) -> subprocess.CompletedProcess[str]:
     """Invoke the generated read using only its documented collection and filter arguments.
 
@@ -325,13 +332,14 @@ def run_installed_rest_read(
         tmp_path: Directory holding the HTTPS certificate and the clean working directory.
         collection_id: Collection identifier inserted into the URL path.
         record_kind: Filter passed as the query value.
+        python_consumer: Script that imports the installed client and prints its result.
     """
     return run_installed_read(
         installed,
         interface,
         profile,
         tmp_path,
-        python_arguments=(str(FIXTURES / "read_sibling_rest_records.py"), collection_id, record_kind),
+        python_arguments=(str(python_consumer), collection_id, record_kind),
         cli_arguments=("list-records", "--collection-id", collection_id, "--record-kind", record_kind),
     )
 
@@ -785,25 +793,34 @@ def header_protected_records_site(tmp_path: Path) -> Iterator[HeaderProtectedRec
 
 
 @contextmanager
-def sibling_records_site(tmp_path: Path, app_handler: type[SiteRequestHandler], api_handler: type[SiteRequestHandler]) -> Iterator[Site]:
+def sibling_records_site(
+    tmp_path: Path,
+    app_handler: type[SiteRequestHandler],
+    api_handler: type[SiteRequestHandler],
+    *,
+    app_host: str = APP_HOST,
+    api_host: str = API_HOST,
+) -> Iterator[Site]:
     """Run both fixture servers on Docker loopback using a certificate valid for both hosts.
 
     Args:
         tmp_path: Directory for the temporary HTTPS certificate and key.
         app_handler: Handler for the sign-in website.
         api_handler: Handler for the separate API.
+        app_host: Loopback hostname on the fixture certificate for sign-in.
+        api_host: Loopback hostname on the fixture certificate for API requests.
     """
     from fixture_site import Site
 
     with closing(Site(tmp_path, handler=app_handler)) as site:
-        site.app_origin = f"https://{APP_HOST}:{site.server.server_port}"
+        site.app_origin = f"https://{app_host}:{site.server.server_port}"
         site.url = site.app_origin + "/app"
         site.app_only_cookie_seen = False
         site.records = [{"id": "before-generation"}]
         site.record_visits = 0
         api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), api_handler)
         api.site = site
-        site.api_origin = f"https://{API_HOST}:{api.server_port}"
+        site.api_origin = f"https://{api_host}:{api.server_port}"
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(tmp_path / "server.crt", tmp_path / "server.key")
         api.socket = context.wrap_socket(api.socket, server_side=True)

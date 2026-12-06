@@ -59,6 +59,7 @@ def describe_operation(
     *,
     allow_path_parameters: bool = False,
     scalar_types: Mapping[str, str] = SCALAR_TYPES,
+    path_parameter_pattern: re.Pattern[str] = PATH_PARAMETER,
 ) -> PublicOperation | None:
     """Map supported path and query arguments to verified SDK names, or return None.
 
@@ -69,6 +70,7 @@ def describe_operation(
         parameters: OpenAPI parameter descriptions for the route.
         allow_path_parameters: Whether a published operation has a recorded API base.
         scalar_types: Python annotation text keyed by OpenAPI scalar type.
+        path_parameter_pattern: Pattern that captures the name inside each path placeholder.
     """
     if not identifier.isidentifier() or identifier.startswith("_") or identifier in {"login", "close"}:
         return None
@@ -97,7 +99,7 @@ def describe_operation(
         return None
     if has_path_parameters:
         url = request_keyword_expressions(builder).get("url")
-        path_arguments = path_mapping(url, path)
+        path_arguments = path_mapping(url, path, path_parameter_pattern=path_parameter_pattern)
         mapping.update({("path", wire): name for wire, name in path_arguments.items()})
 
     if set(mapping) != set(declared) or set(mapping.values()) != sdk_arguments or len(mapping) != len(sdk_arguments):
@@ -125,23 +127,32 @@ def describe_operation(
     return PublicOperation(identifier, path, module, mapped, ast.unparse(response_type), imports)
 
 
-def path_mapping(url: ast.expr | None, path: str) -> dict[str, str]:
-    """Pair OpenAPI placeholders with the SDK arguments inserted into the same URL slots.
+def path_mapping(url: ast.expr | None, path: str, *, path_parameter_pattern: re.Pattern[str] = PATH_PARAMETER) -> dict[str, str]:
+    """Match OpenAPI path parameter names to generated Python argument names.
 
     Args:
-        url: SDK request builder's URL expression.
+        url: Parsed URL expression from the SDK's request builder.
         path: OpenAPI path template with the original placeholder names.
+        path_parameter_pattern: Pattern that captures the name inside each path placeholder.
+
+    Returns:
+        A dictionary keyed by the OpenAPI parameter name, with the corresponding
+        Python argument name as its value. For example, if the SDK fills
+        `/collections/{collection-id}` with the Python argument `collection_id`,
+        the result is `{"collection-id": "collection_id"}`. Return an empty
+        dictionary when the path has no parameters or the SDK expression cannot
+        be matched to the declared path.
     """
     sdk_path = request_path_template(url)
     if not isinstance(url, ast.Call) or sdk_path is None:
         return {}
-    declared_route_shape = PATH_PARAMETER.sub("{}", path)
-    sdk_route_shape = PATH_PARAMETER.sub("{}", sdk_path)
+    declared_route_shape = path_parameter_pattern.sub("{}", path)
+    sdk_route_shape = path_parameter_pattern.sub("{}", sdk_path)
     if declared_route_shape != sdk_route_shape:
         return {}
 
-    declared_placeholders = PATH_PARAMETER.findall(path)
-    sdk_placeholders = PATH_PARAMETER.findall(sdk_path)
+    declared_placeholders = path_parameter_pattern.findall(path)
+    sdk_placeholders = path_parameter_pattern.findall(sdk_path)
     argument_by_sdk_placeholder = _quoted_format_arguments(url)
     if set(argument_by_sdk_placeholder) != set(sdk_placeholders):
         return {}
@@ -198,13 +209,20 @@ def query_mapping(function: ast.FunctionDef) -> dict[str, str]:
     return mapping
 
 
-def public_operations(project: GeneratedProject, spec: dict[str, Any], *, browser_manifest: bool = False) -> list[PublicOperation]:
+def public_operations(
+    project: GeneratedProject,
+    spec: dict[str, Any],
+    *,
+    browser_manifest: bool = False,
+    path_parameter_pattern: re.Pattern[str] = PATH_PARAMETER,
+) -> list[PublicOperation]:
     """Select GET operations with JSON object responses supported by the typed public interface.
 
     Args:
         project: Staged OpenAPI SDK.
         spec: Parsed definition of the selected API.
         browser_manifest: Whether discovery recorded the API base for saved reads.
+        path_parameter_pattern: Pattern used to match SDK and OpenAPI path placeholders.
     """
     selected = []
     used_names = set()
@@ -214,10 +232,10 @@ def public_operations(project: GeneratedProject, spec: dict[str, Any], *, browse
     for name, operation in project.operations.items():
         route = operation["httpPath"]
         if operation["httpMethod"] == "GET" and route is not None:
-            endpoints[PATH_PARAMETER.sub("{}", route)].append(name)
+            endpoints[path_parameter_pattern.sub("{}", route)].append(name)
 
     for path, item in sorted(spec.get("paths", {}).items()):
-        candidates = endpoints.get(PATH_PARAMETER.sub("{}", path), [])
+        candidates = endpoints.get(path_parameter_pattern.sub("{}", path), [])
         if len(candidates) != 1:
             continue
         (identifier,) = candidates
@@ -232,6 +250,7 @@ def public_operations(project: GeneratedProject, spec: dict[str, Any], *, browse
             identifier,
             item.get("parameters", []) + operation.get("parameters", []),
             allow_path_parameters=allow_path_parameters,
+            path_parameter_pattern=path_parameter_pattern,
         )
         if described is None:
             continue
@@ -241,13 +260,22 @@ def public_operations(project: GeneratedProject, spec: dict[str, Any], *, browse
     return selected
 
 
-def pagination_fields(operation: PublicOperation, spec: dict[str, Any], schema: dict[str, Any]) -> tuple[Parameter, str] | None:
+def pagination_fields(
+    operation: PublicOperation,
+    spec: dict[str, Any],
+    schema: dict[str, Any],
+    *,
+    cursor_argument_pattern: re.Pattern[str] = CURSOR_ARGUMENT,
+    continuation_field_pattern: re.Pattern[str] = CONTINUATION,
+) -> tuple[Parameter, str] | None:
     """Identify an optional query cursor and collection continuation when both are unambiguous.
 
     Args:
         operation: Generated public read with verified operation arguments.
         spec: Source OpenAPI document, used to resolve response references.
         schema: Schema for the operation's JSON response.
+        cursor_argument_pattern: Pattern for query argument names that represent a cursor.
+        continuation_field_pattern: Pattern for response fields that contain the next-page cursor.
 
     Returns:
         The cursor argument and response field for the next page, or None if
@@ -257,7 +285,10 @@ def pagination_fields(operation: PublicOperation, spec: dict[str, Any], schema: 
         return None
     parameter = operation.parameters[0]
     has_optional_string_cursor = (
-        parameter.location == "query" and not parameter.required and parameter.type == "string" and CURSOR_ARGUMENT.fullmatch(parameter.wire) is not None
+        parameter.location == "query"
+        and not parameter.required
+        and parameter.type == "string"
+        and cursor_argument_pattern.fullmatch(parameter.wire) is not None
     )
     if not has_optional_string_cursor:
         return None
@@ -289,7 +320,7 @@ def pagination_fields(operation: PublicOperation, spec: dict[str, Any], schema: 
         if not isinstance(alternatives, list) or any(not isinstance(variant, dict) for variant in alternatives):
             return None
         variants = [variant.get("type") for variant in alternatives]
-        if CONTINUATION.fullmatch(name) and "string" in [*types, *variants]:
+        if continuation_field_pattern.fullmatch(name) and "string" in [*types, *variants]:
             continuations.append(name)
     if len(continuations) != 1:
         return None

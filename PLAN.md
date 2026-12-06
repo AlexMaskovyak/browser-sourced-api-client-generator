@@ -96,7 +96,10 @@ for browser-captured REST and GraphQL operations. Follow
    parameters, response types where the definition supports them, and the
    installed `py.typed` marker. Review the complete diff against the merge target,
    including inherited changes from stacked branches. Check source, templates,
-   fixtures and tests against the [contributor rules](AGENTS.md).
+   fixtures and tests against the [contributor rules](AGENTS.md). Pass the
+   OpenAPI path-matching patterns as defaults at the function boundary and
+   document how an OpenAPI path parameter maps to a generated Python argument.
+   Verify that default matching still exposes both installed REST interfaces.
 5. **Regression and service verification.** Reproduce a confirmed product defect
    in a synthetic test before editing its implementation. Use the
    [independent acceptance checks](tests/README.md#acceptance-tests), run the
