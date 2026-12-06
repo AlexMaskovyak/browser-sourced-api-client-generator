@@ -130,7 +130,11 @@ changes. Ask the reviewer to do the following before approving:
 2. Read each changed function's main path in order. Ask for a focused, named
    helper if low-level detail interrupts the flow, even if the helper has one
    caller. Check that the name explains the step and that the helper has one
-   job. Reuse an existing function when it already owns that behavior.
+   job. Reuse an existing function when it already owns that behavior. Check
+   that module constants used by a function or method enter through
+   keyword-only defaults and that the body uses those parameters. Check that
+   docstrings say what callers actually receive, including the meaning of
+   an empty result or `None`.
 3. Check that failing assertions identify the behavior that broke. Check other
    instances of recurring findings in the changed scope. For generated behavior,
    also verify that the tests still use the acceptance expectations established

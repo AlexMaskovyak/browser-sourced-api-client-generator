@@ -164,24 +164,21 @@ The policy covers HTTP traffic and the WebSocket behavior described above. WebTr
 
 ## Rules for readable code and tests
 
-Follow the [contributor standards](AGENTS.md) when you change a pipeline stage. Use named steps when one stage filters data and another transforms it. In this standalone example, each input record has a method, a path and an integer HTTP status. The function returns each successful GET path once, in a stable order.
+Name intermediate values for what they contain. This excerpt from the
+generated read-method renderer builds a list of docstring lines. The renderer
+has already put the required parameters first in `required_first`. The
+`operation` provides the API path and the Python return annotation.
 
 ```python
-def successful_get_paths(exchanges):
-    """Return the unique paths of successful GET requests in sorted order."""
-    reads = (exchange for exchange in exchanges if exchange["method"] == "GET")
-    successful_paths = (
-        read["path"] for read in reads if _is_successful_status(read["status"])
-    )
-    return sorted(set(successful_paths))
-
-
-def _is_successful_status(status):
-    """Return whether the server reported a successful HTTP response."""
-    return 200 <= status < 300
+argument_help = [_render_argument_help(parameter) for parameter in required_first]
+argument_section = ["", "Args:", *argument_help] if argument_help else []
+return_section = ["", "Returns:", f"    The parsed response model ({operation.annotation})."]
+docstring = [f"Read GET {operation.path} using the recorded API and private login profile.", *argument_section, *return_section]
 ```
 
-Both generators are consumed once. Sorting happens after the set removes duplicate paths. If a stage must record a separate reason for each rejected item, use an explicit loop so you can see where each decision takes effect.
+`argument_help` contains one help entry per parameter. `argument_section` adds
+the heading only when there are parameters to document. `return_section` names
+the model the method returns. The final line puts those pieces in reading order.
 
 ## Synthetic payroll websites
 
