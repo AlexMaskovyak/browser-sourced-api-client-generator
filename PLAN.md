@@ -107,18 +107,17 @@ for browser-captured REST and GraphQL operations. Follow
    evidence separately from fixture results. Include tested commits and
    remaining limits in the review or handoff.
 
-## Verify generation when a captured contract is unusable
+## Verify generation when a saved REST definition is invalid
 
-1. Import a synthetic HTTP archive with a REST read whose path contains an
-   encoded placeholder and a named GraphQL read on a separate API host. Check
-   that discovery saves the operations and reports its limited coverage.
-2. Use a saved manifest with an invalid inferred OpenAPI definition. The manifest
-   is the handoff between discovery and generation. Normalization validates each
-   service independently and records why a service is blocked. Generation selects
-   a usable service and publishes only that client's files. The source manifest
-   remains available for inspection or regeneration.
-3. Verify that the CLI generates the captured GraphQL read at the recorded API
-   endpoint and reports the blocked REST service. With only the blocked service,
-   verify a nonzero exit and no published package. Use reserved `.test` hosts and
-   saved inputs throughout. Run the focused integration test, contributor
-   standards check and complete Docker suite before handoff.
+1. Import a synthetic HTTP archive that records a named GraphQL query on an API
+   host but has no response. Discovery supplies the operation document and its
+   endpoint. The archive uses a reserved `.test` address.
+2. Save a manifest that combines this discovery evidence with an inferred OpenAPI
+   definition that omits a required path parameter. Normalization checks each
+   service independently. Generation selects a usable service and publishes a
+   package with a report that identifies the selected service and blocked services.
+3. Check that the GraphQL package includes the recorded query and that the report
+   names its endpoint and the blocked REST service. With only the invalid REST
+   definition, check that generation exits with status 1, leaves the manifest
+   intact, and creates no package. Run the manifest recovery tests, contributor
+   standards check, and complete Docker suite before handoff.

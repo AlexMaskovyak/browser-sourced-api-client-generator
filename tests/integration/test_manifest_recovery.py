@@ -1,128 +1,144 @@
-"""Verify what the CLI can publish from a mixed, incomplete capture."""
+"""Verify CLI generation from manifests that include invalid REST definitions."""
 
 import json
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from graphql import strip_ignored_characters
 
 from tests.support.api_bundles import FIXTURES
+from website_client.bundle_capture import capture_manifest
 from website_client.cli import main
-from website_client.discovery_manifest import read_manifest, write_manifest
-from website_client.discovery_manifest.records import Artifact, Manifest, Protocol, Service, Source
+from website_client.discovery import import_har
+from website_client.discovery_manifest import merge_manifests, write_manifest
+from website_client.discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Protocol, Service, Source
 
-MIXED_CAPTURE = FIXTURES / "manifest_recovery" / "mixed.har.json"
-API_ENDPOINT = "https://api.example.test/graphql"
-REST_ROUTE = "/api/items/{id_3}"
+GRAPHQL_ARCHIVE = FIXTURES / "manifest_recovery" / "graphql-query-without-response.har.json"
+INVALID_REST_DEFINITION = FIXTURES / "manifest_recovery" / "rest-missing-path-parameter.json"
+
+
+def test_generate_publishes_captured_graphql_when_rest_is_blocked(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    rest_manifest: Manifest,
+) -> None:
+    """Publish one captured GraphQL read without a response sample or a usable REST definition.
+
+    Args:
+        tmp_path: Directory for the saved manifest and generated package.
+        capsys: Capture the generation command's report and diagnostics.
+        rest_manifest: Saved-evidence input containing one invalid inferred REST definition.
+    """
+    graphql_manifest = _capture_graphql_query()
+    mixed_manifest = merge_manifests((rest_manifest, graphql_manifest))
+    manifest_path = tmp_path / "mixed-manifest.json"
+    write_manifest(mixed_manifest, manifest_path)
+    package_path = tmp_path / "client"
+
+    exit_code = main(["generate", "--manifest", str(manifest_path), "--output", str(package_path)])
+
+    cli = capsys.readouterr()
+    assert exit_code == 0, f"Expected GraphQL generation to succeed. CLI diagnostics: {cli.err}"
+    report = json.loads(cli.out)
+    persisted_report = json.loads((package_path / "generation.json").read_text(encoding="utf-8"))
+    assert persisted_report == report, "The saved generation report must match the report on stdout"
+    _assert_generated_graphql_report(report, rest_manifest.services[0])
+
+    readme_path = package_path / "README.md"
+    client_path = package_path / "service_client" / "client.py"
+    operation_path = package_path / "operations" / "list_items.graphql"
+    assert readme_path.is_file(), f"Missing generated README at {readme_path}"
+    assert client_path.is_file(), f"Missing generated Python client at {client_path}"
+    assert operation_path.is_file(), f"Missing captured GraphQL document at {operation_path}"
+    expected_query = "query ListItems { items { state } }"
+    observed_query = operation_path.read_text(encoding="utf-8")
+    expected_document = strip_ignored_characters(expected_query)
+    observed_document = strip_ignored_characters(observed_query)
+    assert observed_document == expected_document, f"Expected the captured GraphQL query {expected_query!r}, got {observed_query!r}"
+
+
+def test_generate_with_only_blocked_rest_reports_failure_without_package(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    rest_manifest: Manifest,
+) -> None:
+    """Refuse generation when only an invalid REST definition is available.
+
+    Args:
+        tmp_path: Directory for the saved manifest and requested package path.
+        capsys: Capture CLI diagnostics and any stdout report.
+        rest_manifest: Saved-evidence input containing one invalid inferred REST definition.
+    """
+    manifest_path = tmp_path / "rest-only-manifest.json"
+    write_manifest(rest_manifest, manifest_path)
+    original_manifest = manifest_path.read_bytes()
+    package_path = tmp_path / "client"
+    expected_diagnostic = f"{rest_manifest.services[0].id}:blocked"
+
+    exit_code = main(["generate", "--manifest", str(manifest_path), "--output", str(package_path)])
+
+    cli = capsys.readouterr()
+    assert exit_code == 1, f"Expected generation to exit with status 1. CLI diagnostics: {cli.err}"
+    assert expected_diagnostic in cli.err, f"Expected {expected_diagnostic!r} in CLI diagnostics, got {cli.err!r}"
+    assert cli.out == "", f"Unexpected generation report on stdout: {cli.out!r}"
+    assert not package_path.exists(), f"Unexpected package at {package_path}"
+    assert manifest_path.read_bytes() == original_manifest, f"Generation changed the saved manifest at {manifest_path}"
+
+
+def _capture_graphql_query(*, archive_path: Path = GRAPHQL_ARCHIVE) -> Manifest:
+    """Import a recorded query and preserve its document and endpoint as discovery evidence.
+
+    Args:
+        archive_path: Synthetic HTTP archive with a named GraphQL query and no response.
+
+    Returns:
+        The discovery manifest from the imported request.
+    """
+    discovery = import_har(archive_path)
+    return capture_manifest(discovery, discovery.files("har"))
+
+
+def _assert_generated_graphql_report(report: dict[str, object], rest_service: Service) -> None:
+    """Check the published operation and the reason the package covers only GraphQL.
+
+    Args:
+        report: JSON report printed after successful generation.
+        rest_service: Service with the invalid inferred REST definition.
+    """
+    expected_endpoint = "https://api.example.test/graphql"
+    expected_operations = ["ListItems"]
+    expected_other_services = [{"id": rest_service.id, "status": "blocked"}]
+
+    lineage = report.get("lineage")
+    assert isinstance(lineage, dict), f"Missing generation lineage in {report!r}"
+    selected_service = lineage.get("service")
+    assert isinstance(selected_service, dict), f"Missing selected service in {lineage!r}"
+    observed_endpoint = selected_service.get("endpoint")
+    observed_operations = report.get("operations")
+    observed_other_services = lineage.get("otherServices")
+    assert observed_endpoint == expected_endpoint, "Generation must report the captured GraphQL endpoint"
+    assert observed_operations == expected_operations, "Generation must report only the captured GraphQL read"
+    assert observed_other_services == expected_other_services, "Generation must report the REST service as blocked"
+    assert report.get("schemaValidated") is False, "A captured query alone does not establish schema validation"
+    assert report.get("liveVerified") is False, "Offline generation must report that the service has not been verified live"
 
 
 @pytest.fixture
-def capture_with_blocked_rest(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    *,
-    archive: Path = MIXED_CAPTURE,
-    rest_route: str = REST_ROUTE,
-) -> tuple[Manifest, Service]:
-    """Import a synthetic archive and return its manifest with an invalid REST definition.
+def rest_manifest(*, definition_path: Path = INVALID_REST_DEFINITION) -> Manifest:
+    """Create the manifest used to test an inferred REST definition with a missing parameter.
 
     Args:
-        tmp_path: Temporary directory for the saved discovery output.
-        capsys: Capture the CLI's JSON result and error output.
-        archive: Synthetic archive with a REST read and a GraphQL read.
-        rest_route: Inferred REST route whose required path parameter is removed.
+        definition_path: OpenAPI fixture missing the declaration for `item_id`.
 
     Returns:
-        The modified manifest and the REST service that references the invalid definition.
+        A discovery manifest with one REST service and its inferred definition.
     """
-    discovery_output = tmp_path / "discovery"
-
-    exit_code = main(["discover", "--har", str(archive), "--output", str(discovery_output)])
-
-    captured = capsys.readouterr()
-    assert exit_code == 0, captured.err
-    discovery_report = json.loads((discovery_output / "discovery.json").read_text())
-    assert discovery_report["completeServiceCoverage"] is False, discovery_report
-    assert json.loads(captured.out)["clientGenerated"] is False, captured.out
-
-    manifest = read_manifest(discovery_output / "manifest.json")
-    rest_service = next(service for service in manifest.services if service.protocol is Protocol.OPENAPI)
-    source = next(item for item in manifest.artifacts if item.id == rest_service.schema_artifact)
-    definition = json.loads(source.content)
-    rest_read = definition["paths"][rest_route]["get"]
-    observed_parameters = [(item["name"], item["in"], item["required"]) for item in rest_read["parameters"]]
-    expected_parameters = [("id_3", "path", True)]
-    assert observed_parameters == expected_parameters
-
-    # Recreate the missing placeholder declaration in a saved inference result.
-    rest_read["parameters"] = []
-    invalid_definition = Artifact.create(source.name, source.kind, json.dumps(definition), Source.INFERRED)
-    blocked_rest = replace(rest_service, schema_artifact=invalid_definition.id)
-    artifacts = tuple(invalid_definition if item == source else item for item in manifest.artifacts)
-    services = tuple(blocked_rest if service == rest_service else service for service in manifest.services)
-    return replace(manifest, artifacts=artifacts, services=services), blocked_rest
-
-
-def test_generate_keeps_captured_graphql_when_rest_definition_fails(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    capture_with_blocked_rest: tuple[Manifest, Service],
-    *,
-    api_endpoint: str = API_ENDPOINT,
-) -> None:
-    """A blocked REST contract leaves the captured GraphQL query available on its own host.
-
-    Args:
-        tmp_path: Temporary directory for the saved manifest and generated package.
-        capsys: Capture generation's JSON report or error.
-        capture_with_blocked_rest: Mixed manifest and the REST service with invalid OpenAPI.
-        api_endpoint: Recorded HTTPS endpoint of the GraphQL service.
-    """
-    manifest, blocked_rest = capture_with_blocked_rest
-    manifest_path = tmp_path / "mixed-manifest.json"
-    write_manifest(manifest, manifest_path)
-    output = tmp_path / "client"
-
-    exit_code = main(["generate", "--manifest", str(manifest_path), "--output", str(output)])
-
-    captured = capsys.readouterr()
-    assert exit_code == 0, captured.err
-    report = json.loads(captured.out)
-    assert report["lineage"]["service"]["endpoint"] == api_endpoint, report["lineage"]
-    assert report["operations"] == ["ListItems"], report
-    assert report["schemaValidated"] is False, report
-    assert report["liveVerified"] is False, report
-    expected_exclusions = [{"id": blocked_rest.id, "status": "blocked"}]
-    assert report["lineage"]["otherServices"] == expected_exclusions, report["lineage"]
-    saved_report = json.loads((output / "generation.json").read_text())
-    assert saved_report == report, saved_report
-    assert (output / "README.md").is_file()
-    assert (output / "service_client/client.py").is_file()
-
-
-def test_generate_with_only_blocked_rest_leaves_no_package(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    capture_with_blocked_rest: tuple[Manifest, Service],
-) -> None:
-    """A manifest with only a blocked service fails and leaves its evidence available.
-
-    Args:
-        tmp_path: Temporary directory for the input manifest and requested package.
-        capsys: Capture the CLI diagnostics and check that no success report appears.
-        capture_with_blocked_rest: Mixed manifest from which to keep only the blocked REST service.
-    """
-    manifest, blocked_rest = capture_with_blocked_rest
-    manifest_path = tmp_path / "blocked-manifest.json"
-    write_manifest(replace(manifest, services=(blocked_rest,)), manifest_path)
-    saved_manifest = manifest_path.read_bytes()
-    output = tmp_path / "client"
-
-    exit_code = main(["generate", "--manifest", str(manifest_path), "--output", str(output)])
-
-    captured = capsys.readouterr()
-    assert exit_code == 1, captured
-    assert f"{blocked_rest.id}:blocked" in captured.err, captured.err
-    assert captured.out == "", captured.out
-    assert not output.exists(), f"Unexpected package directory at {output}"
-    assert manifest_path.read_bytes() == saved_manifest, "Generation changed the saved evidence"
+    definition_text = definition_path.read_text(encoding="utf-8")
+    definition = Artifact.create(definition_path.name, Kind.OPENAPI, definition_text, Source.INFERRED)
+    service = Service.create(
+        Protocol.OPENAPI,
+        "https://inventory.example.test",
+        definition.id,
+        confidence=Confidence.INFERRED,
+    )
+    return Manifest.create((definition,), (service,))
