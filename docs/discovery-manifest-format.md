@@ -1,28 +1,42 @@
 # Discovery manifest format
 
-Use this reference when writing a tool that supplies discovery results to the
-generator. For installation, commands and recovery, start with
-[the pipeline guide](discovery-pipeline.md). A discovery manifest is one JSON file
-containing API definitions, supporting evidence and their relationships.
+Write a discovery manifest when your tool needs to pass API definitions or
+browser observations to the generator. A manifest is a JSON file containing
+those documents, their content hashes and the API each document belongs to.
+Follow [the pipeline guide](discovery-pipeline.md) to use an existing manifest.
+
+## See how a GraphQL API points to its definitions
+
+The [sample GraphQL query](../tests/fixtures/operations.graphql) uses the
+[sample schema](../tests/fixtures/schema.graphql). The example producer stores the
+two files as separate entries in `artifacts`, then adds one entry to `services`
+for `https://api.example.com/graphql`. That entry points to the schema through
+`schemaArtifact` and the query document through `operationArtifacts`. Each
+reference uses the ID of a stored document, so the API and its definitions still
+match after you move the manifest.
+
+Generate and inspect this example by following the
+[standard-library producer example](discovery-pipeline.md#connect-a-different-producer).
 
 ## Version 1 fields
 
-The normative structural schema ships with the package at
+The package validates manifest structure against
 [`discovery-bundle-v1.schema.json`](../src/website_client/schemas/discovery-bundle-v1.schema.json).
-Consumers also check hashes, references, dependency cycles, byte limits and API
-definition validity. Unknown versions and additional fields are rejected.
+The reader rejects unknown versions and fields. It also checks hashes,
+references, dependency cycles and byte limits. Normalization checks API definitions
+before generation.
 
 | Field | Meaning |
 | --- | --- |
 | `format` | Exactly `website-client-discovery`. |
 | `version` | Integer `1`. |
 | `stage` | `discovery` or `normalized`. Generation revalidates either stage. |
-| `producer` | Producer `name` and `version`; a claim of origin, not authentication. |
+| `producer` | `name` and `version` reported by the tool that wrote the file. |
 | `createdAt` | ISO 8601 timestamp including timezone. |
-| `artifacts` | Complete UTF-8 content, kind, identity, hash and provenance. |
+| `artifacts` | Stored documents with complete UTF-8 content, kind, ID, hash and source details. |
 | `services` | API endpoint, protocol and explicitly associated artifact IDs. |
-| `sourceBundles` | Parent manifest digests, producer identities and capture times. |
-| `normalization` | Policy version, unassigned contract artifacts and limitations. |
+| `sourceBundles` | Input manifest digests, source tools and creation times. |
+| `normalization` | Policy version, IDs of API documents without an assigned service, and limitations. |
 
 Each stored document is called an `artifact` in the exchange format. It has
 `id`, `name`, `kind`, `content`, `sha256` and `provenance`, which records its sources.
@@ -35,40 +49,40 @@ artifact IDs and `producers`. Preserve originals when adding derived documents.
 A service has `id`, `protocol` (`openapi` or `graphql`), `endpoint`,
 `schemaArtifact`, `operationArtifacts` and `confidence`. `schemaArtifact` may be
 null for operation-document generation. A complete schema is optional.
-GraphQL operation documents belong to a particular
-endpoint, not a global pool. The default service ID is `service-` followed by the
+Assign each GraphQL operation document to the endpoint that accepts it. The
+default service ID is `service-` followed by the
 first 16 hexadecimal characters of SHA-256 of `protocol + "\0" + endpoint`.
 The endpoint is canonical HTTPS, with a lowercase authority and `/` for an empty
 path; the default `:443` port, query values, embedded credentials and fragments
-are excluded. Captured numeric or identity path segments may be templates. Runtime client commands still
-require their actual `--url`.
+are excluded. Captured numeric or identity path segments may be templates. If
+the generated command requires `--url`, supply its real API address rather than
+using a template as the address.
 
 Confidence is `published`, `external`, `observed`, `declared` or `inferred`.
-It does not establish live behavior or successful execution. A mutation may be
-fully described yet remain unexecuted. Reports retain form declarations and
-blocked request shapes without manufacturing a server schema from them.
+It describes the source of the API definition. A form report can record fields
+and a blocked request before the server receives any write.
 
 ## Normalization and selection
 
 Normalization parses operation documents, resolves their fragments and variables,
-and validates operations against a schema when one is assigned. Without a schema,
-valid bound operation documents remain generation-ready. Complete schemas enable
-stronger validation and generated input/response models. Conflicting operation
-definitions block that service. Similar schemas are not evidence that an unbound
-document belongs to an endpoint. Use explicit binding flags or have the upstream
-producer supply the association.
+and validates operations against a schema when one is assigned. An operation
+document assigned to its service can support generation by itself. A complete
+schema adds validation and generated input and response models. Conflicting
+definitions block that service. Assign documents with `normalize --bind-schema`
+or `--bind-operations` when the source tool cannot supply the association.
 
 Services become `ready`, `review_required` or `blocked`, with issues and operation
 names. Inferred OpenAPI needs `--allow-inferred` at generation. Published schemas
 supersede inferred samples for the same service; superseded evidence is retained.
 Generation automatically selects a single ready service and records other
-services and unassigned documents in `generation.json`. Multiple ready services require
-`--service`. Readiness is structural, not a live compatibility claim.
+services and unassigned documents in `generation.json`. Multiple ready services
+require `--service`. To verify that the generated client works against the
+service, follow [the verification guidance](../README.md#verify-behavior-against-the-service).
 
 Merge at most 20 inputs with repeated `normalize --input` arguments. Matching
 service IDs must describe the same protocol and endpoint. Missing schemas can be
-filled; conflicting published schemas, conflicting inferred schemas or colliding IDs are rejected. Normalized
-manifests can be normalized again without accumulating new transformations.
+filled. Conflicting published schemas, conflicting inferred schemas or colliding
+IDs stop the merge. You can normalize an already normalized manifest again.
 
 ## Integrity and limits
 

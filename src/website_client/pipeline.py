@@ -1,5 +1,8 @@
 """Offline command orchestration for interoperable discovery producers."""
 
+from __future__ import annotations
+
+import argparse
 import json
 import sys
 import tempfile
@@ -15,8 +18,18 @@ from .discovery_manifest.records import Artifact, Kind, Manifest, Producer, Prot
 from .normalization import normalize_manifest, select_service
 
 
-def add_commands(commands, generate_command, definition):
-    """Register import/normalize commands and manifest-based generation options."""
+def add_commands(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+    generate_command: argparse.ArgumentParser,
+    definition: argparse._MutuallyExclusiveGroup,
+) -> None:
+    """Register offline pipeline commands on the generator's CLI.
+
+    Args:
+        commands: Top-level subcommands to add `import` and `normalize` to.
+        generate_command: Existing `generate` parser to add service selection to.
+        definition: Mutually exclusive generation inputs, including the new `--manifest`.
+    """
     definition.add_argument(
         "--manifest",
         "--bundle",
@@ -88,11 +101,20 @@ def add_commands(commands, generate_command, definition):
     imported.add_argument("--output", default="-", help="New manifest JSON file; default stdout.")
 
 
-def import_definition(options) -> Manifest:
+def import_definition(options: argparse.Namespace, *, max_api_document_bytes: int = MAX_API_DOCUMENT_BYTES) -> Manifest:
     """Convert local definitions into a portable manifest with explicit endpoint ownership.
 
-    GraphQL operations alone are supported. A full schema is optional enrichment.
-    Validate documents before emitting them, and allow only one stdin source."""
+    Args:
+        options: Parsed `import` inputs, endpoint override and source description.
+        max_api_document_bytes: Maximum bytes to read from each input document.
+
+    Returns:
+        A discovery manifest with each API linked to its imported documents.
+        GraphQL can supply named operations without a schema.
+
+    Raises:
+        BrowserError: An input is missing, invalid or cannot be associated with an API.
+    """
     if not (options.openapi or options.graphql_schema or options.operations):
         raise BrowserError("Supply --operations, --openapi or --graphql-schema.")
     if options.operations and not options.openapi and not options.graphql_schema:
@@ -100,7 +122,7 @@ def import_definition(options) -> Manifest:
 
         if not options.endpoint:
             raise BrowserError("Operation import requires --endpoint.")
-        text = read_text(options.operations, MAX_API_DOCUMENT_BYTES)
+        text = read_text(options.operations, max_api_document_bytes)
         try:
             compile_operations((text,))
         except ValueError as error:
@@ -125,7 +147,7 @@ def import_definition(options) -> Manifest:
         raise BrowserError("--operations is only used with GraphQL.")
     if source_path == "-" and options.operations == "-":
         raise BrowserError("Only one imported document can use stdin.")
-    source = read_text(source_path, MAX_API_DOCUMENT_BYTES)
+    source = read_text(source_path, max_api_document_bytes)
     producer = Producer(options.producer, options.producer_version)
     if options.openapi:
         spec = openapi_document(source)
@@ -165,7 +187,7 @@ def import_definition(options) -> Manifest:
         document = Artifact.create(
             "imported-operations.graphql",
             Kind.GRAPHQL_OPERATIONS,
-            read_text(options.operations, MAX_API_DOCUMENT_BYTES),
+            read_text(options.operations, max_api_document_bytes),
             Source.EXTERNAL,
             locations=(endpoint,),
             producer=producer,
@@ -179,26 +201,19 @@ def import_definition(options) -> Manifest:
     )
 
 
-def run_offline(options):
-    """Import or merge bounded manifest inputs and write one JSON document.
+def run_offline(options: argparse.Namespace, *, max_bundle_bytes: int = MAX_BUNDLE_BYTES) -> None:
+    """Write one manifest to the requested file or stdout, with progress on stderr.
 
-    Write progress to stderr so stdout can feed the next command unchanged. This
-    path never opens a browser or sends service requests."""
+    Args:
+        options: Parsed `import` or `normalize` arguments with the output destination.
+        max_bundle_bytes: Combined byte limit for manifests read by `normalize`.
+    """
     if options.command == "import":
         value = import_definition(options)
     else:
-        sources = options.input or ["-"]
-        if len(sources) > MAX_MERGE_BUNDLES:
-            raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
-        if sources.count("-") > 1:
-            raise BrowserError("Only one bundle input can use stdin.")
-        inputs, remaining = [], MAX_BUNDLE_BYTES
-        for source in sources:
-            document = read_manifest(source, limit=remaining)
-            remaining -= len(encoded(document.to_dict()).encode("utf-8"))
-            inputs.append(document)
+        inputs = _read_normalization_inputs(options.input or ["-"], max_bundle_bytes)
         value = normalize_manifest(
-            merge_manifests(tuple(inputs)),
+            merge_manifests(inputs),
             bind_schema=options.bind_schema,
             bind_operations=options.bind_operations,
         )
@@ -207,8 +222,43 @@ def run_offline(options):
     write_manifest(value, options.output)
 
 
-def artifact_reference(document: Artifact):
-    """Serialize selected source metadata into the generation report."""
+def _read_normalization_inputs(
+    sources: list[str],
+    max_bundle_bytes: int,
+    *,
+    max_merge_inputs: int = MAX_MERGE_BUNDLES,
+) -> tuple[Manifest, ...]:
+    """Read manifests in order within the shared count and byte limits.
+
+    Args:
+        sources: Manifest paths, with `-` for at most one stdin input.
+        max_bundle_bytes: Combined byte budget, reduced by each canonical manifest's size.
+        max_merge_inputs: Maximum number of manifests to read.
+
+    Raises:
+        BrowserError: An input is invalid or exceeds a limit.
+    """
+    if len(sources) > max_merge_inputs:
+        raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
+    if sources.count("-") > 1:
+        raise BrowserError("Only one bundle input can use stdin.")
+
+    inputs = []
+    remaining_bytes = max_bundle_bytes
+    for source in sources:
+        manifest = read_manifest(source, limit=remaining_bytes)
+        canonical_bytes = encoded(manifest.to_dict()).encode("utf-8")
+        remaining_bytes -= len(canonical_bytes)
+        inputs.append(manifest)
+    return tuple(inputs)
+
+
+def artifact_reference(document: Artifact) -> dict[str, object]:
+    """Return the document ID, content digest and source details for the generation report.
+
+    Args:
+        document: Manifest document whose source contributed to the generated package.
+    """
     return {
         "id": document.id,
         "sha256": document.sha256,
@@ -229,6 +279,10 @@ def generate_bundle(source: str | Path, output: str | Path, name: str, identifie
         name: Distribution and installed command name.
         identifier: Service ID when the manifest contains multiple APIs.
         allow_inferred: Permit generation from an inferred API definition.
+
+    Returns:
+        A generation report with the backend, generated operations and their
+        input references.
     """
     from .generation import generate
 
