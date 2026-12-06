@@ -19,7 +19,8 @@ for supported browser-captured REST and GraphQL operations. Follow
 | [Quick start](README.md#quick-start) | The generator creates a login-capable package before opening Chrome. When a dashboard makes a supported JSON read, infer its OpenAPI operation and expose it in Python and the CLI. Keep the starter package if login is interrupted or no supported operation is found. |
 | [Record requests](README.md#record-requests-manually) and [generate from a manifest](README.md#generate-from-a-discovery-manifest) | Observe the operation during normal navigation. Keep the website sign-in address and selected API address with the saved discovery evidence. Normalize, select a service and build the package offline from the saved input. |
 | [Use a saved session](README.md#use-a-saved-session-for-a-captured-read) | Run the installed client's `login` command, sign in, return to the signed-in site and confirm. The browser closes after saving the private session. Call the installed read with only its operation arguments. The CLI and Python both use the recorded API address and make a direct request after Chrome closes. |
-| [Generate from OpenAPI](README.md#generate-directly-from-openapi) or [GraphQL operations](README.md#generate-from-graphql-operations) | Support supplied definitions. When they lack a recorded sign-in address, use caller-supplied connection settings as documented. Show the exact CLI command and Python method names in the generated README. |
+| [Generate from OpenAPI](README.md#generate-directly-from-openapi) | Generate Python methods and CLI commands from a supplied REST definition. Preserve its methods, routes, inputs and response types. Use caller-supplied connection settings when the evidence lacks a recorded sign-in address. |
+| [Generate from GraphQL operations](README.md#generate-from-graphql-operations) | Generate from supplied operation documents. Use the optional schema for validation and models. Document the generated method names, CLI commands and connection inputs. |
 | [Other installed workflows](README.md#using-generated-clients) | Keep documented pagination, linked HTML reads, explicit per-operation sign-in, confirmed writes and selected downloads working. Each keeps its documented inputs and request behavior. |
 
 ## Boundaries
@@ -34,8 +35,8 @@ for supported browser-captured REST and GraphQL operations. Follow
   a GraphQL schema use the operation's declared variables and supported response shapes.
 - Installed login establishes the private session. It can finish from the signed-in
   site without opening the recorded view or waiting for its read.
-- A saved-session read uses HTTPX and the recorded destination to send one direct
-  HTTPS request with normal TLS verification. Playwright runs only during sign-in
+- A saved-session read uses a standard HTTP client to send one direct HTTPS request
+  to the recorded API with normal TLS verification. Playwright runs only during sign-in
   or an explicitly browser-backed workflow. Opening, attaching to, navigating or
   running a fetch in Chrome is outside this workflow. Follow no redirects and
   perform no automatic retries. Use saved cookies and headers only within their
@@ -70,26 +71,96 @@ for supported browser-captured REST and GraphQL operations. Follow
 
 ## Plan the portable evidence handoff
 
-Let a downstream user inspect, mock or generate a client from one reviewed
-manifest, even when the browser session and original source files are gone.
-Use the [current handoff](ARCHITECTURE.md#follow-a-request-from-the-browser-to-a-client)
+Start with REST over ordinary HTTP. Let a downstream user take one reviewed
+manifest, extract the REST service's OpenAPI definition, and use that
+definition with a standard HTTP client, a mock, or a generated Python package.
+The user supplies endpoint inputs and runtime authorization separately.
+The manifest also supports GraphQL operation documents and any available
+schema. Use the [current handoff](ARCHITECTURE.md#follow-a-request-from-the-browser-to-a-client)
 as the compatibility baseline and the [proposed stages](ARCHITECTURE.md#design-the-consolidated-output)
-as the implementation sequence. Keep private login and runtime authorization
-in the current session workflow. These milestones describe future changes.
+for the component boundaries.
+
+### Deliver a REST read end to end
+
+1. **Capture the request.** Use a local HTTPS website and API with disposable data.
+   Capture a list read such as `GET /collections/demo/records?record_kind=active`.
+   The capture must retain the method, route, path and query field names,
+   status, media type and response shape. Inspect the browser's exchange
+   and verify that the saved evidence omits its cookie and record values.
+2. **Describe and publish the service.** Associate the exchange with the API's
+   OpenAPI definition. For traffic-only inference, require a review before use.
+   Keep the API base URL and sign-in URL separate. Export the approved
+   definition and verify that a fresh consumer can extract it from the manifest
+   without the original capture files. Load the extracted definition in an
+   independent mock and check the route and response shape.
+3. **Call the service.** Install the generated wheel in a clean environment.
+   After login closes Chrome, run the Python method and CLI against a
+   different collection or filter. Call the same route separately from a
+   standard HTTP client using fixture authorization. Compare each result with
+   the current backend record. Check one matching GET per caller, including
+   the encoded path, exact query name and value, and cookie scope.
+4. **Check failures.** An unknown collection returns the fixture's HTTP 404.
+   Empty or dot path values fail before any generated request. An expired
+   session asks the installed caller to sign in again. Check the request log
+   for duplicate requests and credentials sent outside their allowed scope.
+
+The existing [REST manifest test](tests/acceptance/message_site/test_manifest_saved_session.py)
+and [cross-host installed reads](tests/README.md#verify-saved-rest-and-graphql-reads-across-hosts)
+check the current capture, generation and installed-request behavior. Export
+approval and an independent consumer of the approved OpenAPI definition need
+new acceptance coverage.
+
+### Extend coverage after the REST path
 
 | Milestone | Component boundary | Acceptance check |
 | --- | --- | --- |
-| 1. Read private inputs | The capture and import readers turn authorized browser exchanges, local HAR, loaded scripts and supplied definitions into structural observations. | Use invented values in URLs, request and response bodies, and source strings. Check that persisted observations retain useful shapes and source locations without these values. A literal GraphQL query remains identifiable. A computed URL and an unassigned query remain unresolved. |
-| 2. Combine evidence | Normalize source facts, group by service before HTTP inference, then combine definitions using the manifest merger. | Give two HTTPS origins the same method and path with different response fields. Both contracts must survive. Two records of the same exchange retain both source links. Disagreement about required fields remains visible. An ambiguous endpoint association never creates a callable operation. |
-| 3. Review and publish | The publisher checks the complete proposed export and the manifest writer hashes approved content. | Insert distinct synthetic markers in every input class, including an imported schema description and a source filename. Verify that the manifest and extracted files contain none of them. A file with unresolved private content cannot replace the last approved output. A consumer can validate the approved hashes. |
-| 4. Use the handoff independently | A reader selects one manifest service. Existing SDK generators and the installed runtime own the resulting clients. | In a fresh environment with external networking disabled, use only the manifest to produce independent REST and GraphQL projects and load each REST definition in a mock. Install a wheel. With Chrome closed, run Python and CLI reads against changed fixture data and check the current result and each exact authenticated request. Repeat with rejected authentication to verify explicit re-login. |
+| Preserve HTTP request and response details | Capture and import readers retain method, service address, path and query names, body and content types, response status and shapes, and safe source references. | Inject synthetic values in a URL, JSON body, headers and source strings. Retain the fields and structural information without retaining the values. Preserve an unresolved JavaScript URL with its source reference. |
+| Combine evidence by service | Group evidence by service before running HTTP inference. The manifest merger retains the source of each observed or published contract. | Give two HTTPS origins the same method and path and different responses. Keep both definitions. Record disagreement about required fields. Preserve repeated source references without counting copies of the same exchange as independent evidence. |
+| Review the entire export | The publisher checks filenames, reports, and all document content before the manifest writer hashes approved bytes. | Inject distinct fixture markers into captured requests, imported descriptions and filenames. Check the published manifest and extracted definitions for every marker. If a candidate fails review, keep the last approved output available. |
+| Cover other supported calls | Existing generators and runtimes own request execution. Keep caller authorization outside the portable manifest. | Verify REST body serialization and write confirmation with a local record, and compare download bytes to the selected file. Verify that a supported GraphQL operation still generates and runs from its associated endpoint and document. Keep an unassigned operation visible and unavailable for generation. |
 
-For each milestone, write the fixture's expected behavior before changing code.
-Use the [component and integration tests](tests/README.md#component-and-integration-tests)
-for capture, inference, manifest and pipeline coverage. Follow the
-[independent acceptance process](tests/README.md#assign-independent-agents)
-when generated behavior changes. Check the existing [cross-host installed reads](tests/README.md#verify-saved-rest-and-graphql-reads-across-hosts)
-alongside the new acceptance cases. Record results and their limits in the PR.
+Write each fixture's expected result before changing code. Run the existing
+[component and integration tests](tests/README.md#component-and-integration-tests)
+and follow the [independent acceptance process](tests/README.md#assign-independent-agents)
+for generated behavior. Report which parts passed against the controlled backend
+and which still require verification.
+
+### Verify a real service
+
+Run these steps separately for each site the operator provides. Use the exact
+generator revision under review and an account authorized to read the selected
+records. Start with the [generator prerequisites](README.md#installation-and-prerequisites).
+Keep the capture directory, installed client profile and request evidence local
+and private. Share only sanitized results.
+
+1. **Choose the read in the website.** In the site's ordinary UI, choose a
+   read-only action that is safe to repeat. Record the selected inputs and
+   expected fields and values privately. Use the same view for
+   [manual discovery](README.md#record-requests-manually). The operator completes
+   sign-in and MFA, then performs that read after capture starts. Confirm the
+   request method, destination and read-only purpose from authorized observation.
+   Use only observed or supplied contract details.
+2. **Generate and install.** Use the [saved manifest workflow](README.md#generate-from-a-discovery-manifest)
+   to inspect the service and choose the operation. Review any inferred OpenAPI
+   before use. Build and install the generated package in a clean Python
+   environment using its README. Save the tested generator revision and package
+   digest with the private evidence. Stop if the capture cannot establish a
+   supported read or its required inputs. Check that installed help offers
+   separate login and a read that can run after Chrome closes.
+3. **Compare both installed interfaces.** Run the installed client's documented
+   `login` command. The operator signs in and completes MFA. After Chrome
+   closes, run the Python method and CLI in separate processes with the same
+   input. Compare both results with the current record in the authorized UI.
+   Use an authorized service request log or a local trace limited to request
+   metadata to verify the method, destination and absence of business writes.
+   If no such evidence is available, leave request behavior unverified. Stop
+   if a client opens Chrome again or any result, destination or request differs.
+4. **Record the result.** Mark each target pending until the exact candidate
+   completes these checks. Record the first failed or unavailable step and
+   whether it concerns capture, generation, sign-in or an installed read.
+   A failure blocks a support claim for that target and completion of the
+   combined live acceptance requirement. Synthetic fixture results remain a
+   separate record.
 
 ### Keep adjacent regressions covered
 
