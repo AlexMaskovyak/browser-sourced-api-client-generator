@@ -1,6 +1,17 @@
-# What each test proves
+# Choose a test for your change
 
-For the message-client milestone, start Docker and run `./scripts/test-message-site.sh` from the repository root. Docker builds the generator, starts a private test website and backend, and runs the independent acceptance suite. It uses disposable accounts and performs no external website operations. The first image build needs network access. The test run uses only container loopback.
+Start Docker and run these commands from the repository root. The image build
+can download dependencies. The Docker test containers use local fixture sites
+with disposable accounts and records.
+
+| What you changed | Command or procedure |
+| --- | --- |
+| A message dashboard, login or its generated read | `./scripts/test-message-site.sh` |
+| The two-page collection example or cursor behavior | [Verify pagination](#verify-pagination) |
+| A synthetic payroll site or the client generated from it | `./scripts/test-payroll-sites.sh` |
+| Saved-session reads served from a separate API host | [Verify saved REST and GraphQL reads across hosts](#verify-saved-rest-and-graphql-reads-across-hosts) |
+| The contributor tooling or a shared component | [Run the standards check](../README.md#run-tests-and-contributor-standards) and run the affected tests below. |
+| Any change you are preparing to push | `./scripts/test-docker.sh` runs all fixture tests and a separate installed login and generation smoke check. |
 
 ## Verify pagination
 
@@ -81,7 +92,7 @@ Enter `username` and `password` in the first form, then enter `code` in the veri
 
 Confirming an expense creates a record in memory on that site only. The GraphQL site returns a file URL for the selected paystub and the browser downloads the PDF with its signed-in session.
 
-HTTPS remains available at [REST HTTPS](https://localhost:18443/app) and [GraphQL HTTPS](https://localhost:18444/app). Each HTTP and HTTPS pair shares the same credentials, sessions and records. The HTTPS test certificate is not trusted by ordinary Chrome. To use HTTPS, copy the selected site's public test CA and trust it in your test browser environment. This read-only command copies the REST CA to the current directory:
+HTTPS remains available at [REST HTTPS](https://localhost:18443/app) and [GraphQL HTTPS](https://localhost:18444/app). Each HTTP and HTTPS pair shares the same credentials, sessions and records. To use HTTPS, copy the selected site's public test certificate authority (CA) and trust it in your test browser environment. This command reads the REST CA from the container and writes `payroll-rest-ca.crt` to the current directory.
 
 ```sh
 docker compose -f docker/payroll.compose.yaml cp rest:/tmp/payroll/ca.crt ./payroll-rest-ca.crt

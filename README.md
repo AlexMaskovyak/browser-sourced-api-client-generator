@@ -980,11 +980,13 @@ Run the read-only check against the intended base. Use the actual base ref for a
 poetry run python scripts/check-standards.py origin/main
 ```
 
-Exit status zero means it passed. The check runs Black, isort and Flake8 against changed Python.
-Black and isort use a 160-column target, and Flake8 allows long lines such as URLs. The check also
-checks for missing docstrings and compares the three contributor instruction copies. Fix the
-reported files and rerun it. If you edit `AGENTS.md`, copy it to the other instruction files and
-verify both copies.
+Exit status zero means the changed Python passes the configured formatting, lint and docstring
+checks and the three contributor instruction files match. Black and isort use a 160-column
+target. Fix any reported files and rerun the check. Then use the
+[review checklist](tests/README.md#review-the-change-independently) for type annotations,
+parameter descriptions, generated code, test diagnostics and instructions.
+
+If you edit `AGENTS.md`, copy it to the other instruction files and verify both copies.
 
 ```sh
 cp AGENTS.md .github/copilot-instructions.md
