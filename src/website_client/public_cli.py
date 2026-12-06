@@ -12,11 +12,19 @@ from ._cli import serialize
 from .http_response import AUTHENTICATION_REQUIRED
 
 
-def boolean(value):
-    """Accept explicit boolean values without leaking a parser traceback."""
-    if value.lower() not in {"true", "false"}:
+def boolean(value: str) -> bool:
+    """Parse a case-insensitive true or false value for an operation.
+
+    Args:
+        value: Text passed with a generated boolean flag.
+
+    Raises:
+        argparse.ArgumentTypeError: The value is neither true nor false.
+    """
+    normalized_value = value.lower()
+    if normalized_value not in {"true", "false"}:
         raise argparse.ArgumentTypeError("Use true or false.")
-    return value.lower() == "true"
+    return normalized_value == "true"
 
 
 SCALAR_TYPES = {"string": str, "integer": int, "number": float, "boolean": boolean}
@@ -100,6 +108,10 @@ def main(args: Sequence[str] | None = None, *, authentication_required_code: str
     Args:
         args: Command arguments without the program name. Omit to read the process arguments.
         authentication_required_code: Diagnostic code for a missing or expired private session.
+
+    Returns:
+        Zero after a successful command or one when a saved-session read fails.
+        Delegated commands return their own status.
     """
     arguments = list(sys.argv[1:] if args is None else args)
     command_name = arguments[0] if arguments else ""
@@ -144,6 +156,6 @@ def main(args: Sequence[str] | None = None, *, authentication_required_code: str
         return 1
 
 
-def entrypoint():
+def entrypoint() -> None:
     """Exit the installed command with the status returned by the CLI dispatcher."""
     raise SystemExit(main())

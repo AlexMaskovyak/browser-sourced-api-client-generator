@@ -3,6 +3,7 @@
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlsplit
 
 from .browser import origin
@@ -16,13 +17,13 @@ class PageLink:
 
     path: str
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """Reject paths containing parameters, unsafe characters or doubled slashes."""
         if not re.fullmatch(r"/[a-zA-Z0-9._~/\-]*", self.path) or "//" in self.path:
             raise ValueError("A page link needs a literal website path.")
 
-    def openapi_paths(self) -> dict:
-        """Describe this literal page as a single HTML-returning OpenAPI GET operation."""
+    def openapi_paths(self) -> dict[str, Any]:
+        """Return one OpenAPI path with a GET operation whose response is HTML."""
         return {
             self.path: {
                 "get": {
@@ -39,7 +40,17 @@ class PageLink:
 
 
 def first_page_link(website: str, dashboard: str, hrefs: Iterable[str]) -> PageLink | None:
-    """Select a literal path without copying credentials, query values or identifiers."""
+    """Return the first eligible same-origin link, or None when no link qualifies.
+
+    Args:
+        website: Sign-in URL whose origin limits eligible links.
+        dashboard: URL the browser reached after sign-in.
+        hrefs: Href values in dashboard document order, including relative links.
+
+    Returns:
+        A literal path for an ordinary HTML read. The path omits fragments,
+        queries and variable record identifiers.
+    """
     allowed_origin = origin(website)
     if origin(dashboard.split("#", 1)[0]) != allowed_origin:
         return None

@@ -27,6 +27,8 @@ PATH_PARAMETER = re.compile(r"\{([^{}]+)\}")
 
 @dataclass(frozen=True)
 class Parameter:
+    """The same scalar argument under its HTTP field name and Python name."""
+
     wire: str
     python: str
     type: str
@@ -37,6 +39,8 @@ class Parameter:
 
 @dataclass(frozen=True)
 class PublicOperation:
+    """A verified SDK read exposed through the saved-session package."""
+
     name: str
     path: str
     module: str
@@ -46,9 +50,18 @@ class PublicOperation:
     pagination: tuple[Parameter, str] | None = None
 
 
-def template(filename, **values):
-    """Substitute required values into a bundled source or README template."""
-    return Template((TEMPLATES / filename).read_text()).substitute(values)
+def template(filename: str, *, template_directory: Path = TEMPLATES, **values: str) -> str:
+    """Return a complete source or README fragment from a bundled template.
+
+    Args:
+        filename: Name of the template file.
+        template_directory: Directory holding the package templates.
+        **values: Replacement text keyed by placeholder name.
+
+    Raises:
+        KeyError: The caller omitted a required template value.
+    """
+    return Template((template_directory / filename).read_text()).substitute(values)
 
 
 def describe_operation(
@@ -192,6 +205,10 @@ def query_mapping(function: ast.FunctionDef) -> dict[str, str]:
 
     Args:
         function: Parsed SDK function that prepares request keyword arguments.
+
+    Returns:
+        HTTP query names mapped to Python argument names. Returns an empty
+        mapping when the builder contains no literal query assignments.
     """
     mapping = {}
     for node in ast.walk(function):
@@ -408,8 +425,51 @@ def write_public_sources(project: GeneratedProject, website: str, api_base_url: 
     (target / "__init__.py").write_text(template("public_init.py.tmpl"))
 
 
-def write_public_readme(project, name, website, operations):
-    """Write typed-read examples and retain upstream instructions for any remaining operations."""
+def write_public_readme(
+    project: GeneratedProject,
+    name: str,
+    website: str,
+    operations: list[PublicOperation],
+    *,
+    examples: Mapping[str, str] = EXAMPLES,
+) -> None:
+    """Replace the staged README with saved-read instructions and examples.
+
+    Args:
+        project: Staged project, including its existing endpoint instructions.
+        name: Installed package command.
+        website: Recorded sign-in page to show in the instructions.
+        operations: Reads exposed through the saved-session interface.
+        examples: Example Python literal text keyed by OpenAPI scalar type.
+    """
+    usage_sections = _public_usage_sections(project.package_name, name, operations, examples)
+    readme = project.directory / "README.md"
+    previous = readme.read_text()
+    content = template(
+        "public_readme.md.tmpl",
+        package=project.package_name,
+        name=name,
+        website=website,
+        usage_examples="\n\n".join(section.rstrip() for section in usage_sections),
+    )
+    saved_reads = {operation.name for operation in operations}
+    if set(project.operations) - saved_reads:
+        content += "\n# Other upstream endpoint commands\n\n" + previous
+    readme.write_text(content)
+
+
+def _public_usage_sections(package: str, name: str, operations: list[PublicOperation], examples: Mapping[str, str]) -> list[str]:
+    """Render the ordinary read examples followed by one section per paginated read.
+
+    Args:
+        package: Python import name for the installed package.
+        name: Installed command name.
+        operations: Public methods and parameters to show in the README.
+        examples: Sample literal text keyed by OpenAPI scalar type.
+
+    Returns:
+        README sections in reading order, or an empty list when there are no reads.
+    """
     python_examples = []
     cli_examples = []
     pagination_examples = []
@@ -419,7 +479,7 @@ def write_public_readme(project, name, website, operations):
             pagination_examples.append(
                 template(
                     "public_pagination_readme.md.tmpl",
-                    package=project.package_name,
+                    package=package,
                     operation=operation.name,
                     parameter=parameter.python,
                     continuation=repr(continuation),
@@ -429,37 +489,30 @@ def write_public_readme(project, name, website, operations):
                 )
             )
             continue
-        arguments = ", ".join(parameter.python + "=" + EXAMPLES[parameter.type] for parameter in operation.parameters)
+        arguments = ", ".join(parameter.python + "=" + examples[parameter.type] for parameter in operation.parameters)
         python_examples.append(f"result = client.{operation.name}({arguments})")
-        parameter_flags = (render_example_flag(parameter) for parameter in operation.parameters)
+        parameter_flags = (render_example_flag(parameter, examples=examples) for parameter in operation.parameters)
         flags = " ".join(parameter_flags)
         cli_examples.append(f"{name} {operation.name.replace('_', '-')} {flags}".rstrip())
-    ordinary_examples = ""
-    if python_examples:
-        ordinary_examples = template(
-            "public_examples_readme.md.tmpl",
-            package=project.package_name,
-            name=name,
-            python_examples="\n".join(python_examples),
-            cli_examples="\n".join(cli_examples),
-        )
-    readme = project.directory / "README.md"
-    previous = readme.read_text()
-    readme.write_text(
-        template(
-            "public_readme.md.tmpl",
-            package=project.package_name,
-            name=name,
-            website=website,
-            usage_examples="\n\n".join(section.rstrip() for section in [ordinary_examples, *pagination_examples] if section),
-        )
+    if not python_examples:
+        return pagination_examples
+    ordinary_examples = template(
+        "public_examples_readme.md.tmpl",
+        package=package,
+        name=name,
+        python_examples="\n".join(python_examples),
+        cli_examples="\n".join(cli_examples),
     )
-    if set(project.operations) - {operation.name for operation in operations}:
-        readme.write_text(readme.read_text() + "\n# Other upstream endpoint commands\n\n" + previous)
+    return [ordinary_examples, *pagination_examples]
 
 
-def render_example_flag(parameter):
-    """Pair the generated CLI flag with an example value for its scalar type."""
+def render_example_flag(parameter: Parameter, *, examples: Mapping[str, str] = EXAMPLES) -> str:
+    """Return the generated CLI flag and a shell example value.
+
+    Args:
+        parameter: Verified public argument to show.
+        examples: Python example literal text keyed by the parameter's scalar type.
+    """
     flag = "--" + parameter.python.replace("_", "-")
-    value = EXAMPLES[parameter.type].strip("'").lower()
+    value = examples[parameter.type].strip("'").lower()
     return f"{flag} {value}"
