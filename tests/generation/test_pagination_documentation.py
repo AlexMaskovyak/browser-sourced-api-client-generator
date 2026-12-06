@@ -1,7 +1,6 @@
 """Pagination instructions require unambiguous query and response schema evidence."""
 
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -26,24 +25,14 @@ from website_client.public_generation import Parameter, pagination_fields
         ),
     ],
 )
-def test_pagination_examples_require_one_optional_cursor_and_one_continuation(
-    parameters: tuple[Parameter, ...], properties: dict[str, dict[str, Any]], expected: str | None
-) -> None:
-    """Two-page instructions require one optional cursor and one unambiguous continuation field.
-
-    Args:
-        parameters: Public query arguments to render.
-        properties: OpenAPI response properties, including list or cursor fields.
-        expected: Continuation property name, or None when pagination is ambiguous.
-    """
+def test_pagination_examples_require_one_optional_cursor_and_one_continuation(parameters, properties, expected):
+    """Only an unambiguous collection with an optional cursor receives two-page instructions."""
     operation = SimpleNamespace(parameters=parameters)
     spec = {"components": {"schemas": {"Collection": {"type": "object", "properties": properties}}}}
 
-    expected_pair = (parameters[0], expected) if expected else None
-
     actual = pagination_fields(operation, spec, {"$ref": "#/components/schemas/Collection"})
 
-    assert actual == expected_pair
+    assert actual == ((parameters[0], expected) if expected else None)
 
 
 @pytest.mark.parametrize(
@@ -55,15 +44,9 @@ def test_pagination_examples_require_one_optional_cursor_and_one_continuation(
         {"$ref": "#/components/schemas/BooleanSchema/properties"},
     ],
 )
-def test_unsupported_schema_evidence_falls_back_to_ordinary_examples(schema: bool | dict[str, Any]) -> None:
-    """Boolean schemas and references through nonobjects leave the ordinary read examples in place.
-
-    Args:
-        schema: Response schema whose shape cannot establish pagination.
-    """
+def test_unsupported_schema_evidence_falls_back_to_ordinary_examples(schema):
+    """Boolean schemas and references through nonobjects cannot break optional documentation generation."""
     operation = SimpleNamespace(parameters=(Parameter("cursor", "cursor", "string", False),))
     spec = {"components": {"schemas": {"BooleanSchema": True}}}
 
-    actual = pagination_fields(operation, spec, schema)
-
-    assert actual is None
+    assert pagination_fields(operation, spec, schema) is None
