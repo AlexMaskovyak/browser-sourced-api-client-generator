@@ -232,7 +232,9 @@ class PublicClient:
         timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
         authentication_required_code: str = AUTHENTICATION_REQUIRED,
     ) -> object:
-        """Call a recorded SDK read under the profile lock and save refreshed state on success.
+        """Validate path arguments and save refreshed session state after a successful SDK read.
+
+        Reject empty and dot-segment path values before HTTPX can change the request path.
 
         Args:
             name: Recorded public Python method name.
@@ -244,6 +246,13 @@ class PublicClient:
         website = metadata["website"]
         endpoint = metadata.get("apiBaseUrl", website)
         operation = metadata["operations"][name]
+        for parameter in operation["parameters"]:
+            if parameter.get("location") != "path":
+                continue
+            value = arguments[parameter["python"]]
+            if isinstance(value, str) and value in {"", ".", ".."}:
+                raise OperationError("invalid_path_argument")
+
         module = importlib.import_module(operation["module"])
         upstream = importlib.import_module(__package__ + ".client").Client
         store = ProfileStore(website, self._profile, api_endpoint=endpoint)

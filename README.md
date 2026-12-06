@@ -573,6 +573,9 @@ the command's help asks for an API URL, see [Sign in for one operation](#sign-in
 
    Both calls use the saved session and recorded API address to fetch the
    current records without opening Chrome. Supply only the read's arguments.
+   For a supported GET from a published OpenAPI definition, these can include
+   named path and query arguments. The generated README shows the arguments
+   for each read.
    If the call reports `authentication_required`, run `login` again and
    retry the read.
 

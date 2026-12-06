@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 import json
+import re
+from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -11,7 +13,7 @@ from string import Template
 from typing import TYPE_CHECKING, Any
 
 from .login_pagination import CONTINUATION, CURSOR_ARGUMENT
-from .openapi_generation import inferred_read_name
+from .openapi_generation import inferred_read_name, request_builder_fields, request_path_template
 
 if TYPE_CHECKING:
     from .generation import GeneratedProject
@@ -20,6 +22,7 @@ if TYPE_CHECKING:
 SCALAR_TYPES = {"string": "str", "integer": "int", "number": "float", "boolean": "bool"}
 EXAMPLES = {"string": "'value'", "integer": "1", "number": "1.0", "boolean": "True"}
 TEMPLATES = Path(__file__).with_name("templates")
+PATH_PARAMETER = re.compile(r"\{([^{}]+)\}")
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,7 @@ class Parameter:
     type: str
     required: bool
     description: str = ""
+    location: str = "query"
 
 
 @dataclass(frozen=True)
@@ -48,48 +52,119 @@ def template(filename, **values):
 
 
 def describe_operation(
-    project: GeneratedProject, path: str, identifier: str, parameters: list[dict[str, Any]], *, scalar_types: Mapping[str, str] = SCALAR_TYPES
+    project: GeneratedProject,
+    path: str,
+    identifier: str,
+    parameters: list[dict[str, Any]],
+    *,
+    allow_path_parameters: bool = False,
+    scalar_types: Mapping[str, str] = SCALAR_TYPES,
 ) -> PublicOperation | None:
-    """Map a supported scalar-query operation to verified SDK names, or return None.
+    """Map supported path and query arguments to verified SDK names, or return None.
 
     Args:
         project: Staged SDK with the upstream request builders.
         path: Recorded API route for this GET.
         identifier: Name of the generated SDK operation.
         parameters: OpenAPI parameter descriptions for the route.
+        allow_path_parameters: Whether a published operation has a recorded API base.
         scalar_types: Python annotation text keyed by OpenAPI scalar type.
     """
     if not identifier.isidentifier() or identifier.startswith("_") or identifier in {"login", "close"}:
         return None
-    if any(parameter.get("in") != "query" or parameter.get("schema", {}).get("type") not in scalar_types for parameter in parameters):
+    declared = {}
+    for parameter in parameters:
+        location = parameter.get("in")
+        scalar = parameter.get("schema", {}).get("type")
+        required_path = allow_path_parameters and location == "path" and parameter.get("required") is True
+        if scalar not in scalar_types or (location != "query" and not required_path):
+            return None
+        declared[location, parameter["name"]] = parameter
+    if len(declared) != len(parameters):
         return None
+
     module = project.operations[identifier]["module"]
     module_path = (project.directory / Path(*module.split("."))).with_suffix(".py")
     tree = ast.parse(module_path.read_text())
     functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-    mapping = query_mapping(functions["_get_kwargs"])
+    builder = functions["_get_kwargs"]
     function = functions["sync_detailed"]
-    sdk_arguments = {argument.arg for argument in function.args.kwonlyargs} - {"client"}
-    declared_query_names = {parameter["name"] for parameter in parameters}
-    if set(mapping) != declared_query_names or set(mapping.values()) != sdk_arguments:
+    sdk_arguments = {argument.arg for argument in [*function.args.args, *function.args.kwonlyargs]} - {"client"}
+    mapping = {("query", wire): name for wire, name in query_mapping(builder).items()}
+    has_path_parameters = any(location == "path" for location, _ in declared)
+    # The installed CLI uses these options for help and explicit connections.
+    if has_path_parameters and sdk_arguments & {"help", "url"}:
         return None
+    if has_path_parameters:
+        url = request_builder_fields(builder).get("url")
+        path_arguments = path_mapping(url, path)
+        mapping.update({("path", wire): name for wire, name in path_arguments.items()})
+
+    if set(mapping) != set(declared) or set(mapping.values()) != sdk_arguments or len(mapping) != len(sdk_arguments):
+        return None
+    if "self" in sdk_arguments:
+        return None
+    sdk_path_types = {argument.arg: ast.unparse(argument.annotation) for argument in function.args.args if argument.annotation is not None}
+    expected_path_types = {mapping[key]: scalar_types[parameter["schema"]["type"]] for key, parameter in declared.items() if key[0] == "path"}
+    if sdk_path_types != expected_path_types:
+        return None
+
     mapped = tuple(
         Parameter(
-            parameter["name"],
-            mapping[parameter["name"]],
+            wire,
+            mapping[location, wire],
             parameter["schema"]["type"],
             parameter.get("required", False),
-            " ".join((parameter.get("description") or parameter["schema"].get("description") or "").split()),
+            description=" ".join((parameter.get("description") or parameter["schema"].get("description") or "").split()),
+            location=location,
         )
-        for parameter in parameters
+        for (location, wire), parameter in declared.items()
     )
     response_type = function.returns.slice
     imports = tuple(sorted({node.id for node in ast.walk(response_type) if isinstance(node, ast.Name)}))
     return PublicOperation(identifier, path, module, mapped, ast.unparse(response_type), imports)
 
 
-def query_mapping(function):
-    """Read literal wire query keys assigned by the upstream request builder."""
+def path_mapping(url: ast.expr | None, path: str) -> dict[str, str]:
+    """Pair OpenAPI placeholders with the SDK arguments inserted into the same URL slots.
+
+    Args:
+        url: SDK request builder's URL expression.
+        path: OpenAPI path template with the original placeholder names.
+    """
+    sdk_path = request_path_template(url)
+    if not isinstance(url, ast.Call) or sdk_path is None:
+        return {}
+    if PATH_PARAMETER.sub("{}", path) != PATH_PARAMETER.sub("{}", sdk_path):
+        return {}
+
+    format_arguments = {}
+    for keyword in url.keywords:
+        if keyword.arg is None:
+            return {}
+        match keyword.value:
+            case ast.Call(
+                func=ast.Name(id="quote"),
+                args=[ast.Call(func=ast.Name(id="str"), args=[ast.Name(id=name)], keywords=[])],
+                keywords=[ast.keyword(arg="safe", value=ast.Constant(value=""))],
+            ):
+                format_arguments[keyword.arg] = name
+            case _:
+                return {}
+
+    wire_slots = PATH_PARAMETER.findall(path)
+    sdk_slots = PATH_PARAMETER.findall(sdk_path)
+    if set(format_arguments) != set(sdk_slots):
+        return {}
+    return {wire: format_arguments[slot] for wire, slot in zip(wire_slots, sdk_slots, strict=True)}
+
+
+def query_mapping(function: ast.FunctionDef) -> dict[str, str]:
+    """Read literal wire query keys assigned by the upstream request builder.
+
+    Args:
+        function: Parsed SDK function that prepares request keyword arguments.
+    """
     mapping = {}
     for node in ast.walk(function):
         if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Name):
@@ -112,18 +187,23 @@ def public_operations(project: GeneratedProject, spec: dict[str, Any], *, browse
     Args:
         project: Staged OpenAPI SDK.
         spec: Parsed definition of the selected API.
-        browser_manifest: Whether inferred reads should use names based on their routes.
+        browser_manifest: Whether discovery recorded the API base for saved reads.
     """
     selected = []
     used_names = set()
     inferred = browser_manifest and spec.get("x-discovery-inferred")
-    endpoints = {
-        operation["httpPath"]: name for name, operation in project.operations.items() if operation["httpMethod"] == "GET" and operation["httpPath"] is not None
-    }
+    allow_path_parameters = browser_manifest and not inferred
+    endpoints = defaultdict(list)
+    for name, operation in project.operations.items():
+        route = operation["httpPath"]
+        if operation["httpMethod"] == "GET" and route is not None:
+            endpoints[PATH_PARAMETER.sub("{}", route)].append(name)
+
     for path, item in sorted(spec.get("paths", {}).items()):
-        identifier = endpoints.get(path)
-        if identifier is None:
+        candidates = endpoints.get(PATH_PARAMETER.sub("{}", path), [])
+        if len(candidates) != 1:
             continue
+        (identifier,) = candidates
         operation = item.get("get", {})
         response = operation.get("responses", {}).get("200", {})
         schema = response.get("content", {}).get("application/json", {}).get("schema", {})
@@ -134,6 +214,7 @@ def public_operations(project: GeneratedProject, spec: dict[str, Any], *, browse
             path,
             identifier,
             item.get("parameters", []) + operation.get("parameters", []),
+            allow_path_parameters=allow_path_parameters,
         )
         if described is None:
             continue
@@ -143,12 +224,18 @@ def public_operations(project: GeneratedProject, spec: dict[str, Any], *, browse
     return selected
 
 
-def pagination_fields(operation, spec, schema):
-    """Identify an unambiguous optional cursor and collection continuation from inferred schema evidence."""
+def pagination_fields(operation: PublicOperation, spec: dict[str, Any], schema: dict[str, Any]) -> tuple[Parameter, str] | None:
+    """Identify an optional query cursor and collection continuation when both are unambiguous.
+
+    Args:
+        operation: Generated public read with verified operation arguments.
+        spec: Source OpenAPI document, used to resolve response references.
+        schema: Schema for the operation's JSON response.
+    """
     if len(operation.parameters) != 1:
         return None
     parameter = operation.parameters[0]
-    if parameter.required or parameter.type != "string" or not CURSOR_ARGUMENT.fullmatch(parameter.wire):
+    if parameter.location != "query" or parameter.required or parameter.type != "string" or not CURSOR_ARGUMENT.fullmatch(parameter.wire):
         return None
     if not isinstance(schema, dict):
         return None
@@ -199,7 +286,7 @@ def render_method(operation: PublicOperation) -> str:
     if required_first:
         docstring.extend(["", "Args:"])
         for parameter in required_first:
-            detail = parameter.description or f"Value for the `{parameter.wire}` query parameter."
+            detail = parameter.description or f"Value for the `{parameter.wire}` {parameter.location} parameter."
             if not parameter.required:
                 detail += " Omit to leave this parameter out of the request."
             docstring.append(f"    {parameter.python}: {detail}")
@@ -219,7 +306,7 @@ def render_parameter(parameter: Parameter, *, scalar_types: Mapping[str, str] = 
     """Declare one scalar argument, preserving omission for optional values.
 
     Args:
-        parameter: Verified mapping from an API query parameter to its Python argument.
+        parameter: Verified mapping from an API path or query parameter to its Python argument.
         scalar_types: Python annotation text keyed by OpenAPI scalar type.
     """
     annotation = scalar_types[parameter.type]

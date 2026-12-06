@@ -324,3 +324,19 @@ the API replaces its records in memory and the test blocks Playwright startup.
 Each installed caller must send one verified HTTPS request to the API and return
 the current records in order. The API log identifies a request or authorization
 failure. All server state and the private profile are disposable.
+
+The OpenAPI case publishes the API's base URL from the app. The browser
+records a normal GET on the sibling API and captures the published definition.
+Generation matches that operation to the observed host and route. For a
+published GET with scalar path and query parameters, the generated Python
+and CLI methods pass the verified arguments to OpenAPI Python Client. Its
+request builder formats the path and encodes the query. The client rejects
+empty and dot path segments before they can change the intended route. The
+saved-session transport applies the profile's cookies to the recorded API
+host.
+
+The REST test changes the collection ID, query value and records after login.
+The API logs the actual URL, decoded query, cookie scope and status. The test
+requires the same one-request and browser shutdown behavior as the GraphQL
+case. REST authentication uses the session cookie. The two application
+headers are required by the GraphQL fixture.
