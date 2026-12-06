@@ -73,15 +73,20 @@ for browser-captured REST and GraphQL operations. Follow
 1. **Discovery and generation.** Verify the saved manifest identifies the website
    and observed operation. Build from that manifest in a separate directory. Check
    that equivalent input preserves stable operation names, documented arguments
-   and package contents.
+   and package contents. For a published OpenAPI GET, expose required scalar path
+   arguments only when discovery identifies the API base URL and the SDK's route
+   and arguments match the definition.
 2. **Installed behavior.** Build and install the wheel in a clean environment.
-   Verify separate `login` and read commands. Use disposable HTTPS fixtures for
-   REST and GraphQL, including a separate API origin. Complete login without
-   visiting the recorded read view. After Chrome closes, run the CLI and Python
-   in separate processes with Playwright startup blocked. Require the expected
-   result and one matching authenticated request per process. Verify cookie
-   scope and response cookie renewal in a later process. Check missing data and expired sessions
-   separately.
+   Verify separate `login` and read commands. Complete login without visiting the
+   recorded read view. After Chrome closes, run the CLI and Python in separate
+   processes with Playwright startup blocked. Require the expected result and one
+   matching authenticated request per process. Run the [tests with separate
+   HTTPS hosts](tests/README.md#verify-saved-rest-and-graphql-reads-across-hosts).
+   Verify that the API receives the shared session cookie and that the host-only
+   cookie stays on the sign-in host. Verify the REST path and query values and
+   both GraphQL application headers. Reject empty and dot path values before any
+   request. Verify cookie renewal in a later process. Check missing data and
+   expired sessions separately.
 3. **Request routing and test diagnostics.** Keep the saved-session connection
    choice explicit in the GraphQL client. Verify that caller-managed connections
    still bypass the private profile and that discovery only accepts its fixed
@@ -98,55 +103,3 @@ for browser-captured REST and GraphQL operations. Follow
    standards checker and full relevant Docker suite, and report live service
    evidence separately from fixture results. Include tested commits and
    remaining limits in the review or handoff.
-
-## Verify saved GraphQL reads across sibling hosts
-
-1. Extend the synthetic header-protected test to serve its sign-in app at
-   `app.fixture.test` and its API at `api.fixture.test`. Docker maps both names
-   to loopback, and the fixture certificate covers both. The app owns sign-in,
-   the parent-domain session cookie and the host-only control cookie. The API
-   owns current records and the request log used to verify the generated client.
-2. Capture the operation in Chromium and install the generated wheel in a
-   separate environment. Complete installed login without visiting the read
-   view. Verify Chrome exits, block Playwright startup and change the API's
-   records in memory. For each installed interface require one HTTPS POST with
-   both recorded headers, the current session cookie, no app-only cookie and
-   the fresh records in server order. Check the existing cookie and header
-   scope tests alongside both installed cases.
-3. Run those two cases through Docker for pull requests to `main`, merge queue
-   candidates and pushes to `main`. Keep the contributor standards check on
-   proposed changes. Use the same test command in CI and locally. A build,
-   sign-in or assertion failure fails the job. To investigate, rerun the
-   focused command and inspect the first failure before rerunning CI.
-4. Run the full Docker suite and contributor checker before pushing. Verify
-   both checks at the pull request head. Require the installed test on
-   `main` once GitHub reports it on the pull request and preserve existing
-   protection settings. The first push run follows the merge.
-
-## Verify saved OpenAPI reads across sibling hosts
-
-1. Reuse the two loopback HTTPS servers and the app's cookie setup. Publish an
-   OpenAPI definition from the app that names the separate API and its path
-   prefix. The API owns the ordered records and request log. Have the browser
-   visit the records view to make a credentialed GET with path and query
-   arguments, then record the definition before ending discovery.
-2. Generate from the discovery manifest, build the wheel and install it in a
-   clean environment. Run installed login with the recorded sign-in URL and
-   confirm Chrome exits. Block Playwright startup before running the installed
-   Python and CLI interfaces with new operation arguments and no URL flags.
-   Require exactly one API GET in each case. Compare the host, path, decoded
-   query, shared session cookie, absence of the app-only cookie, and current
-   records in server order. Keep GraphQL's header checks on the GraphQL tests.
-3. The published definition reaches generation, but the saved-session entry
-   points reject operations with path parameters. Extend the generated
-   interface for captured, published GETs with required scalar path
-   parameters. OpenAPI Python Client still builds the URL, encodes the
-   query and parses the response. Only expose a read when the generated
-   method arguments can be matched to the definition. Reject empty and dot
-   path segments before the HTTP client can normalize the URL. Keep the
-   preceding checkout as the failing comparison and rerun both installed
-   cases after the change.
-4. Run both REST and both GraphQL cases in the existing required check.
-   Preserve its name, triggers and branch protection. Run the focused tests,
-   contributor checker and full Docker suite before pushing. Confirm both
-   required checks pass on the final head of PR #43.

@@ -42,6 +42,7 @@ Paths below are relative to `src/website_client/`.
 | `operation_contracts.py`, `operation_requests.py` | Parse operation/variable contracts and preserve captured request methods and URL parameter conventions. |
 | `operation_generation.py`, `operation_runtime.py` | Generate callable methods without a schema; send bounded requests and enforce variable constraints and write permission. |
 | `generation.py`, `templates/` | Run the upstream code generators and package their output with endpoint commands and authentication support. |
+| `public_generation.py`, `public_cli.py`, `public_runtime.py` | Map supported OpenAPI reads to saved-session methods and commands, then call the SDK with scoped session cookies. |
 | `client_cli.py`, `session_http.py` | Supply the generated client's command interface and browser-authenticated HTTP transport. |
 
 Project code is Python. Poetry manages dependencies and builds. Generated packages
@@ -122,7 +123,10 @@ During sign-in, `LoginCapture` admits eligible same-origin GET requests. If a re
 
 The login milestone uses a fresh temporary browser. The recorder attaches before its first navigation. On confirmation it supplies sanitized, same-origin HTTP exchanges to har2sdk for offline inference. The publisher gives an eligible JSON GET to OpenAPI Python Client, which owns query serialization and response models. The public `Client` method calls that generated operation. Its CLI adapter selects the method from the command name. Endpoint flags supply only method arguments, including a query argument named `operation`. An interrupted login leaves the initial package available.
 
-The website owns account records and session validity. The local runtime profile holds only the selected origin's authorization from the user's explicit sign-in. It lives outside the package. A new consumer process opens a Playwright API request context using that profile. Playwright supplies decoded response bytes. The shared HTTP response builder removes transfer encoding, content encoding and the original wire length before handing those bytes to the SDK. The transport restricts the destination, applies TLS verification, and serializes updates to the local session state. An authentication rejection ends the call. The caller signs in again explicitly.
+The installed read uses the [saved-session transport](#saved-sessions-for-captured-reads)
+after Chrome closes. It bounds the decoded response size and removes the original
+`Transfer-Encoding`, `Content-Encoding` and `Content-Length` headers before passing
+the decoded body to the SDK.
 
 ## Failure and recovery
 
@@ -141,9 +145,10 @@ files and `&&` when each command must succeed before the next starts. Runnable
 examples and recovery steps belong in the [pipeline guide](docs/discovery-pipeline.md).
 
 Unit tests exercise parsing and policies. Docker installs the built wheel and
-checks browser login, discovery, command chaining and both generated client types
-against a local HTTPS fixture. Compatibility with a real service requires its
-own verification.
+checks browser login, discovery and command chaining. The [installed read
+tests](tests/README.md#verify-saved-rest-and-graphql-reads-across-hosts) verify
+cookie scope and direct requests to a separate HTTPS API host. Compatibility
+with a real service requires its own verification.
 
 ## Bounded pagination after login
 
@@ -282,61 +287,35 @@ The Chrome connection maps failed control commands to fixed, safe reasons.
 The installed handoff can report the command and reason before Python sends
 the API request. It does not retain or print the underlying browser diagnostic.
 
-## Saved request headers for captured reads
+## Saved sessions for captured reads
 
-Browser discovery writes the starting sign-in URL into the report at export.
-The recorder gets the API endpoint from the observed request. The website owns
-the session, including the headers it sends during sign-in. During explicit
-login, Chrome observes supported headers on ordinary requests from the
-recorded website to the recorded API endpoint. It closes after the user
-confirms sign-in.
+Browser discovery records the starting sign-in URL and the evidence used to
+select an API. The installed client uses the sign-in URL to open Chrome and
+the selected service address to send reads. These addresses can have different
+hosts. Imports without a recorded sign-in URL take an explicit address and
+runtime credentials.
 
-Generation uses the sign-in URL for Chrome and the selected service address for
-reads. The installed client looks up the profile by sign-in origin. Request
-builders and response models remain owned by the selected SDK generator. The
-runtime sends requests over HTTPS to the selected address, without redirect
-or retry. Imports without browser sign-in provenance take an explicit address
-and runtime credentials.
+For a published OpenAPI definition with a recorded API base URL, generation
+can expose a GET that returns a JSON object. It looks for a single matching
+SDK route and verifies that the SDK arguments map to the definition's scalar
+query inputs and required scalar path inputs. OpenAPI Python Client builds the
+path and query, encodes the values and parses the response. The saved-session
+runtime rejects empty, `.` and `..` path values before sending a request.
 
-The saved-session runtime loads the profile into an HTTPX cookie jar and sends
-the request directly. The jar checks host, path, Secure and expiration rules
-and applies the server's cookie updates. A successful read saves the renewed
-cookies under the existing profile lock, preserving other profile state.
+During installed login, the website issues cookies. For saved GraphQL reads,
+Chrome also observes supported application headers on ordinary requests to the
+recorded endpoint. When the user confirms sign-in, the profile store saves the
+scoped state atomically outside the package, keyed by the sign-in origin.
+Chrome then closes.
 
-The profile store writes the observed values and scoped cookies atomically,
-outside the generated package. The read transport can use saved headers only
-for the recorded HTTPS endpoint. Cookie domain matching remains independent of
-header scope. A caller-provided endpoint or transport does not use the saved
-headers. The API owns the current records and decides whether the session is
-valid. Each read attempts the request once without following redirects. A
-rejected or expired session requires another explicit login.
+The runtime uses HTTPX to send one verified HTTPS request without following
+redirects or retrying. Its cookie jar checks host, path, Secure and expiration
+rules. A shared parent-domain cookie can reach the API, while a host-only cookie
+goes only to its issuing host. Saved GraphQL headers go only to the recorded
+HTTPS endpoint. An explicit GraphQL endpoint or transport supplies its own
+authorization.
 
-## Installed read test across hosts
-
-Docker resolves `app.fixture.test` and `api.fixture.test` to container loopback.
-The test creates a temporary certificate for both names. The app issues a session
-cookie for their shared parent domain and a control cookie for the app host only.
-The API records the actual request host, cookie scope, headers and result.
-
-The test captures a GraphQL operation and installs the generated wheel. Installed
-login saves a private profile from the app's landing request. Once Chrome exits,
-the API replaces its records in memory and the test blocks Playwright startup.
-Each installed caller must send one verified HTTPS request to the API and return
-the current records in order. The API log identifies a request or authorization
-failure. All server state and the private profile are disposable.
-
-The OpenAPI case publishes the API's base URL from the app. The browser
-records a normal GET on the sibling API and captures the published definition.
-Generation matches that operation to the observed host and route. For a
-published GET with scalar path and query parameters, the generated Python
-and CLI methods pass the verified arguments to OpenAPI Python Client. Its
-request builder formats the path and encodes the query. The client rejects
-empty and dot path segments before they can change the intended route. The
-saved-session transport applies the profile's cookies to the recorded API
-host.
-
-The REST test changes the collection ID, query value and records after login.
-The API logs the actual URL, decoded query, cookie scope and status. The test
-requires the same one-request and browser shutdown behavior as the GraphQL
-case. REST authentication uses the session cookie. The two application
-headers are required by the GraphQL fixture.
+The API owns the current records and decides whether the session is valid. A
+successful read saves renewed cookies under the profile lock and preserves other
+profile state. If the API rejects the session, the caller runs installed login
+again.
