@@ -1,11 +1,11 @@
 """Immutable domain records; version 1 JSON is validated at both boundaries."""
 
-from dataclasses import MISSING, dataclass, field, fields, replace
+from dataclasses import MISSING, Field, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from enum import StrEnum
 from functools import cache
 from types import UnionType
-from typing import ClassVar, get_args, get_origin, get_type_hints
+from typing import Any, ClassVar, Self, cast, get_args, get_origin, get_type_hints
 
 from ..browser import BrowserError
 from .model import FORMAT, MAX_ARTIFACT_BYTES, PRODUCER, VERSION, endpoint_url, sha256
@@ -56,19 +56,35 @@ class Stage(StrEnum):
     NORMALIZED = "normalized"
 
 
-def json_field(name, *, default=MISSING, omit_none=False):
-    """Declare a dataclass field with its JSON key and optional omission rule."""
+def json_field(name: str, *, default: object = MISSING, omit_none: bool = False) -> Field:
+    """Declare a dataclass field with its public JSON key.
+
+    Args:
+        name: Key to use when reading or writing the field as JSON.
+        default: Value for an omitted field. The dataclass sentinel means the
+            constructor requires a value.
+        omit_none: Skip writing this key if its value is None.
+    """
     return field(default=default, metadata={"json": name, "omit_none": omit_none})
 
 
 @cache
-def record_types(cls):
-    """Resolve and cache record annotations used for recursive runtime type checks."""
+def record_types(cls: type["Record"]) -> dict[str, Any]:
+    """Return a cached mapping from record field name to its resolved annotation.
+
+    Args:
+        cls: Dataclass that declares the record's types.
+    """
     return get_type_hints(cls)
 
 
-def matches(value, expected):
-    """Dataclass annotations alone do not enforce types or freeze nested lists."""
+def matches(value: object, expected: object) -> bool:
+    """Require exact runtime types, recursively checking immutable tuples and optional fields.
+
+    Args:
+        value: Value passed to the record constructor.
+        expected: Resolved runtime annotation from the record declaration.
+    """
     if get_origin(expected) is UnionType:
         return any(matches(value, option) for option in get_args(expected))
     if get_origin(expected) is tuple:
@@ -76,8 +92,16 @@ def matches(value, expected):
     return type(value) is expected
 
 
-def encode(value):
-    """Convert nested records, enums and tuples into their JSON-compatible values."""
+def encode(value: object) -> object:
+    """Convert a record value to an equivalent JSON-compatible value.
+
+    Args:
+        value: Scalar, nested record, enum or tuple already held by the record.
+
+    Returns:
+        Scalars pass through. Records become dictionaries, enums become their
+        string values and tuples become lists.
+    """
     if isinstance(value, Record):
         return value.to_dict()
     if isinstance(value, StrEnum):
@@ -87,8 +111,17 @@ def encode(value):
     return value
 
 
-def decode(value, expected):
-    """Rebuild annotated tuples, records and enums from validated JSON values."""
+def decode(value: Any, expected: object) -> object:
+    """Rebuild a record field from JSON that already passed schema validation.
+
+    Args:
+        value: Decoded JSON value from one validated field.
+        expected: The record field's resolved Python annotation.
+
+    Returns:
+        The value in the annotated Python form, including None for an optional
+        field with a JSON null.
+    """
     if get_origin(expected) is UnionType:
         if value is None and type(None) in get_args(expected):
             return None
@@ -103,10 +136,12 @@ def decode(value, expected):
 
 
 class Record:
+    """Read and write dataclass fields according to their names and JSON metadata."""
+
     __slots__ = ()
     SCHEMA: ClassVar[str]
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """Enforce exact annotated types and validate the serialized record against its schema."""
         for member in fields(self):
             if not matches(getattr(self, member.name), record_types(type(self))[member.name]):
@@ -114,26 +149,44 @@ class Record:
         self.validate_json(self.to_dict())
 
     @classmethod
-    def validate_json(cls, value):
-        """Validate either the complete manifest or this record type's schema fragment."""
+    def validate_json(cls, value: object) -> None:
+        """Validate against the complete manifest schema or this record's part of it.
+
+        Args:
+            value: Decoded JSON data for the record.
+
+        Raises:
+            BrowserError: The data fails the applicable schema or checks.
+        """
         if cls.SCHEMA == "":
             validate_bundle(value)
         else:
             validate_record(cls.SCHEMA, value)
 
     @classmethod
-    def from_dict(cls, value):
-        """Validate JSON and construct a typed record using field aliases and recursive decoding."""
+    def from_dict(cls, value: object) -> Self:
+        """Validate decoded JSON and construct a record with typed field values.
+
+        Args:
+            value: Candidate JSON mapping keyed by the public field names.
+
+        Raises:
+            BrowserError: The input or a decoded field fails validation.
+        """
         cls.validate_json(value)
+        document = cast(dict[str, Any], value)
         values = {}
         for member in fields(cls):
             name = member.metadata.get("json", member.name)
-            if name in value:
-                values[member.name] = decode(value[name], record_types(cls)[member.name])
+            if name in document:
+                values[member.name] = decode(document[name], record_types(cls)[member.name])
         return cls(**values)
 
-    def to_dict(self):
-        """Serialize declared fields under their JSON names, honoring optional None omission."""
+    def to_dict(self) -> dict[str, Any]:
+        """Return a new mapping of public JSON field names to JSON-compatible values.
+
+        Fields marked with omit_none are absent when their value is None.
+        """
         result = {}
         for member in fields(self):
             value = getattr(self, member.name)
@@ -165,6 +218,7 @@ class Provenance(Record):
 @dataclass(frozen=True, slots=True)
 class Artifact(Record):
     SCHEMA = "#/$defs/artifact"
+    _MAX_CONTENT_BYTES: ClassVar[int] = MAX_ARTIFACT_BYTES
     id: str
     name: str
     kind: Kind
@@ -183,8 +237,20 @@ class Artifact(Record):
         locations: tuple[str, ...] = (),
         derived_from: tuple[str, ...] = (),
         producer: Producer | None = None,
-    ):
-        """Build content-derived identifiers and sorted, deduplicated provenance for a new artifact."""
+        default_producer: Producer = DEFAULT_PRODUCER,
+    ) -> Self:
+        """Build a stored document with content hashes and sorted source references.
+
+        Args:
+            name: Filename to use for the stored document.
+            kind: Category of the document, such as a schema or report.
+            content: Exact text of the document.
+            source: How the document was obtained.
+            locations: URLs associated with the document.
+            derived_from: IDs of other manifest documents that supplied its contents.
+            producer: Tool that supplied the document, when known.
+            default_producer: Tool to record when producer is None.
+        """
         if type(kind) is not Kind:
             raise BrowserError("Artifact kind must be a Kind value.")
         if type(name) is not str or type(content) is not str:
@@ -193,7 +259,7 @@ class Artifact(Record):
             source,
             locations,
             derived_from,
-            (producer if producer is not None else DEFAULT_PRODUCER,),
+            (producer if producer is not None else default_producer,),
         )
         provenance = replace(
             provenance,
@@ -209,10 +275,10 @@ class Artifact(Record):
             provenance,
         )
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """Validate record structure, UTF-8 content size and the recorded content digest."""
         Record.__post_init__(self)
-        if len(self.content.encode("utf-8")) > MAX_ARTIFACT_BYTES:
+        if len(self.content.encode("utf-8")) > self._MAX_CONTENT_BYTES:
             raise BrowserError("Artifact exceeds the 32 MiB limit.")
         if sha256(self.content) != self.sha256:
             raise BrowserError("Artifact hash mismatch; no generation was performed.")
@@ -242,13 +308,26 @@ class Service(Record):
         operations: tuple[str, ...] = (),
         confidence: Confidence = Confidence.EXTERNAL,
         identifier: str | None = None,
-    ):
-        """Canonicalize the endpoint, derive a default ID and deduplicate operation references."""
+        *,
+        service_id_hex_characters: int = SERVICE_ID_HEX_CHARACTERS,
+    ) -> Self:
+        """Build a canonical service record with operation references in first-seen order.
+
+        Args:
+            protocol: API protocol that owns the endpoint.
+            endpoint: HTTPS API address to canonicalize.
+            schema: ID of the schema document, if available.
+            operations: IDs of operation documents assigned to this endpoint.
+            confidence: Source of the observed or declared API definition.
+            identifier: Explicit service ID. Omit to derive one from the endpoint and protocol.
+            service_id_hex_characters: Number of hash characters in a derived ID.
+                Use the default for service IDs that must match other manifests.
+        """
         if type(protocol) is not Protocol:
             raise BrowserError("Service protocol must be a Protocol value.")
         endpoint = endpoint_url(endpoint)
         target = cls(
-            identifier if identifier is not None else "service-" + sha256(protocol.value + "\0" + endpoint)[:SERVICE_ID_HEX_CHARACTERS],
+            identifier if identifier is not None else "service-" + sha256(protocol.value + "\0" + endpoint)[:service_id_hex_characters],
             protocol,
             endpoint,
             schema,
@@ -257,7 +336,7 @@ class Service(Record):
         )
         return replace(target, operation_artifacts=tuple(dict.fromkeys(operations)))
 
-    def without_normalization(self):
+    def without_normalization(self) -> Self:
         """Restore the source schema reference and clear derived normalization results."""
         return replace(
             self,
@@ -269,7 +348,7 @@ class Service(Record):
             operation_names=None,
         )
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """Validate the record and require its stored endpoint to already be canonical HTTPS."""
         Record.__post_init__(self)
         if endpoint_url(self.endpoint) != self.endpoint:
@@ -295,6 +374,8 @@ class Normalization(Record):
 @dataclass(frozen=True, slots=True)
 class Manifest(Record):
     SCHEMA = ""
+    _FORMAT_NAME: ClassVar[str] = FORMAT
+    _FORMAT_VERSION: ClassVar[int] = VERSION
     format: str
     version: int
     stage: Stage
@@ -314,13 +395,23 @@ class Manifest(Record):
         *,
         created_at: str | None = None,
         source_bundles: tuple[SourceBundle, ...] | None = None,
-    ):
-        """Build a discovery-stage manifest with default producer and UTC creation time when omitted."""
+        default_producer: Producer = DEFAULT_PRODUCER,
+    ) -> Self:
+        """Build a discovery-stage manifest with the current format name and version.
+
+        Args:
+            artifacts: Stored documents and their source details.
+            services: API endpoints and the document IDs assigned to them.
+            producer: Tool that supplied the manifest, when known.
+            created_at: Creation time with timezone. Omit to use the current UTC time.
+            source_bundles: Source manifest digests, tools and creation times.
+            default_producer: Tool to record when producer is None.
+        """
         return cls(
-            FORMAT,
-            VERSION,
+            cls._FORMAT_NAME,
+            cls._FORMAT_VERSION,
             Stage.DISCOVERY,
-            producer if producer is not None else DEFAULT_PRODUCER,
+            producer if producer is not None else default_producer,
             created_at if created_at is not None else datetime.now(timezone.utc).isoformat(),
             artifacts,
             services,
