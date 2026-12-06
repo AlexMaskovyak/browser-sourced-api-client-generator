@@ -1,7 +1,10 @@
+"""Verify browser selection, terminal confirmation and owned resource cleanup."""
+
 import io
 import signal
 import subprocess
 import sys
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -21,31 +24,42 @@ from website_client.cli import main
         "https:///missing",
     ],
 )
-def test_rejects_unsafe_url(url):
-    """The origin parser rejects insecure schemes, embedded credentials and malformed addresses."""
+def test_rejects_unsafe_url(url: str) -> None:
+    """The origin parser rejects insecure schemes, embedded credentials and malformed addresses.
+
+    Args:
+        url: Synthetic address with one disallowed or malformed component.
+    """
     with pytest.raises(BrowserError):
         origin(url)
 
 
-def test_origin_normalized():
-    """Host case, paths, and the default HTTPS port resolve to the same origin."""
+def test_origin_normalized() -> None:
+    """Host case, paths and the default HTTPS port resolve to one HTTPS origin."""
+    expected_origin = ("example.test", 443)
+
     uppercase_host_origin = origin("https://EXAMPLE.test/app")
     explicit_port_origin = origin("https://example.test:443/other")
 
-    assert uppercase_host_origin == explicit_port_origin
+    assert uppercase_host_origin == expected_origin
+    assert explicit_port_origin == expected_origin
 
 
-def test_missing_browser_is_clear(monkeypatch):
-    """A missing Chrome executable tells the caller how to supply a browser."""
+def test_missing_browser_is_clear(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing Chrome executable tells the caller how to supply a browser.
+
+    Args:
+        monkeypatch: Replaces executable lookup so no installed browser can satisfy it.
+    """
     monkeypatch.setattr("website_client.browser.shutil.which", lambda _: None)
 
     with pytest.raises(BrowserError) as error:
         find_browser("chrome")
 
-    assert str(error.value) == ("Browser not found. Install Chrome or Chromium, or supply --browser-path.")
+    assert str(error.value) == "Browser not found. Install Chrome or Chromium, or supply --browser-path."
 
 
-def test_unknown_browser_is_rejected():
+def test_unknown_browser_is_rejected() -> None:
     """An unsupported browser name reports the two supported choices."""
     with pytest.raises(BrowserError) as error:
         find_browser("other")
@@ -53,15 +67,15 @@ def test_unknown_browser_is_rejected():
     assert str(error.value) == "Choose chrome or chromium."
 
 
-def test_relative_browser_path_is_rejected():
+def test_relative_browser_path_is_rejected() -> None:
     """An explicit relative path cannot select the browser executable."""
     with pytest.raises(BrowserError) as error:
         find_browser("chrome", "relative-browser")
 
-    assert str(error.value) == ("The --browser-path must name an existing executable using its absolute path.")
+    assert str(error.value) == "The --browser-path must name an existing executable using its absolute path."
 
 
-def test_playwright_control_request_returns_protocol_result():
+def test_playwright_control_request_returns_protocol_result() -> None:
     """A successful control request returns the protocol result unchanged."""
     protocol = Mock()
     connection = Connection(Mock(), protocol)
@@ -74,7 +88,7 @@ def test_playwright_control_request_returns_protocol_result():
     protocol.send.assert_called_once_with("Page.getFrameTree", {})
 
 
-def test_playwright_control_errors_do_not_echo_private_diagnostics():
+def test_playwright_control_errors_do_not_echo_private_diagnostics() -> None:
     """A failed control request replaces private diagnostics with a bounded message."""
     protocol = Mock()
     connection = Connection(Mock(), protocol)
@@ -87,36 +101,42 @@ def test_playwright_control_errors_do_not_echo_private_diagnostics():
     assert repr(connection) == "<BrowserConnection private>"
 
 
-def test_playwright_events_are_forwarded_and_detached():
+def test_playwright_events_are_forwarded_and_detached() -> None:
     """Protocol events reach the listener, polling advances the page, and closing detaches it."""
     page = Mock()
     protocol = Mock()
     connection = Connection(page, protocol)
-    connection.on_event = Mock()
-    listener = protocol.on.call_args_list[0].args[1]
-    listener({"requestId": "1"})
+    consumer = Mock()
+    connection.on_event = consumer
+    handlers = {name: handler for name, handler in (call.args for call in protocol.on.call_args_list)}
+    event_name = "Network.requestWillBeSent"
+    request_metadata = {"requestId": "1"}
 
-    connection.on_event.assert_called_once_with("Network.requestWillBeSent", {"requestId": "1"})
-
+    handlers[event_name](request_metadata)
     connection.pump(timeout=0.2)
-
-    page.wait_for_timeout.assert_called_once_with(200)
-
     connection.close()
 
+    consumer.assert_called_once_with(event_name, request_metadata)
+    page.wait_for_timeout.assert_called_once_with(200)
     protocol.detach.assert_called_once()
     assert connection.on_event is None
 
 
 class Terminal(io.StringIO):
-    def isatty(self):
+    """An in-memory stream that reports itself as interactive."""
+
+    def isatty(self) -> bool:
         """Report an interactive terminal so confirmation can consume the supplied input."""
         return True
 
 
 @pytest.fixture
-def readable_terminal(monkeypatch):
-    """Make POSIX input immediately readable without requiring a real terminal file."""
+def readable_terminal(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Make POSIX input immediately readable without requiring a real terminal file.
+
+    Args:
+        monkeypatch: Installs a selector that always reports terminal input ready.
+    """
     terminal_selector = Mock()
     terminal_selector.__enter__ = Mock(return_value=terminal_selector)
     terminal_selector.__exit__ = Mock(return_value=False)
@@ -129,8 +149,13 @@ def readable_terminal(monkeypatch):
 
 
 @pytest.fixture
-def session(monkeypatch, readable_terminal):
-    """Provide a live same-origin page, protocol adapter and readable terminal for confirmation."""
+def session(monkeypatch: pytest.MonkeyPatch, readable_terminal: Mock) -> BrowserSession:
+    """Provide a live same-origin page, protocol adapter and readable terminal for confirmation.
+
+    Args:
+        monkeypatch: Replaces executable lookup and hides the synthetic password field.
+        readable_terminal: Selector fixture installed before the browser session is supplied.
+    """
     monkeypatch.setattr("website_client.browser.find_browser", lambda *_a: "/browser")
     browser_session = BrowserSession("https://example.test/app")
     browser_session._page = Mock()
@@ -144,29 +169,45 @@ def session(monkeypatch, readable_terminal):
     return browser_session
 
 
-def test_confirmation_reports_uncertainty(session):
-    """User confirmation marks the session ready without claiming API verification or exposing its host."""
-    result = session.confirm_login(Terminal("\n"), io.StringIO())
+def test_confirmation_reports_uncertainty(session: BrowserSession) -> None:
+    """User confirmation marks the session ready without claiming API verification or exposing its host.
 
-    assert result == {
+    Args:
+        session: Temporary browser session with a synthetic page and protocol connection.
+    """
+    expected_confirmation = {
         "sessionReady": True,
         "authentication": "user-confirmed",
         "apiVerified": False,
     }
+
+    result = session.confirm_login(Terminal("\n"), io.StringIO())
+
+    assert result == expected_confirmation
     assert "example.test" not in repr(session)
 
 
-def test_confirmation_reads_current_frame_when_cached_url_is_stale(session):
-    """Login confirmation checks the current frame and accepts a ready same-origin page."""
+def test_confirmation_reads_current_frame_when_cached_url_is_stale(session: BrowserSession) -> None:
+    """Login confirmation checks the current frame and accepts a ready same-origin page.
+
+    Args:
+        session: Temporary browser session with a synthetic page and protocol connection.
+    """
     session._page.url = "https://example.test/mfa"
+
     confirmation = session.confirm_login(Terminal("\n"), io.StringIO())
 
     assert confirmation["sessionReady"] is True
     session._connection.call.assert_called_with("Page.getFrameTree")
 
 
-def test_confirmation_rejects_visible_password(session, monkeypatch):
-    """A visible password field prevents confirmation on the requested origin."""
+def test_confirmation_rejects_visible_password(session: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A visible password field prevents confirmation on the requested origin.
+
+    Args:
+        session: Temporary browser session with a synthetic page and protocol connection.
+        monkeypatch: Makes the password field appear visible on the signed-in origin.
+    """
     monkeypatch.setattr(session, "_password_visible", lambda: True)
 
     with pytest.raises(BrowserError) as error:
@@ -186,8 +227,13 @@ def test_confirmation_rejects_visible_password(session, monkeypatch):
         "https://sso.test/app",
     ],
 )
-def test_confirmation_rejects_unfinished_navigation(session, current_url):
-    """A login route or another origin cannot confirm login to the requested site."""
+def test_confirmation_rejects_unfinished_navigation(session: BrowserSession, current_url: str) -> None:
+    """A login route or another origin cannot confirm login to the requested site.
+
+    Args:
+        session: Temporary browser session with a synthetic page and protocol connection.
+        current_url: Actual frame address that represents unfinished sign-in.
+    """
     session._connection.call.return_value = {"frameTree": {"frame": {"url": current_url}}}
 
     with pytest.raises(BrowserError) as error:
@@ -196,8 +242,12 @@ def test_confirmation_rejects_unfinished_navigation(session, current_url):
     assert str(error.value) == ("Login is not complete. Sign in and return to the requested website before confirming.")
 
 
-def test_confirmation_rejects_closed_browser(session):
-    """A closed page reports browser closure before accepting terminal confirmation."""
+def test_confirmation_rejects_closed_browser(session: BrowserSession) -> None:
+    """A closed page reports browser closure before accepting terminal confirmation.
+
+    Args:
+        session: Temporary browser session with a synthetic page and protocol connection.
+    """
     session._page.is_closed.return_value = True
 
     with pytest.raises(BrowserError) as error:
@@ -206,8 +256,12 @@ def test_confirmation_rejects_closed_browser(session):
     assert str(error.value) == ("The login browser closed. Start a fresh command to retry.")
 
 
-def test_confirmation_preserves_cancellation(session):
-    """Signal cancellation raises KeyboardInterrupt rather than a browser error."""
+def test_confirmation_preserves_cancellation(session: BrowserSession) -> None:
+    """Signal cancellation raises KeyboardInterrupt rather than a browser error.
+
+    Args:
+        session: Temporary browser session with a synthetic page and protocol connection.
+    """
     session._cancelled = True
 
     with pytest.raises(KeyboardInterrupt):
@@ -216,16 +270,24 @@ def test_confirmation_preserves_cancellation(session):
     session._connection.call.assert_not_called()
 
 
-def test_confirmation_rejects_terminal_closure(session):
-    """An interactive terminal at EOF cannot silently confirm sign-in."""
+def test_confirmation_rejects_terminal_closure(session: BrowserSession) -> None:
+    """An interactive terminal at EOF cannot silently confirm sign-in.
+
+    Args:
+        session: Temporary browser session with a synthetic page and protocol connection.
+    """
     with pytest.raises(BrowserError) as error:
         session.confirm_login(Terminal(""), io.StringIO())
 
     assert str(error.value) == ("Terminal input closed. Start a fresh command to retry.")
 
 
-def test_confirmation_rejects_piped_input(session):
-    """Noninteractive input is rejected before any browser polling occurs."""
+def test_confirmation_rejects_piped_input(session: BrowserSession) -> None:
+    """Noninteractive input is rejected before any browser polling occurs.
+
+    Args:
+        session: Temporary browser session with a synthetic page and protocol connection.
+    """
     with pytest.raises(BrowserError) as error:
         session.confirm_login(io.StringIO("\n"), io.StringIO())
 
@@ -233,8 +295,13 @@ def test_confirmation_rejects_piped_input(session):
     session._connection.call.assert_not_called()
 
 
-def test_windows_confirmation_polls_until_enter(session, monkeypatch):
-    """Windows confirmation keeps polling through idle time and unrelated keys until Enter."""
+def test_windows_confirmation_polls_until_enter(session: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows confirmation keeps polling through idle time and unrelated keys until Enter.
+
+    Args:
+        session: Temporary browser session with a synthetic page and protocol connection.
+        monkeypatch: Selects the Windows code path and supplies a controlled keyboard.
+    """
     keyboard = Mock()
     keyboard.kbhit.side_effect = [False, True, True]
     keyboard.getwch.side_effect = ["x", "\r"]
@@ -253,11 +320,15 @@ def test_windows_confirmation_polls_until_enter(session, monkeypatch):
     assert output.getvalue() == "Confirm sign-in\n"
 
 
-def test_windows_confirmation_preserves_ctrl_c(session, monkeypatch):
-    """Windows Ctrl+C cancels after a frame check and browser event dispatch."""
+def test_windows_confirmation_preserves_ctrl_c(session: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows Ctrl+C cancels after a frame check and browser event dispatch.
+
+    Args:
+        session: Temporary browser session with a synthetic page and protocol connection.
+        monkeypatch: Selects the Windows code path and supplies a Ctrl+C keystroke.
+    """
     keyboard = Mock()
     keyboard.kbhit.return_value = True
-
     keyboard.getwch.return_value = "\x03"
     monkeypatch.setattr("website_client.browser.sys.platform", "win32")
     monkeypatch.setitem(sys.modules, "msvcrt", keyboard)
@@ -270,13 +341,18 @@ def test_windows_confirmation_preserves_ctrl_c(session, monkeypatch):
     keyboard.getwch.assert_called_once_with()
 
 
-def test_cleanup_runs_after_browser_failure(session):
-    """Closing still stops the driver and removes the profile when context cleanup fails."""
+def test_cleanup_runs_after_browser_failure(session: BrowserSession) -> None:
+    """Closing still stops the driver and removes the profile when context cleanup fails.
+
+    Args:
+        session: Temporary browser session with a synthetic page and protocol connection.
+    """
     context = session._context
     driver = session._playwright
     context.close.side_effect = RuntimeError("private-value")
-    session._profile = Mock()
-    profile = session._profile
+    profile = Mock()
+    session._profile = profile
+
     session.close()
 
     context.close.assert_called_once()
@@ -284,8 +360,12 @@ def test_cleanup_runs_after_browser_failure(session):
     profile.cleanup.assert_called_once()
 
 
-def test_failed_launch_cleans_profile_and_signals(monkeypatch):
-    """A failed launch hides private errors, restores SIGINT handling, and removes its profile."""
+def test_failed_launch_cleans_profile_and_signals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed launch hides private errors, restores SIGINT handling, and removes its profile.
+
+    Args:
+        monkeypatch: Forces Playwright startup to fail after the profile is created.
+    """
     monkeypatch.setattr("website_client.browser.find_browser", lambda *_a: "/browser")
     profile = Mock(name="profile")
     monkeypatch.setattr("website_client.browser.tempfile.TemporaryDirectory", lambda **_k: profile)
@@ -294,6 +374,7 @@ def test_failed_launch_cleans_profile_and_signals(monkeypatch):
         Mock(side_effect=RuntimeError("private-value")),
     )
     previous_interrupt_handler = signal.getsignal(signal.SIGINT)
+
     with pytest.raises(BrowserError) as error:
         with BrowserSession("https://example.test/app"):
             pass
@@ -303,18 +384,25 @@ def test_failed_launch_cleans_profile_and_signals(monkeypatch):
     profile.cleanup.assert_called_once()
 
 
-def test_cli_rejects_pipe_before_opening_browser(monkeypatch):
-    """Piped login input exits unsuccessfully before the browser factory can run."""
+def test_cli_rejects_pipe_before_opening_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Piped login input exits unsuccessfully before the browser factory can run.
+
+    Args:
+        tmp_path: Parent directory for the login project written before the input check.
+        monkeypatch: Supplies noninteractive input and a browser factory that cannot run.
+    """
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
     browser_session = Mock(side_effect=AssertionError("Must not launch"))
     monkeypatch.setattr("website_client.cli.BrowserSession", browser_session)
-    exit_code = main(["login", "--url", "https://example.test"])
+    output = tmp_path / "login-client"
+
+    exit_code = main(["login", "--url", "https://example.test", "--output", str(output)])
 
     assert exit_code == 1
     browser_session.assert_not_called()
 
 
-def test_login_help_explains_verification_and_data_retention():
+def test_login_help_explains_verification_and_data_retention() -> None:
     """Login help runs in a subprocess and explains verification and data retention."""
     result = subprocess.check_output([sys.executable, "-m", "website_client.cli", "login", "--help"], text=True)
 
