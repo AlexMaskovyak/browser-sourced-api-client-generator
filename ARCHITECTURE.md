@@ -43,13 +43,42 @@ flowchart TD
     Select --> Package["Generate a Python package and CLI"]
 ```
 
-| Handoff | Current behavior and owner |
-| --- | --- |
-| Browser or HAR to HTTP evidence | [Network capture](src/website_client/capture.py) pairs browser events by request ID. [Discovery](src/website_client/discovery.py) reads those exchanges or a HAR, removes sample values, retains recognized definitions and reports omissions. Its REST inference runs per origin, meaning a URL's scheme, host and port. |
-| Source files and definitions to evidence | [Frontend inspection](src/website_client/contracts.py) records form declarations and supported literal GraphQL documents. Computed URLs and general JavaScript HTTP calls remain outside its coverage. [Local import](src/website_client/pipeline.py) reads supplied OpenAPI and GraphQL files. |
-| Evidence to service | [Capture export](src/website_client/bundle_capture.py) stores documents, reports, endpoint associations and hashes. The [merger](src/website_client/discovery_manifest/merging.py) combines matching service evidence. [Normalization](src/website_client/normalization.py) validates the definitions and assigns `ready`, `review_required` or `blocked`. A source-only operation with no confirmed endpoint stays unassigned. |
-| Service to package | [Generation](src/website_client/pipeline.py) selects one service and reports source hashes in `generation.json`. OpenAPI Python Client owns REST serialization and response models. Ariadne Codegen owns schema-backed GraphQL generation. The project's operation-document generator handles supported GraphQL without a schema. |
-| Package to API | The installed runtime uses standard HTTP. On a [saved-session read](#saved-sessions-for-captured-reads), the installed `login` command saves private session state outside the package. Python and CLI send a direct HTTPS request after Chrome closes. The API returns the current response. |
+### Collect the request evidence
+
+[Network capture](src/website_client/capture.py) pairs browser events by
+request ID. [Discovery](src/website_client/discovery.py) reads those exchanges
+or a HAR, removes sample values, retains recognized definitions and reports
+omissions. It infers REST separately by origin, meaning the URL's scheme,
+host and port.
+
+[Frontend inspection](src/website_client/contracts.py) records form
+declarations and supported literal GraphQL documents. Computed URLs and
+general JavaScript HTTP calls remain outside its coverage.
+[Local import](src/website_client/pipeline.py) reads supplied OpenAPI and
+GraphQL files.
+
+### Associate evidence with a service
+
+[Capture export](src/website_client/bundle_capture.py) stores documents,
+reports, endpoint associations and hashes. The
+[merger](src/website_client/discovery_manifest/merging.py) combines matching
+service evidence. [Normalization](src/website_client/normalization.py)
+validates definitions and assigns `ready`, `review_required` or `blocked`.
+A source-only operation with no confirmed endpoint stays unassigned.
+
+### Generate a package and send a request
+
+[Generation](src/website_client/pipeline.py) selects one service and reports
+source hashes in `generation.json`. OpenAPI Python Client owns REST
+serialization and response models. Ariadne Codegen owns schema-backed
+GraphQL generation. The project's operation-document generator handles
+supported GraphQL without a schema.
+
+The installed runtime uses standard HTTP. On a
+[saved-session read](#saved-sessions-for-captured-reads), the installed
+`login` command saves private session state outside the package. Python and
+CLI send a direct HTTPS request after Chrome closes. The API returns the
+current response.
 
 The diagram follows the portable `discover` and `import` workflows. The
 separate generator `login` workflow packages a login client before Chrome
@@ -81,13 +110,38 @@ flowchart TD
     Manifest --> Package["Generate a client for a selected service"]
 ```
 
-| Stage | Owner and proposed boundary |
-| --- | --- |
-| Read private inputs | The operator owns raw captures, scripts and supplied definitions. Each reader removes private values before storing observations, temporary conversion inputs or diagnostics. Keep any retained originals under the operator's control. |
-| Describe the HTTP exchange | Each reader records the API address, HTTP method, route, path and query names, request encoding and available response variants by status and media type. A REST definition can use those fields directly. A GraphQL observation also has an operation document and fragments. A computed URL stays unresolved. |
-| Combine evidence | Discovery infers REST shapes after grouping by origin. The manifest merger combines source references and keeps published definitions, observed facts and inferred fields identifiable. Two origins serving the same path remain separate. Report incompatible definitions and unassigned documents. |
-| Review and publish | The publisher checks filenames, descriptions, source copies, examples and reports along with structured fields. It keeps ambiguous content private and gives local diagnostics without repeating private values. The manifest writer computes hashes from the approved bytes and preserves the last approved export if publication fails. |
-| Consume | The approved manifest supplies per-service definitions and a coverage report. A standard HTTP caller can use the extracted OpenAPI and its own connection settings. The existing generators produce Python and CLI commands for consumers who want a package. The manifest carries no runtime credentials. |
+### Read private inputs and describe the exchange
+
+The operator owns raw captures, scripts and supplied definitions. Each
+reader removes private values before storing observations, temporary
+conversion inputs or diagnostics. Keep retained originals under the
+operator's control.
+
+The reader records the API address, HTTP method, route, path and query
+names, request encoding, and available response variants by status and
+media type. A REST definition can use those fields directly. A GraphQL
+observation also has an operation document and fragments. A computed URL
+stays unresolved.
+
+### Combine evidence by service
+
+Discovery groups by origin before inferring REST shapes. The manifest
+merger combines source references and keeps published definitions, observed
+facts and inferred fields identifiable. Two origins that serve the same
+path stay separate. Report incompatible definitions and unassigned documents.
+
+### Review, publish and use the result
+
+The publisher checks filenames, descriptions, source copies, examples,
+reports and structured fields. It keeps ambiguous content private and
+explains local failures without printing private values. The manifest writer
+hashes approved bytes and preserves the last approved export if publication
+fails.
+
+The approved manifest supplies per-service definitions and a coverage
+report. A standard HTTP caller uses the extracted OpenAPI with its own
+connection settings. The existing generators produce Python and CLI
+commands. Keep runtime credentials outside the manifest.
 
 A local synthetic check showed why the review stage matters. A marker in an
 imported OpenAPI description survived in the source and normalized documents

@@ -14,14 +14,33 @@ for supported browser-captured REST and GraphQL operations. Follow
 
 ## Workflows to support
 
-| README workflow | Completion criterion |
-| --- | --- |
-| [Quick start](README.md#quick-start) | The generator creates a login-capable package before opening Chrome. When a dashboard makes a supported JSON read, infer its OpenAPI operation and expose it in Python and the CLI. Keep the starter package if login is interrupted or no supported operation is found. |
-| [Record requests](README.md#record-requests-manually) and [generate from a manifest](README.md#generate-from-a-discovery-manifest) | Observe the operation during normal navigation. Keep the website sign-in address and selected API address with the saved discovery evidence. Normalize, select a service and build the package offline from the saved input. |
-| [Use a saved session](README.md#use-a-saved-session-for-a-captured-read) | Run the installed client's `login` command, sign in, return to the signed-in site and confirm. The browser closes after saving the private session. Call the installed read with only its operation arguments. The CLI and Python both use the recorded API address and make a direct request after Chrome closes. |
-| [Generate from OpenAPI](README.md#generate-directly-from-openapi) | Generate Python methods and CLI commands from a supplied REST definition. Preserve its methods, routes, inputs and response types. Use caller-supplied connection settings when the evidence lacks a recorded sign-in address. |
-| [Generate from GraphQL operations](README.md#generate-from-graphql-operations) | Generate from supplied operation documents. Use the optional schema for validation and models. Document the generated method names, CLI commands and connection inputs. |
-| [Other installed workflows](README.md#using-generated-clients) | Keep documented pagination, linked HTML reads, explicit per-operation sign-in, confirmed writes and selected downloads working. Each keeps its documented inputs and request behavior. |
+- **Prepare a client during login.** The generator creates a login-capable
+  package before opening Chrome. A supported dashboard JSON read produces an
+  inferred OpenAPI operation, a Python method and a CLI command. Keep the
+  starter package if login is interrupted or discovery finds no supported
+  operation. [Quick start](README.md#quick-start).
+- **Capture and generate offline.** Record an operation during normal
+  navigation. Keep the sign-in address and selected API address with the
+  saved evidence. Normalize the manifest, select a service, and build
+  offline. [Record requests](README.md#record-requests-manually) and
+  [generate from a manifest](README.md#generate-from-a-discovery-manifest).
+- **Read with a saved session.** Run the installed client's `login` command.
+  Sign in, return to the signed-in site and confirm. Chrome closes after
+  saving the private session. Both interfaces then send a direct request
+  to the recorded API. Supply only the operation arguments.
+  [Use a saved session](README.md#use-a-saved-session-for-a-captured-read).
+- **Generate from OpenAPI.** Preserve the supplied REST methods, routes, inputs
+  and response types in the Python and CLI interfaces. Use caller-supplied
+  connection settings when the evidence lacks a recorded sign-in address.
+  [Generate from OpenAPI](README.md#generate-directly-from-openapi).
+- **Generate from GraphQL operation documents.** Use an optional schema for
+  stronger validation and models. Document the Python methods, CLI commands
+  and connection inputs.
+  [Generate from GraphQL operations](README.md#generate-from-graphql-operations).
+- **Keep other installed workflows working.** Preserve the documented inputs
+  and request behavior for pagination, linked HTML reads, per-operation sign-in,
+  confirmed writes and selected downloads.
+  [Other installed workflows](README.md#using-generated-clients).
 
 ## Boundaries
 
@@ -112,12 +131,29 @@ new acceptance coverage.
 
 ### Extend coverage after the REST path
 
-| Milestone | Component boundary | Acceptance check |
-| --- | --- | --- |
-| Preserve HTTP request and response details | Capture and import readers retain method, service address, path and query names, body and content types, response status and shapes, and safe source references. | Inject synthetic values in a URL, JSON body, headers and source strings. Retain the fields and structural information without retaining the values. Preserve an unresolved JavaScript URL with its source reference. |
-| Combine evidence by service | Group evidence by service before running HTTP inference. The manifest merger retains the source of each observed or published contract. | Give two HTTPS origins the same method and path and different responses. Keep both definitions. Record disagreement about required fields. Preserve repeated source references without counting copies of the same exchange as independent evidence. |
-| Review the entire export | The publisher checks filenames, reports, and all document content before the manifest writer hashes approved bytes. | Inject distinct fixture markers into captured requests, imported descriptions and filenames. Check the published manifest and extracted definitions for every marker. If a candidate fails review, keep the last approved output available. |
-| Cover other supported calls | Existing generators and runtimes own request execution. Keep caller authorization outside the portable manifest. | Verify REST body serialization and write confirmation with a local record, and compare download bytes to the selected file. Verify that a supported GraphQL operation still generates and runs from its associated endpoint and document. Keep an unassigned operation visible and unavailable for generation. |
+1. **Preserve HTTP request and response details.** Capture and import readers
+   keep the method, API address, path and query names, body shape, content types,
+   response statuses and safe source references. Inject synthetic values in a
+   URL, JSON body, headers and source strings. Check that the fields and shapes
+   survive while private values are absent. Keep an unresolved JavaScript URL
+   with its source reference.
+2. **Combine evidence by service.** Discovery groups evidence by service before
+   HTTP inference. The manifest merger retains the source of each observed or
+   published contract. Give two HTTPS origins the same method and path and
+   different responses. Require both definitions and record disagreement about
+   required fields. Preserve repeated source references and count copies of
+   one exchange as one observation.
+3. **Review the entire export.** The publisher checks filenames, reports and
+   document content before the manifest writer hashes approved bytes. Inject
+   distinct fixture markers into requests, imported descriptions and filenames.
+   Check the published manifest and extracted definitions for every marker.
+   Verify that a failed review leaves the last approved output available.
+4. **Cover other supported calls.** The existing generators and runtimes execute
+   requests. Keep caller authorization outside the portable manifest. Verify REST
+   body serialization and write confirmation on a local record. Compare downloaded
+   bytes to the selected file. Check that a supported GraphQL operation generates
+   and runs from its associated endpoint and document. An unassigned operation must
+   remain visible and unavailable for generation.
 
 Write each fixture's expected result before changing code. Run the existing
 [component and integration tests](tests/README.md#component-and-integration-tests)
