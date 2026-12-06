@@ -2,6 +2,7 @@
 
 import json
 from types import SimpleNamespace
+from typing import Any, Literal
 from unittest.mock import Mock
 
 import pytest
@@ -9,8 +10,13 @@ import pytest
 from website_client.login_pagination import PaginationGuard, collection_target, follow_next, next_control
 
 
-def page_entry(path="/messages", body=None):
-    """Build sanitized capture evidence without any live continuation value."""
+def page_entry(path: str = "/messages", body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return sanitized capture evidence with a synthetic JSON response.
+
+    Args:
+        path: Request path relative to the fixture's HTTPS origin.
+        body: JSON object to serialize. Omit to supply a list and redacted cursor.
+    """
     return {
         "request": {"url": "https://example.test" + path, "method": "GET"},
         "response": {"status": 200, "content": {"mimeType": "application/json", "text": json.dumps(body or {"items": [], "next_cursor": "[REDACTED]"})}},
@@ -18,23 +24,44 @@ def page_entry(path="/messages", body=None):
 
 
 @pytest.mark.parametrize("body", [{"items": [], "next_cursor": None}, {"items": [], "next_cursor": 1}, {"next_cursor": "[REDACTED]"}, {"items": []}])
-def test_missing_list_or_string_continuation_never_authorizes_a_control(body):
-    """An ordinary response or terminal page does not authorize automatic pagination."""
-    assert collection_target([page_entry(body=body)]) is None
+def test_missing_list_or_string_continuation_never_authorizes_a_control(body: dict[str, Any]) -> None:
+    """An ordinary response or terminal page does not authorize automatic pagination.
+
+    Args:
+        body: Synthetic JSON response missing a list, a string continuation, or both.
+    """
+    entries = [page_entry(body=body)]
+
+    selected = collection_target(entries)
+
+    assert selected is None
 
 
-def test_two_collection_candidates_are_ambiguous():
+def test_two_collection_candidates_are_ambiguous() -> None:
     """Two observed pageable collections cannot establish which Next is safe to use."""
-    assert collection_target([page_entry(), page_entry("/records")]) is None
+    entries = [page_entry(), page_entry("/records")]
+
+    selected = collection_target(entries)
+
+    assert selected is None
 
 
-def test_sanitized_list_and_continuation_select_the_observed_collection():
+def test_sanitized_list_and_continuation_select_the_observed_collection() -> None:
     """A single query-free collection can authorize selection without reading its cursor."""
-    assert collection_target([page_entry()]) == "https://example.test/messages"
+    entries = [page_entry()]
+
+    selected = collection_target(entries)
+
+    assert selected == "https://example.test/messages"
 
 
-def request(url="https://example.test/messages?cursor=private", **changes):
-    """Describe an outgoing browser request before the traffic policy sends it."""
+def request(url: str = "https://example.test/messages?cursor=private", **changes: object) -> SimpleNamespace:
+    """Return the fields used to classify a synthetic outgoing browser request.
+
+    Args:
+        url: Destination of the request.
+        **changes: Additional synthetic properties beyond the predefined request fields.
+    """
     return SimpleNamespace(url=url, method="GET", resource_type="fetch", post_data=None, is_navigation_request=lambda: False, redirected_from=None, **changes)
 
 
@@ -52,8 +79,12 @@ def request(url="https://example.test/messages?cursor=private", **changes):
         {"redirected_from": object()},
     ],
 )
-def test_unexpected_traffic_is_rejected_before_send(changes):
-    """Misleading Next traffic cannot write, navigate, redirect or reach another collection."""
+def test_unexpected_traffic_is_rejected_before_send(changes: dict[str, object]) -> None:
+    """Misleading Next traffic cannot write, navigate, redirect or reach another collection.
+
+    Args:
+        changes: Request fields that make an otherwise eligible continuation ineligible.
+    """
     outgoing = request()
     outgoing.__dict__.update(changes)
     connection = Mock()
@@ -71,15 +102,24 @@ def test_unexpected_traffic_is_rejected_before_send(changes):
     assert guard.sent is False
 
 
-def test_exact_collection_get_can_only_be_sent_once():
+def test_exact_collection_get_can_only_be_sent_once() -> None:
     """The first observed continuation read consumes the budget, preventing retry or redirect."""
     guard = PaginationGuard("https://example.test/messages", ("example.test", 443))
-    assert guard.permits(request()) is True
-    assert guard.permits(request()) is False
+
+    initial_send = guard.permits(request())
+    repeated_send = guard.permits(request())
+
+    assert initial_send is True
+    assert repeated_send is False
 
 
-def control(text="Next", **attributes):
-    """Create one visible ordinary control with no form association by default."""
+def control(text: str = "Next", **attributes: str | None) -> Mock:
+    """Create one visible ordinary control with no form association by default.
+
+    Args:
+        text: Text returned by the synthetic control.
+        **attributes: HTML attribute values keyed by name.
+    """
     item = Mock()
     item.is_visible.return_value = True
     item.is_enabled.return_value = True
@@ -89,8 +129,12 @@ def control(text="Next", **attributes):
     return item
 
 
-def page_with(*controls):
-    """Expose only a bounded control inventory to the selector."""
+def page_with(*controls: Mock) -> Mock:
+    """Return a synthetic page exposing the provided controls.
+
+    Args:
+        *controls: Locator doubles in document order.
+    """
     page = Mock()
     page.frames = [object()]
     page.locator.return_value.count.return_value = len(controls)
@@ -98,7 +142,7 @@ def page_with(*controls):
     return page
 
 
-def test_next_selector_rejects_ambiguous_disabled_and_form_controls():
+def test_next_selector_rejects_ambiguous_disabled_and_form_controls() -> None:
     """Next must be unique, enabled and outside forms, regardless of its label."""
     first, second = control(), control("Next page")
     assert next_control(page_with(first, second)) is None
@@ -111,14 +155,18 @@ def test_next_selector_rejects_ambiguous_disabled_and_form_controls():
     assert next_control(page_with(control(type="submit"))) is None
 
 
-def test_next_selector_accepts_a_unique_ordinary_button():
+def test_next_selector_accepts_a_unique_ordinary_button() -> None:
     """One enabled non-form Next control is returned as the actual click target."""
     selected = control()
     assert next_control(page_with(selected)) is selected
 
 
-def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch):
-    """A Next handler's POST is aborted and capture retains the original observed page."""
+def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Next handler's POST is aborted and capture retains the original observed page.
+
+    Args:
+        monkeypatch: Replaces the worker restriction installation with a successful result.
+    """
     monkeypatch.setattr("website_client.login_pagination.block_new_workers", lambda session: True)
     selected = control()
     page = page_with(selected)
@@ -129,8 +177,12 @@ def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch
     connection = Mock(on_event=None)
     session = SimpleNamespace(_context=context, _page=page, _connection=connection, _origin=("example.test", 443), _block_service_workers=True)
 
-    def click(**kwargs):
-        """Emulate a misleading website handler attempting a write under the installed guard."""
+    def click(**kwargs: object) -> None:
+        """Emulate a website click handler attempting a write under the installed guard.
+
+        Args:
+            **kwargs: Playwright click settings accepted by the double.
+        """
         connection.on_event(
             "Fetch.requestPaused",
             {
@@ -142,6 +194,7 @@ def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch
         raise RuntimeError("Blocked navigation")
 
     selected.click.side_effect = click
+
     follow_next(session, capture)
 
     connection.call.assert_any_call("Fetch.failRequest", {"requestId": "write", "errorReason": "BlockedByClient"})
@@ -150,21 +203,34 @@ def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch
 
 
 @pytest.mark.parametrize("channel_seen,workers,service_workers", [(True, [], []), (False, [object()], []), (False, [], [object()])])
-def test_existing_worker_or_socket_channels_skip_the_action(channel_seen, workers, service_workers):
-    """An existing worker or socket prevents an automatic control click."""
+def test_existing_worker_or_socket_channels_skip_the_action(channel_seen: bool, workers: list[object], service_workers: list[object]) -> None:
+    """An existing worker or socket prevents an automatic control click.
+
+    Args:
+        channel_seen: Whether login observation saw an open socket or transport.
+        workers: Synthetic page worker list.
+        service_workers: Synthetic browser context service worker list.
+    """
     page = page_with(control())
     page.workers = workers
     context = Mock(service_workers=service_workers)
     capture = Mock()
     capture.discovery.entries = [page_entry()]
     session = SimpleNamespace(_context=context, _page=page)
+
     follow_next(session, capture, lambda: channel_seen)
+
     context.route.assert_not_called()
 
 
 @pytest.mark.parametrize("event_stage", ["drain", "interception"])
-def test_socket_observed_during_preparation_prevents_click(event_stage, monkeypatch):
-    """A socket event delivered during drain or interception setup must stop the pending Next."""
+def test_socket_observed_during_preparation_prevents_click(event_stage: Literal["drain", "interception"], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A socket event during preparation prevents the pending click.
+
+    Args:
+        event_stage: Preparation step that delivers the socket event.
+        monkeypatch: Replaces the worker restriction installation with a successful result.
+    """
     from website_client.login_capture import LoginCapture
 
     monkeypatch.setattr("website_client.login_pagination.block_new_workers", lambda session: True)
@@ -179,8 +245,12 @@ def test_socket_observed_during_preparation_prevents_click(event_stage, monkeypa
     listener.capture = Mock()
     listener.capture.discovery.entries = [page_entry()]
 
-    def deliver_socket(*args):
-        """Deliver the queued browser event at the selected preparation boundary."""
+    def deliver_socket(*args: object) -> None:
+        """Deliver the queued browser event at the selected preparation step.
+
+        Args:
+            *args: Protocol command and inputs when called by the connection.
+        """
         if event_stage == "drain" or args[0] == "Fetch.enable":
             listener.event("Network.webSocketCreated", {})
 
