@@ -1,6 +1,7 @@
 """Automatic Next actions require list evidence and a one-request read-only policy."""
 
 import json
+from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any, Literal
 from unittest.mock import Mock
@@ -193,8 +194,8 @@ def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch
     page.workers = []
     context = Mock(service_workers=[], pages=[page])
     capture = Mock()
-    original_exchange = collection_exchange()
-    capture.discovery.entries = [original_exchange]
+    capture.discovery.entries = [collection_exchange()]
+    original_entries = deepcopy(capture.discovery.entries)
     connection = Mock(on_event=None)
     session = SimpleNamespace(_context=context, _page=page, _connection=connection, _origin=("example.test", 443), _block_service_workers=True)
 
@@ -219,7 +220,7 @@ def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch
     follow_next(session, capture)
 
     connection.call.assert_any_call("Fetch.failRequest", {"requestId": "write", "errorReason": "BlockedByClient"})
-    assert capture.discovery.entries == [original_exchange]
+    assert capture.discovery.entries == original_entries
     context.unroute.assert_not_called()
 
 

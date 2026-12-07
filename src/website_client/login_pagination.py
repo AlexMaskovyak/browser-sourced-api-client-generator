@@ -201,9 +201,11 @@ def next_control(page: Page) -> Locator | None:
         page: Confirmed Playwright page with the observed collection.
 
     Returns:
-        The sole visible, enabled control outside forms whose accessibility
-        label or visible text matches Next. Return None if no control qualifies,
-        several qualify or the initial inventory exceeds the control limit.
+        The sole visible, enabled control whose aria-label, or visible text when
+        that attribute is empty or absent, matches Next. Controls inside or
+        associated with a form and submit or reset controls are excluded. Return
+        None if no control qualifies, several qualify or the initial inventory
+        exceeds the control limit.
     """
     controls = page.locator('button, [role="button"], a[href]')
     if controls.count() > MAX_CONTROLS:
