@@ -1,0 +1,54 @@
+{
+  "log": {
+    "version": "1.2",
+    "entries": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://inventory.example.test/inventory/items"
+        },
+        "response": {
+          "status": 200,
+          "content": {
+            "mimeType": "application/json",
+            "text": "{\"items\":[{\"id\":1,\"state\":\"open\"}]}"
+          }
+        }
+      },
+      {
+        "request": {
+          "method": "POST",
+          "url": "https://api.example.test/graphql",
+          "postData": {
+            "mimeType": "application/json",
+            "text": "{\"operationName\":\"ListItems\",\"query\":\"query ListItems { items { id } }\"}"
+          }
+        },
+        "response": {
+          "status": 200,
+          "content": {
+            "mimeType": "application/json",
+            "text": "{\"data\":{\"items\":[{\"id\":1}]}}"
+          }
+        }
+      },
+      {
+        "request": {
+          "method": "POST",
+          "url": "https://api.example.test/graphql",
+          "postData": {
+            "mimeType": "application/json",
+            "text": "{\"operationName\":\"ListItems\",\"query\":\"query ListItems { items { state } }\"}"
+          }
+        },
+        "response": {
+          "status": 200,
+          "content": {
+            "mimeType": "application/json",
+            "text": "{\"data\":{\"items\":[{\"state\":\"open\"}]}}"
+          }
+        }
+      }
+    ]
+  }
+}
