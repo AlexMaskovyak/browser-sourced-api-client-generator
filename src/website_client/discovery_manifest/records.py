@@ -74,10 +74,15 @@ def json_field(name: str, *, default: object = MISSING, omit_none: bool = False)
 
 @cache
 def record_types(cls: type["Record"]) -> dict[str, Any]:
-    """Return resolved class annotations by name, including class variables.
+    """Look up the Python annotations used to check fields on a record class.
 
     Args:
         cls: Dataclass that declares the record's types.
+
+    Returns:
+        A cached dictionary whose keys are Python attribute names and whose
+        values are resolved annotations, including ClassVar annotations.
+        Treat the returned dictionary as read-only.
     """
     return get_type_hints(cls)
 
@@ -123,8 +128,9 @@ def decode(value: Any, expected: object) -> object:
         expected: The record field's resolved Python annotation.
 
     Returns:
-        The value in the annotated Python form, including None for an optional
-        field with a JSON null.
+        A tuple for a JSON array annotated as a tuple, a Record instance for a
+        record field, or a StrEnum member for a string enum field. Scalars pass
+        through, including None for an optional field with a JSON null.
     """
     if get_origin(expected) is UnionType:
         if value is None and type(None) in get_args(expected):
@@ -172,7 +178,12 @@ class Record:
         """Validate decoded JSON and construct a record with typed field values.
 
         Args:
-            value: Candidate JSON mapping keyed by the public field names.
+            value: Decoded JSON object for this record type. For example, a
+                Producer takes a dictionary with "name" and "version" strings.
+
+        Returns:
+            An instance of the requested record type. Nested objects become
+            records and arrays become tuples where the field annotations require them.
 
         Raises:
             BrowserError: The input or a decoded field fails validation.
@@ -187,9 +198,17 @@ class Record:
         return cls(**values)
 
     def to_dict(self) -> dict[str, Any]:
-        """Return a new mapping of public JSON field names to JSON-compatible values.
+        """Serialize this record as a new dictionary keyed by its JSON field names.
 
-        Fields marked with omit_none are absent when their value is None.
+        Returns:
+            Each key is the declared JSON name, such as "createdAt" for a
+            Manifest's created_at field. Keys without a custom JSON name use
+            the Python field name. Values are scalars, nested dictionaries
+            for records, strings for string enums, and lists for tuples.
+            A None value stays in the dictionary and encodes as JSON null.
+            A field marked omit_none has no key when its value is None.
+            For example, a Service includes "schemaArtifact": None when no
+            schema is assigned and omits "status" until a readiness status is assigned.
         """
         result = {}
         for member in fields(self):

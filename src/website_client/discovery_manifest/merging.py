@@ -177,13 +177,27 @@ def merge_bundles(bundles: Collection[dict[str, Any]]) -> dict[str, Any]:
     """Validate and merge version 1 discovery manifests supplied as JSON dictionaries.
 
     Args:
-        bundles: Sized collection of decoded manifest objects, each keyed by its
-            public JSON field names. The collection's iteration order is the merge order.
+        bundles: Sized collection of decoded version 1 manifest dictionaries.
+            The collection's iteration order is the merge order.
 
     Returns:
-        A JSON-compatible manifest dictionary with version, stage, producer,
-        creation time, documents and services. One input keeps its fields and
-        values. Multiple inputs also record the source manifests in sourceBundles.
+        A dictionary with the manifest keys described by model.new_bundle(),
+        including "format": "website-client-discovery" and "version": 1.
+        A single input keeps its stage, field values and optional keys. With
+        multiple inputs, "stage" is "discovery", "producer" contains the merge
+        tool's "name" and "version" strings, and "createdAt" is the latest
+        input timestamp string in UTC. "artifacts" and "services" are the merged
+        lists of document and service dictionaries.
+
+        For multiple inputs, "sourceBundles" is a list of dictionaries. Each
+        has a "sha256" string for the source manifest's canonical JSON digest,
+        a "producer" dictionary with "name" and "version" strings, and a
+        "createdAt" timestamp string. For each input in merge order, the merge
+        visits its recorded sources, then the input itself. Each distinct
+        entry keeps its first position. A multi-input result omits "normalization".
+        A single input may include "normalization", a dictionary with integer
+        "policyVersion", an "unassignedArtifacts" list of document IDs, and a
+        "notes" list of strings.
 
     Raises:
         BrowserError: An input is invalid, the shared merge limits are exceeded,

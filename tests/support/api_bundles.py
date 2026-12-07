@@ -23,6 +23,18 @@ def graphql_bundle(
         schema: Include the sample schema document.
         operations: Include the sample operation documents.
         fixtures: Directory containing the schema and operation files.
+
+    Returns:
+        The discovery dictionary described by new_bundle(). "services" contains
+        one service dictionary with "protocol": "graphql", the canonical
+        "endpoint" URL and "confidence": "external". "artifacts" is a list
+        containing the selected "graphql-schema" and "graphql-operations"
+        document dictionaries in that order.
+
+        The service's "schemaArtifact" is the schema document's ID string
+        or None. "operationArtifacts" is a one-item list of operation document
+        IDs when operations are included, or an empty list. When both documents
+        are excluded, "artifacts" is empty and the service is still present.
     """
     schema_document = (
         artifact(
@@ -73,6 +85,16 @@ def openapi_bundle(
         paths: Replacement OpenAPI paths object, keyed by route template such as
             /orders/{order_id}. Omit to retain the sample's routes.
         fixtures: Directory containing the OpenAPI definition.
+
+    Returns:
+        The discovery dictionary described by new_bundle(). "artifacts" contains
+        one "openapi" document dictionary whose "content" is the definition's
+        JSON text, with the supplied paths if any. "services" contains one
+        service with "protocol": "openapi", "endpoint": "https://example.test/",
+        "schemaArtifact" set to the document's ID string, and an empty
+        "operationArtifacts" list. The service's "confidence" and the document's
+        "provenance" field's "source" are "inferred" when inferred is true and
+        "external" otherwise.
     """
     spec = json.loads((fixtures / "openapi.json").read_text())
     if paths is not None:

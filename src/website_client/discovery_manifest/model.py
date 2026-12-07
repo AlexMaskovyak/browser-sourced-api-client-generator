@@ -39,7 +39,7 @@ def digest(bundle: dict[str, Any]) -> str:
     """Return the SHA-256 digest of a source manifest's canonical JSON.
 
     Args:
-        bundle: Manifest data keyed by its public JSON field names.
+        bundle: A decoded manifest object, such as the dictionary returned by new_bundle().
     """
     return sha256(encoded(bundle))
 
@@ -109,10 +109,23 @@ def artifact(
         source: Keyword describing how the document was obtained, such as external.
         locations: URLs associated with the document.
         derived_from: IDs of existing documents used to create this document.
-        producer: Tool name and version as a mapping. Omit to use the default tool.
+        producer: Dictionary with string keys and values for "name" and "version".
+            Omit to record the generator as the producer.
 
     Returns:
-        A dictionary with the document's ID, content, hash and provenance.
+        A dictionary with string keys:
+
+        - "id": The document ID string, derived from its kind, name and content.
+        - "name": The document filename as a string.
+        - "kind": The document kind as a string, such as "openapi" or "graphql-schema".
+        - "content": The exact document text as a string.
+        - "sha256": The lowercase hexadecimal SHA-256 of the UTF-8 content bytes.
+        - "provenance": A dictionary describing where the document came from.
+          "source" is the source category string. "locations" is a list of
+          location strings, such as URLs, and "derivedFrom" is a list of
+          source document ID strings.
+          Both lists are sorted and deduplicated and can be empty. "producers"
+          is a one-item list containing a dictionary with string "name" and "version".
     """
     from .records import Artifact, Kind, Producer, Source
 
@@ -147,8 +160,22 @@ def service(
         endpoint: HTTPS address of the API.
         schema: ID of the schema document, if one is available.
         operations: IDs of the service's operation documents.
-        confidence: Keyword describing how the definition was obtained.
+        confidence: How the definition was obtained. One of "published",
+            "inferred", "external", "observed" or "declared".
         identifier: Service ID override. Omit to derive it from protocol and endpoint.
+
+    Returns:
+        A dictionary with string keys:
+
+        - "id": The service ID string.
+        - "protocol": "openapi" or "graphql".
+        - "endpoint": The canonical HTTPS URL string.
+        - "schemaArtifact": The schema document ID string, or None if no schema is assigned.
+        - "operationArtifacts": A list of operation document ID strings, deduplicated
+          in first-seen order. An empty list means there are no assigned operation documents.
+        - "confidence": The string describing how the API definition was obtained.
+
+        This factory omits normalization fields such as "status" and "issues".
     """
     from .records import Confidence, Protocol, Service
 
@@ -172,15 +199,47 @@ def new_bundle(
     services: Iterable[dict[str, Any]] = (),
     producer: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a validated discovery manifest as a JSON-compatible dictionary.
+    """Build a version 1 discovery manifest from documents and API services.
+
+    To associate an OpenAPI definition with a service, pass the dictionary from
+    artifact() in artifacts and use its "id" as the schema argument to service().
 
     Args:
-        artifacts: Serialized document records to include in the manifest.
-        services: Serialized API service records that refer to those documents.
-        producer: Tool name and version. Omit to use the default tool.
+        artifacts: An iterable of document dictionaries in the shape returned by artifact().
+        services: An iterable of service dictionaries in the shape returned by service().
+            Each schema or operation document ID must identify a document in artifacts.
+        producer: Dictionary with string keys and values for "name" and "version".
+            Omit to record the generator as the producer.
 
     Returns:
-        The complete dictionary, including version, creation time, artifacts and services.
+        A dictionary with these seven top-level string keys:
+
+        - "format": The string "website-client-discovery".
+        - "version": The integer 1.
+        - "stage": The string "discovery".
+        - "producer": A dictionary with the tool's "name" and "version" strings.
+        - "createdAt": An ISO 8601 timestamp string for the current time in UTC.
+        - "artifacts": A list of document dictionaries with "id", "name", "kind",
+          "content", "sha256" and nested "provenance" as described by artifact().
+          A supplied "provenance" can contain zero or more producer dictionaries
+          in its "producers" list, within the schema's limits.
+        - "services": A list of service dictionaries with "id", "protocol", "endpoint",
+          "schemaArtifact", "operationArtifacts" and "confidence" as described by service().
+
+        Lists keep input order. "artifacts" and "services" are empty when no
+        records are supplied for that list. This factory omits the top-level "sourceBundles"
+        and "normalization" keys.
+
+        A supplied service can include optional fields. "status" is a
+        readiness string ("ready", "review_required" or "blocked"). "issues"
+        lists diagnostic strings and "operationNames" lists operation name
+        strings. "sourceSchemaArtifact" identifies the original schema document
+        and "compiledOperationsArtifact" identifies the compiled operation document.
+        Both references are document ID strings. See Service and
+        discovery-bundle-v1.schema.json for the record definition.
+
+    Raises:
+        BrowserError: A document or service is invalid or a document reference is missing.
     """
     from .records import Artifact, Manifest, Producer, Service
 
