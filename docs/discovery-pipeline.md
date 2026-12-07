@@ -36,7 +36,7 @@ Run from the repository root, where `pyproject.toml` is located. Use the existin
 
 ```sh
 poetry sync --with dev
-mkdir -p captures generated
+mkdir -p captures clients
 ```
 
 Browser discovery needs Chrome or Chromium and an interactive terminal. You sign
@@ -44,7 +44,7 @@ in and complete verification codes in a temporary browser. Normalization and
 generation use local inputs and send no service API requests. Dependency
 installation may need network access.
 
-The commands below write manifests under `captures/` and packages under `generated/`. The repository ignores both directories. Choose a new name for each output file or package directory and create its parent first. Replace the example website address with the site you want to capture.
+The commands below write manifests under `captures/` and packages under `clients/`. Choose a new name for each output file or package directory and create its parent first. Replace the example website address with the site you want to capture.
 
 ## Discover, inspect and generate
 
@@ -74,7 +74,7 @@ The commands below write manifests under `captures/` and packages under `generat
 
    ```sh
    poetry run website-client generate --manifest ./captures/walk/normalized.json \
-     --name site-client --output ./generated/site-client
+     --name site-client --output ./clients/site-client
    ```
 
    For any other selection, follow [Inspect and select an API](#inspect-and-select-an-api). Generation creates a Python project and `generation.json` with the selected API, input hashes and producer history. Then [install the client](#install-the-generated-client).
@@ -106,7 +106,7 @@ Copy the ID of the service you want. Choose one of the following commands. Both 
 printf 'API ID from normalization: '
 read -r api_id
 poetry run website-client generate --manifest ./captures/walk/normalized.json \
-  --service "$api_id" --name site-client --output ./generated/site-client
+  --service "$api_id" --name site-client --output ./clients/site-client
 ```
 
 **Inferred REST service.** Open the `openapi-inferred-*.json` file in `captures/walk/` whose `servers` address matches the selected service. Compare its methods, paths, inputs and response shapes with the captured exchanges. Decide whether the observed coverage is enough for your operation. If you accept the inferred definition, enter its service ID and pass `--allow-inferred`.
@@ -115,7 +115,7 @@ poetry run website-client generate --manifest ./captures/walk/normalized.json \
 printf 'API ID for the reviewed inferred service: '
 read -r api_id
 poetry run website-client generate --manifest ./captures/walk/normalized.json \
-  --service "$api_id" --allow-inferred --name site-client --output ./generated/site-client
+  --service "$api_id" --allow-inferred --name site-client --output ./clients/site-client
 ```
 
 **Blocked service.** Use the reported issues to identify missing or invalid definitions. [Import or combine corrected inputs](#connect-a-different-producer), then normalize to a new output file. A form inventory alone cannot fill those gaps.
@@ -125,7 +125,7 @@ poetry run website-client generate --manifest ./captures/walk/normalized.json \
 From the generator repository root, enter the client directory and install the package. Installation may download the package's dependencies.
 
 ```sh
-cd generated/site-client
+cd clients/site-client
 poetry install
 poetry run site-client --help
 ```
@@ -151,10 +151,10 @@ Use this example when you expect one ready API. The pipe passes the normalized m
 set -o pipefail
 poetry run website-client discover --url https://app.example.com --explore --output ./captures/piped-walk --emit-manifest |
   poetry run website-client normalize --input - |
-  poetry run website-client generate --manifest - --name piped-client --output ./generated/piped-client
+  poetry run website-client generate --manifest - --name piped-client --output ./clients/piped-client
 ```
 
-Sign in and press **Enter** in the terminal running the pipeline. Discovery reads your input. The other commands read one complete JSON document per pipe. Progress goes to stderr. Generation prints its report to stdout and writes the client under `generated/piped-client`.
+Sign in and press **Enter** in the terminal running the pipeline. Discovery reads your input. The other commands read one complete JSON document per pipe. Progress goes to stderr. Generation prints its report to stdout and writes the client under `clients/piped-client`.
 
 If generation cannot choose a ready service, normalize the saved capture.
 
@@ -178,7 +178,7 @@ This offline example uses the repository's sample OpenAPI definition.
 set -o pipefail
 poetry run website-client import --openapi ./tests/fixtures/openapi.json --endpoint https://api.example.com |
   poetry run website-client normalize --input - |
-  poetry run website-client generate --manifest - --name sample-client --output ./generated/sample-client
+  poetry run website-client generate --manifest - --name sample-client --output ./clients/sample-client
 ```
 
 The next example uses the repository's GraphQL operations without a schema.
@@ -187,7 +187,7 @@ The next example uses the repository's GraphQL operations without a schema.
 set -o pipefail
 poetry run website-client import --operations ./tests/fixtures/operations.graphql --endpoint https://api.example.com/graphql |
   poetry run website-client normalize --input - |
-  poetry run website-client generate --manifest - --name captured-client --output ./generated/captured-client
+  poetry run website-client generate --manifest - --name captured-client --output ./clients/captured-client
 ```
 
 The generated client has Python methods `get_item()` and `create_item()`. Its CLI commands are `GetItem` and `CreateItem`. Operation help lists the input options. Requests retain GET/POST and the `operationName` URL parameter when those were recorded in the capture; operation-only imports default to standard GraphQL POST. Each method sends its own operation and reachable fragments. Schema-free output reports `generationMode: operation-documents` and `schemaValidated: false`. Standard scalar, nullability and list constraints are checked, including the difference between omitting a variable and explicitly passing null. Unknown custom input types and response fields remain JSON, without invented validation rules. A complete schema added through import/merge uses the existing schema backend.
@@ -200,10 +200,10 @@ python3 -S examples/create_discovery_manifest.py --protocol graphql \
   --schema tests/fixtures/schema.graphql --operations tests/fixtures/operations.graphql \
   --endpoint https://api.example.com/graphql |
   poetry run website-client normalize --input - |
-  poetry run website-client generate --manifest - --name independent-client --output ./generated/independent-client
+  poetry run website-client generate --manifest - --name independent-client --output ./clients/independent-client
 ```
 
-Expect a project in `generated/independent-client/`. Its Python methods are `get_item()` and `create_item()`. Its CLI commands are `GetItem` and `CreateItem`. To implement another producer, use the [manifest format reference](discovery-manifest-format.md).
+Expect a project in `clients/independent-client/`. Its Python methods are `get_item()` and `create_item()`. Its CLI commands are `GetItem` and `CreateItem`. To implement another producer, use the [manifest format reference](discovery-manifest-format.md).
 
 To combine separate captures or add a schema obtained elsewhere, repeat
 `normalize --input` with their manifest paths. A schema-only GraphQL import can
@@ -234,7 +234,7 @@ for producer success, save each step and use `&&` to run the next only on succes
 ```sh
 poetry run website-client import --openapi ./tests/fixtures/openapi.json --endpoint https://api.example.com --output ./captures/build-input.json &&
   poetry run website-client normalize --input ./captures/build-input.json --output ./captures/build-contracts.json &&
-  poetry run website-client generate --manifest ./captures/build-contracts.json --name build-client --output ./generated/build-client
+  poetry run website-client generate --manifest ./captures/build-contracts.json --name build-client --output ./clients/build-client
 ```
 
 Replace the first command with your actual producer, writing its stdout to a new
