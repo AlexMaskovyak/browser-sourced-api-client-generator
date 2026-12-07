@@ -68,7 +68,11 @@ class _PausedEvent(TypedDict):
 
 
 def follow_next(session: BrowserSession, capture: NetworkCapture, channel_seen: Callable[[], bool] | None = None) -> None:
-    """Try one continuation after sign-in, keeping earlier reads if it cannot complete.
+    """Try one continuation after sign-in and leave any new reads on the recorder.
+
+    Returns None after either a successful action or a skipped attempt. Earlier
+    reads remain usable after an ordinary failure. A KeyboardInterrupt from
+    browser cancellation propagates.
 
     Args:
         session: Open temporary browser session with the confirmed dashboard.
@@ -336,14 +340,17 @@ class PaginationGuard:
         """Return whether a request is the single allowed continuation.
 
         Args:
-            request: Playwright request or a Chrome request with the same URL,
-                method, resource type, body, navigation flag and redirect source.
+            request: Playwright request or a Chrome request with its URL, method,
+                resource type, body and navigation flag. The Chrome event adapter
+                leaves the redirect source unset.
 
         Returns:
             True for the first eligible same-origin GET to the observed collection
             with one recognized, non-empty cursor argument. This consumes the
-            one-request budget. False when rejected, including redirects, page
-            navigations and subsequent sends. A rejection leaves the budget as it was.
+            allowance for the lifetime of this guard. False for a rejected
+            request, including page navigation, a redirect reported by Playwright
+            or any send after the allowance was used. Rejection keeps the current
+            allowance.
         """
         try:
             parsed = urlsplit(request.url)
@@ -385,7 +392,10 @@ class PaginationGuard:
         return bool(cursor_argument_pattern.fullmatch(name)) and bool(value)
 
     def paused(self, connection: Connection, event: _PausedEvent) -> None:
-        """Tell Chrome to send or reject the paused request.
+        """Tell Chrome to send or reject the paused request at its reported URL.
+
+        The event adapter supplies no redirect source. The same read rules and
+        the single-send allowance apply whenever Chrome pauses a request.
 
         Args:
             connection: Chrome protocol connection serving the selected page.

@@ -10,7 +10,7 @@ from unittest.mock import Mock
 import pytest
 from playwright.sync_api import Request
 
-from website_client.login_pagination import MAX_CONTROLS, CollectionExchange, PaginationGuard, collection_target, follow_next, next_control
+from website_client.login_pagination import MAX_CONTROLS, CollectionExchange, PaginationGuard, _PausedEvent, collection_target, follow_next, next_control
 
 
 def collection_exchange(path: str = "/messages", body: dict[str, object] | None = None) -> CollectionExchange:
@@ -110,7 +110,7 @@ class _RequestOverrides(TypedDict, total=False):
     ids=["post", "different-path", "foreign-origin", "action", "duplicate-cursor", "extra-argument", "empty-cursor", "navigation"],
 )
 def test_unexpected_traffic_is_rejected_before_send(changes: _RequestOverrides) -> None:
-    """Misleading Next traffic cannot write, navigate, redirect or reach another collection.
+    """Misleading Next traffic cannot write, navigate or reach another collection.
 
     Args:
         changes: Request fields that make an otherwise eligible continuation ineligible.
@@ -120,7 +120,7 @@ def test_unexpected_traffic_is_rejected_before_send(changes: _RequestOverrides) 
     connection = Mock()
     guard = PaginationGuard("https://example.test/messages", ("example.test", 443))
 
-    event = {
+    event: _PausedEvent = {
         "requestId": "blocked",
         "request": {"url": outgoing.url, "method": outgoing.method, "postData": outgoing.post_data},
         "resourceType": outgoing.resource_type.title(),
@@ -192,12 +192,20 @@ def test_next_selector_rejects_ambiguous_disabled_and_form_controls() -> None:
     disabled_button.is_enabled.return_value = False
     form_child = control()
     form_child.locator.return_value.count.return_value = 1
+    linked_form_button = control(form="checkout")
+    submit_button = control(type="submit")
 
-    assert next_control(ambiguous_page) is None, "Two eligible buttons make the choice ambiguous."
-    assert next_control(page_with(disabled_button)) is None, "A disabled button cannot be clicked."
-    assert next_control(page_with(control(form="checkout"))) is None, "An explicit form association excludes the button."
-    assert next_control(page_with(form_child)) is None, "A button nested in a form is excluded."
-    assert next_control(page_with(control(type="submit"))) is None, "A submit button is excluded."
+    ambiguous_selection = next_control(ambiguous_page)
+    disabled_selection = next_control(page_with(disabled_button))
+    form_link_selection = next_control(page_with(linked_form_button))
+    form_child_selection = next_control(page_with(form_child))
+    submit_selection = next_control(page_with(submit_button))
+
+    assert ambiguous_selection is None, "Two eligible buttons make the choice ambiguous."
+    assert disabled_selection is None, "A disabled button cannot be clicked."
+    assert form_link_selection is None, "An explicit form association excludes the button."
+    assert form_child_selection is None, "A button nested in a form is excluded."
+    assert submit_selection is None, "A submit button is excluded."
 
 
 def test_next_selector_accepts_a_unique_ordinary_button() -> None:
@@ -226,6 +234,7 @@ def test_next_selector_applies_initial_control_limit(over_limit: bool, *, contro
 
     selected = next_control(page)
 
+    assert control_limit == 200, "Pagination's initial control limit is 200."
     assert selected is expected_control
 
 
@@ -246,6 +255,12 @@ def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch
     connection = Mock(on_event=None)
     session = SimpleNamespace(_context=context, _page=page, _connection=connection, _origin=("example.test", 443), _block_service_workers=True)
 
+    write_event: _PausedEvent = {
+        "requestId": "write",
+        "request": {"url": "https://example.test/messages?cursor=private", "method": "POST", "postData": "{}"},
+        "resourceType": "Fetch",
+    }
+
     def click(*, timeout: float, no_wait_after: bool) -> Never:
         """Emulate a website click handler attempting a write under the installed guard.
 
@@ -253,14 +268,7 @@ def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch
             timeout: Milliseconds allowed by the pagination call.
             no_wait_after: Whether Playwright should skip waiting for navigation.
         """
-        connection.on_event(
-            "Fetch.requestPaused",
-            {
-                "requestId": "write",
-                "request": {"url": "https://example.test/messages?cursor=private", "method": "POST", "postData": "{}"},
-                "resourceType": "Fetch",
-            },
-        )
+        connection.on_event("Fetch.requestPaused", write_event)
         raise RuntimeError("Blocked navigation")
 
     selected.click.side_effect = click
