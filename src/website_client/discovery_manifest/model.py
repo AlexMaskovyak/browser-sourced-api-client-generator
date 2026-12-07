@@ -116,12 +116,11 @@ def artifact(
         producer: Dictionary with string "name" and "version" values. Omit to use the generator.
 
     Returns:
-        A dictionary with string fields "id" (content-derived document ID), "name"
-        (filename), "kind" (document category), "content" (document text) and "sha256"
-        (hexadecimal content digest). The "provenance" field serializes the
-        Provenance dataclass. It contains the "source" string, sorted and deduplicated
-        "locations" and "derivedFrom" string lists, and one producer dictionary
-        with "name" and "version" strings. The location and document ID lists can be empty.
+        A dictionary with string fields "id", "name", "kind", "content" and "sha256". The "id" derives from the kind, filename and text. The
+        "sha256" value is the lowercase SHA-256 digest of the UTF-8 text. The remaining strings hold the filename, document category and exact text.
+
+        The "provenance" dictionary contains the "source" string, sorted and deduplicated "locations" and "derivedFrom" string lists, and a
+        "producers" list with one dictionary whose "name" and "version" values are strings. The location and document ID lists can be empty.
 
     Raises:
         BrowserError: The document or its source details fail manifest validation.
