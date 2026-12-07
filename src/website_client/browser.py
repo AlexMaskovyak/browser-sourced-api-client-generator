@@ -10,7 +10,7 @@ import tempfile
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self, TextIO, TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
 from playwright.sync_api import CDPSession, Page, Request
@@ -58,14 +58,38 @@ class BrowserControlError(BrowserError):
             self.reason = "Chrome rejected the control command"
 
 
-def origin(value):
-    """Validate an HTTPS URL and return its lowercase host and effective port.
+class LoginConfirmation(TypedDict):
+    """The result of accepting the user's terminal confirmation."""
 
-    Reject embedded credentials, fragments, whitespace/control characters and oversized
-    inputs before they can define a browser or request security boundary.
+    sessionReady: Literal[True]
+    authentication: Literal["user-confirmed"]
+    apiVerified: Literal[False]
+
+
+def origin(
+    value: object,
+    *,
+    max_url_characters: int = MAX_ORIGIN_URL_CHARACTERS,
+    ascii_space_codepoint: int = ASCII_SPACE_CODEPOINT,
+) -> tuple[str, int]:
+    """Validate an HTTPS address and identify its origin.
+
+    Args:
+        value: Candidate website or API address.
+        max_url_characters: Maximum length of the supplied address in characters.
+        ascii_space_codepoint: Highest disallowed character code. The default includes ASCII space.
+
+    Returns:
+        A pair containing the lowercase hostname first and the numeric TCP port
+        second. An omitted or zero port is reported as 443.
+
+    Raises:
+        BrowserError: The address exceeds the length limit, is malformed, or
+            contains credentials, a fragment, or a character at or below the
+            disallowed character code.
     """
     try:
-        if not isinstance(value, str) or len(value) > MAX_ORIGIN_URL_CHARACTERS or any(ord(c) <= ASCII_SPACE_CODEPOINT for c in value):
+        if not isinstance(value, str) or len(value) > max_url_characters or any(ord(character) <= ascii_space_codepoint for character in value):
             raise ValueError()
         parsed = urlsplit(value)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
@@ -106,8 +130,13 @@ class Connection:
             # Capture each method name now so later callbacks keep their own event type.
             session.on(method, lambda params, name=method: self._event(name, params))
 
-    def _event(self, method, params):
-        """Deliver a selected protocol event only while a consumer callback is installed."""
+    def _event(self, method: str, params: dict[str, Any]) -> None:
+        """Deliver the protocol event if a consumer is listening.
+
+        Args:
+            method: Chrome DevTools Protocol event name.
+            params: Event payload keyed by the protocol's field names.
+        """
         if self.on_event:
             self.on_event(method, params)
 
@@ -117,6 +146,14 @@ class Connection:
         Args:
             method: Chrome DevTools Protocol command to send.
             params: Command-specific fields. Omit these for a command without inputs.
+
+        Returns:
+            The dictionary of result fields Chrome supplies for the selected
+            command. Commands such as `Network.enable` return an empty dictionary.
+
+        Raises:
+            BrowserControlError: Chrome or Playwright could not complete the command.
+            KeyboardInterrupt: The caller cancelled the command.
         """
         try:
             return self.session.send(method, params or {})
@@ -125,22 +162,45 @@ class Connection:
         except Exception as error:
             raise BrowserControlError(method, str(error)) from None
 
-    def pump(self, timeout=EVENT_POLL_SECONDS):
-        """Wait through Playwright so browser events continue dispatching during terminal waits."""
+    def pump(self, timeout: float = EVENT_POLL_SECONDS) -> None:
+        """Wait in Playwright so browser events can reach their listeners.
+
+        Args:
+            timeout: Wait duration in seconds.
+        """
         self.page.wait_for_timeout(timeout * 1000)
 
-    def close(self):
+    def close(self) -> None:
         """Remove the consumer callback and detach this page-specific CDP session."""
         self.on_event = None
         self.session.detach()
 
-    def __repr__(self):
-        """Return a fixed description that exposes no page or protocol session details."""
+    def __repr__(self) -> str:
+        """Describe the connection for display or logs.
+
+        Returns:
+            The fixed string `<BrowserConnection private>`, which contains no
+            page address or protocol session details.
+        """
         return "<BrowserConnection private>"
 
 
-def find_browser(name, explicit=None):
-    """Find Chrome/Chromium, or validate an explicit absolute executable path."""
+def find_browser(name: str, explicit: str | os.PathLike[str] | None = None) -> str:
+    """Locate a browser executable for Playwright to launch.
+
+    Args:
+        name: Browser to search for, either chrome or chromium.
+        explicit: Executable path to use instead of searching. A nonempty path
+            must be absolute after expanding a leading home-directory marker.
+
+    Returns:
+        The executable path as a string suitable for Playwright's
+        `executable_path` argument.
+
+    Raises:
+        BrowserError: Automatic lookup does not support the browser name, finds
+            no executable, or the explicit executable path cannot be used.
+    """
     if explicit:
         path = Path(explicit).expanduser()
         if path.is_absolute() and path.is_file() and os.access(path, os.X_OK):
@@ -211,8 +271,13 @@ class BrowserSession:
         self._block_service_workers = block_service_workers
         self._on_request = on_request
 
-    def __repr__(self):
-        """Return a fixed session description without URLs or authentication state."""
+    def __repr__(self) -> str:
+        """Describe the temporary session for display or logs.
+
+        Returns:
+            The fixed string `<BrowserSession temporary; credentials not exported>`,
+            which contains no website address or authentication state.
+        """
         return "<BrowserSession temporary; credentials not exported>"
 
     def __enter__(
@@ -273,51 +338,116 @@ class BrowserSession:
             self.close()
             raise BrowserError("Could not start the browser session. Check the browser installation and retry.") from None
 
-    def _cancel(self, *_args):
-        """Defer signal cancellation to the next browser liveness check."""
+    def _cancel(self, *_args: object) -> None:
+        """Defer signal cancellation to the next browser liveness check.
+
+        Args:
+            *_args: Signal number and interrupted frame supplied by Python.
+        """
         self._cancelled = True
 
-    def connection_for(self, page):
-        """Create a page-specific CDP adapter within this session's owned browser context."""
+    def connection_for(self, page: Page) -> Connection:
+        """Create a Chrome DevTools Protocol connection for a page.
+
+        Args:
+            page: Page in this session's open browser context.
+
+        Returns:
+            A new connection attached to that page. Its event listener starts
+            unset. Closing the connection detaches it from the page.
+        """
         return Connection(page, self._context.new_cdp_session(page))
 
-    def current_url(self):
-        """Check liveness and read the current frame URL directly from Chrome."""
+    def current_url(self) -> str:
+        """Read the main frame through Chrome's control connection.
+
+        Returns:
+            The URL string in the main frame's `url` field, such as the current
+            HTTPS address or `about:blank` before navigation.
+
+        Raises:
+            BrowserError: The page has closed or Chrome could not read its frame.
+            KeyboardInterrupt: The user cancelled.
+        """
         self._check()
         # Enter can arrive between event dispatches. Read Chrome's current frame
         # rather than treating Playwright's cached URL as the login result.
         return self._connection.call("Page.getFrameTree")["frameTree"]["frame"]["url"]
 
-    def _check(self):
+    def _check(self) -> None:
         """Raise cancellation or a bounded error if the owned page is no longer available."""
         if self._cancelled:
             raise KeyboardInterrupt()
         if self._page is None or self._page.is_closed():
             raise BrowserError("The login browser closed. Start a fresh command to retry.")
 
-    def dashboard_links(self):
-        """Snapshot the document address and resolved anchor URLs without following them."""
+    def dashboard_links(self) -> list[str | list[object]]:
+        """Read the document address and anchor values in one page snapshot.
+
+        Returns:
+            A two-item list. The first item is the document URL as a string.
+            The second is a list of `href` values in document order, excluding
+            anchors with a `download` attribute. That list is empty when no
+            anchor matches. HTML anchors supply resolved URL strings. SVG
+            anchors can supply objects that Playwright serializes as dictionaries.
+        """
         snapshot_script = Path(__file__).with_name("dashboard_links.js").read_text(encoding="utf-8")
         return self._page.evaluate(snapshot_script)
 
-    def save_session_state(self, directory):
-        """Save this fresh site's confirmed authentication outside generated code."""
+    def save_session_state(self, directory: str | os.PathLike[str] | None) -> None:
+        """Replace the stored sign-in session so it can outlast this browser.
+
+        Args:
+            directory: Private profile directory, or None to use configured or default storage.
+        """
         from .runtime_profile import save_browser_profile
 
         self._check()
         save_browser_profile(self._context, directory, self._url)
 
-    def observe_network(self, callback):
-        """Install passive capture before opening and navigating this browser."""
+    def observe_network(self, callback: CDPEventHandler | None) -> None:
+        """Set the network listener before opening the browser.
+
+        Args:
+            callback: Function accepting a protocol event name and its payload.
+                Pass None to open the browser without a listener.
+
+        Raises:
+            BrowserError: This session already has an open browser context.
+        """
         if self._context is not None:
             raise BrowserError("Install network capture before opening the browser.")
         self._on_event = callback
 
-    def wait_for_enter(self, prompt, input_stream=None, output_stream=None, poll=None):
+    def wait_for_enter(
+        self,
+        prompt: str,
+        input_stream: TextIO | None = None,
+        output_stream: TextIO | None = None,
+        poll: Callable[[], None] | None = None,
+        *,
+        terminal_poll_seconds: float = EVENT_POLL_SECONDS,
+    ) -> None:
         """Wait for interactive confirmation while dispatching browser events or a poll callback.
 
-        Reject piped input and terminal closure; keep browser cancellation and liveness
-        checks active throughout the Windows or selector-based terminal loop.
+        Args:
+            prompt: Instructions to print before waiting for Enter.
+            input_stream: Interactive input stream. Omit to use standard input.
+                On Windows the stream qualifies the terminal and the Windows
+                console supplies the keystrokes.
+            output_stream: Stream for the prompt. Omit to use standard error.
+            poll: Optional callback to dispatch events in place of the default
+                Playwright wait.
+            terminal_poll_seconds: Maximum time to wait for readable terminal
+                input in each selector call on platforms other than Windows.
+
+        Returns:
+            None after Enter on Windows or after reading a nonempty terminal
+            line on other platforms.
+
+        Raises:
+            BrowserError: Interactive input or the browser session is unavailable.
+            KeyboardInterrupt: The user cancelled.
         """
         incoming = sys.stdin if input_stream is None else input_stream
         outgoing = sys.stderr if output_stream is None else output_stream
@@ -353,7 +483,7 @@ class BrowserSession:
                         else:
                             self._connection.pump()
 
-                        if not terminal.select(timeout=EVENT_POLL_SECONDS):
+                        if not terminal.select(timeout=terminal_poll_seconds):
                             continue
                         if not incoming.readline():
                             raise BrowserError("Terminal input closed. Start a fresh command to retry.")
@@ -363,10 +493,33 @@ class BrowserSession:
         except Exception:
             raise BrowserError("The browser session ended unexpectedly. Start a fresh command to retry.") from None
 
-    def confirm_login(self, input_stream=None, output_stream=None, prompt=None):
-        """Accept user confirmation only on the website origin outside recognizable login UI.
+    def confirm_login(
+        self,
+        input_stream: TextIO | None = None,
+        output_stream: TextIO | None = None,
+        prompt: str | None = None,
+    ) -> LoginConfirmation:
+        """Accept terminal confirmation on the original website's origin.
 
-        The result records user-confirmed authentication, not a verified API request.
+        Require a page on that origin without a recognizable login route or
+        visible password field. These checks describe the current page.
+
+        Args:
+            input_stream: Interactive terminal as accepted by wait_for_enter.
+                Omit to use standard input.
+            output_stream: Stream for the prompt. Omit to use standard error.
+            prompt: Optional replacement for the default sign-in instructions.
+
+        Returns:
+            A dictionary with three fields. `sessionReady` is always True after
+            accepting confirmation on the requested site. `authentication` is
+            `"user-confirmed"` to record how sign-in was acknowledged.
+            `apiVerified` is always False because confirmation sends no API request.
+
+        Raises:
+            BrowserError: The terminal or browser is unavailable, or the current
+                page does not appear ready for confirmation.
+            KeyboardInterrupt: The user cancelled.
         """
         self.wait_for_enter(
             prompt
@@ -377,7 +530,8 @@ class BrowserSession:
         try:
             current_frame_url = self.current_url()
             final_path_segment = urlsplit(current_frame_url).path.rstrip("/").split("/")[-1].lower()
-            if origin(current_frame_url) != self._origin or final_path_segment in {"login", "signin", "sign-in", "sign_in", "mfa"} or self._password_visible():
+            is_sign_in_path = final_path_segment in {"login", "signin", "sign-in", "sign_in", "mfa"}
+            if origin(current_frame_url) != self._origin or is_sign_in_path or self._password_visible():
                 raise BrowserError("Login is not complete. Sign in and return to the requested website before confirming.")
         except (BrowserError, KeyboardInterrupt):
             raise
@@ -389,11 +543,16 @@ class BrowserSession:
             "apiVerified": False,
         }
 
-    def _password_visible(self):
-        """Detect visible password inputs without reading their values."""
+    def _password_visible(self) -> bool:
+        """Check for visible password inputs without reading their values.
+
+        Returns:
+            True when Playwright finds at least one visible password input,
+            False when it finds none.
+        """
         return self._page.locator('input[type="password"]:visible').count() > 0
 
-    def close(self):
+    def close(self) -> None:
         """Best-effort close owned resources, remove the temporary profile and restore signals.
 
         A disconnected browser must not prevent driver/profile cleanup or restoration
@@ -421,8 +580,13 @@ class BrowserSession:
                 signal.signal(event, previous)
             self._signals.clear()
 
-    def __exit__(self, *_args):
-        """Release the owned browser resources when leaving the context manager."""
+    def __exit__(self, *_args: object) -> None:
+        """Release the owned browser and temporary profile on every outcome.
+
+        Args:
+            *_args: Context manager exception details. Cleanup is the same on
+                success and failure.
+        """
         self.close()
 
 
