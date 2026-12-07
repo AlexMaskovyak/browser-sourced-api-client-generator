@@ -11,8 +11,11 @@ exported from the process.
 1. Trace the recorder's event, drain, and capture entry points. Document when
    the recorder holds a request or response body, when it discards one, and
    when it removes listeners. Keep transport and event order unchanged.
+   Preserve the fixed Chrome buffer, response body, pending queue and drain
+   limits, as well as the existing constructor and manual capture inputs.
 2. Review the recorder and the synthetic capture and login-capture tests.
-   Annotate inputs and results, and separate test setup, actions and assertions.
+   Check each result against its callers. Annotate inputs and results and
+   separate test setup, actions and assertions.
    Keep existing coverage for unrelated frames, reordered responses, failed
    body reads, and queue capacity.
 3. Run `poetry run pytest tests/capture/test_capture.py tests/capture/test_login_capture.py`
