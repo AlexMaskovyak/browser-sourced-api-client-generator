@@ -256,10 +256,11 @@ def artifact_reference(document: Artifact) -> dict[str, object]:
         document: Manifest document whose source contributed to the generated package.
 
     Returns:
-        A JSON object with the manifest document's `id`, its `sha256` content hash
-        and its `provenance`. Provenance records how the document was obtained,
-        where it came from, and which tool supplied it. Match the ID and hash
-        against the manifest to identify the exact source used to build the client.
+        A dictionary with string keys. `id` is the document ID string and `sha256`
+        is the hexadecimal content digest. `provenance` is a dictionary containing
+        the acquisition method string `source`, the string lists `locations` and
+        `derivedFrom` (source locations and parent document IDs), and `producers`,
+        a list of dictionaries with `name` and `version` strings.
     """
     return {
         "id": document.id,
@@ -283,10 +284,38 @@ def generate_bundle(source: str | Path, output: str | Path, name: str, identifie
         allow_inferred: Permit generation from an inferred API definition.
 
     Returns:
-        The report written to `generation.json` and printed by the CLI. The
-        `generator` and `operations` fields identify the backend and generated
-        operations. `lineage` identifies the selected service and the manifest
-        documents that supplied its definition.
+        A dictionary with string keys, written to `generation.json` and printed
+        by the CLI. All backends include these keys:
+
+        - `generator` and `generatorVersion`: Strings naming the SDK generator
+          and its installed version.
+        - `generationMode`: String identifying `openapi`, `graphql-schema` or
+          `operation-documents`. `operations` lists the generated operation names
+          as strings and can be empty. `liveVerified` is False.
+        - `lineage`: Dictionary identifying the manifest evidence. The strings
+          `inputBundleSha256` and `normalizedBundleSha256` are hexadecimal hashes
+          using `bundleHashFormat`, a string naming the encoding. `producer` has
+          the tool's `name` and `version` strings. `sourceBundles` lists source
+          manifests, each with a `sha256` string, a `producer` dictionary and a
+          `createdAt` timestamp string.
+
+        Within `lineage`, `service` is a dictionary with `id`, `protocol`,
+        `endpoint`, `confidence` and `status` strings for the selected service.
+        `schemaArtifact` and `sourceSchemaArtifact` are dictionaries shaped like
+        `artifact_reference` or None. `operationArtifacts` lists those references,
+        `unassignedArtifacts` lists unassigned document ID strings, and
+        `otherServices` lists dictionaries with `id` and `status` strings.
+        Each list is empty when there are no corresponding records.
+
+        OpenAPI adds `definitionSha256` (the definition's hexadecimal digest)
+        and `definitionValidated` (True). Schema-backed GraphQL adds that same
+        definition digest, `schemaValidated` (True), and the hexadecimal
+        `operationsSha256` and `generatedOperationsSha256` digests for input and
+        generated operation text. GraphQL without a schema adds `schemaValidated`
+        (False), `responseModels` (a string), `operationsSha256` (the hexadecimal
+        digest of its operation metadata), `operationDocumentSha256` (a dictionary
+        from operation names to document digests) and `limitations` (a list of
+        strings explaining what could not be validated).
     """
     from .generation import generate
 
