@@ -34,10 +34,14 @@ def test_repeat_generation_is_identical_and_excludes_login_query(tmp_path: Path)
 
 
 def project_files(root: Path) -> dict[str, bytes]:
-    """Return file contents keyed by relative path for comparison across builds.
+    """Collect generated files for comparison across builds.
 
     Args:
         root: Generated project directory to read.
+
+    Returns:
+        A dictionary from each file's slash-separated path relative to root
+        to its raw bytes. An empty project returns an empty dictionary.
     """
     return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()}
 

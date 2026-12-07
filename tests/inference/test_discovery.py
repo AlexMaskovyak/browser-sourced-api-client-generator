@@ -17,7 +17,12 @@ from website_client.discovery import Discovery, import_har, publish
 
 @pytest.fixture
 def private_value() -> str:
-    """Return the recognizable test value that must stay out of saved output."""
+    """Supply a marker for checking discovery redaction.
+
+    Returns:
+        The synthetic string tests put in private inputs and expect to be
+        absent from saved files.
+    """
     return "private-value-never-persist"
 
 

@@ -13,11 +13,15 @@ from .records import Manifest
 
 
 def read_text(source: str | PathLike[str], limit: int = MAX_BUNDLE_BYTES) -> str:
-    """Return UTF-8 text from a file, manifest directory or noninteractive stdin.
+    """Read a bounded UTF-8 input.
 
     Args:
         source: Input path, directory containing `manifest.json`, or `-` for stdin.
         limit: Maximum number of bytes to accept.
+
+    Returns:
+        The decoded text exactly as read, including any trailing newline. An
+        input containing zero bytes returns an empty string.
 
     Raises:
         BrowserError: The source cannot be read as UTF-8 within the size limit.
@@ -43,11 +47,15 @@ def read_text(source: str | PathLike[str], limit: int = MAX_BUNDLE_BYTES) -> str
 
 
 def read_manifest(source: str | PathLike[str], limit: int = MAX_BUNDLE_BYTES) -> Manifest:
-    """Parse and return a validated manifest from strict JSON.
+    """Parse and validate a discovery manifest from JSON.
 
     Args:
         source: Input path, directory containing `manifest.json`, or `-` for stdin.
         limit: Maximum encoded size of the input in bytes.
+
+    Returns:
+        A validated Manifest with the source metadata, API services, and
+        documents that those services refer to by ID.
 
     Raises:
         BrowserError: The input cannot be read or fails JSON or manifest validation.
@@ -89,10 +97,15 @@ def reject_constant(_value: str) -> NoReturn:
 
 
 def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """Return a JSON object with each key present once.
+    """Build one JSON object while rejecting duplicate member names.
 
     Args:
-        pairs: Key and value pairs from the JSON decoder in source order.
+        pairs: Key and decoded value pairs from the JSON decoder in source order.
+
+    Returns:
+        A dictionary keyed by the JSON member names in source order. Each name
+        maps to its original decoded value. An empty pair list returns an empty
+        dictionary.
 
     Raises:
         ValueError: The source lists a key more than once.

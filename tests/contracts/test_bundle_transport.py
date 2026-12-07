@@ -12,7 +12,12 @@ from website_client.discovery_manifest import read_bundle, read_text, validate_b
 
 
 def independent_bundle() -> dict[str, Any]:
-    """Return manifest data with one report and no services, using only the standard library."""
+    """Build a producer example using only the standard library.
+
+    Returns:
+        A version 1 manifest dictionary with an empty services list and one
+        report document containing forms JSON and its matching SHA-256 digest.
+    """
     content = '{"forms": []}'
     producer = {"name": "separate-tool", "version": "1"}
     return {

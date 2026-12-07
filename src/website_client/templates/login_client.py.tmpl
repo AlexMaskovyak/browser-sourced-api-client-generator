@@ -90,7 +90,11 @@ def main(args: Sequence[str] | None = None) -> int:
         args: Command arguments, including login. Omit to read the terminal arguments.
 
     Returns:
-        The sign-in command's exit status.
+        Zero after confirmation, one for a browser error, or 130 for
+        cancellation.
+
+    Raises:
+        SystemExit: Argparse handles help and invalid or incomplete arguments.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["login"])

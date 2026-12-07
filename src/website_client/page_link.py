@@ -23,10 +23,12 @@ class PageLink:
             raise ValueError("A page link needs a literal website path.")
 
     def openapi_paths(self) -> dict[str, Any]:
-        """Return the contents of the OpenAPI `paths` mapping for this page.
+        """Describe this linked page in an OpenAPI document.
 
-        The page path is the only key. Its `get` entry names the generated
-        `read_linked_page` operation and describes the HTML response as a string.
+        Returns:
+            A mapping with the literal page path as its only key. The value
+            defines a GET named `read_linked_page` with an HTTP 200 HTML
+            response represented as a string.
         """
         return {
             self.path: {
@@ -52,8 +54,9 @@ def first_page_link(website: str, dashboard: str, hrefs: Iterable[str]) -> PageL
         hrefs: Href values in dashboard document order, including relative links.
 
     Returns:
-        A literal path for an ordinary HTML read. Selection skips links with a
-        query, fragment or variable path segment.
+        A PageLink containing the first eligible literal path in document order.
+        Selection skips links with a query, fragment or variable path segment.
+        Returns None when the dashboard is on another origin or no link qualifies.
     """
     allowed_origin = origin(website)
     if origin(dashboard.split("#", 1)[0]) != allowed_origin:
