@@ -136,5 +136,5 @@ Explain REST and GraphQL through the same manifest fields. Check Python line len
 ## Resolve manifest factory types at runtime
 
 1. Move the shared version 1 format constants, JSON and hash functions, and endpoint normalization below the factory and record modules in the dependency order. Preserve the existing factory entry points and JSON output.
-2. Import the record types normally so Python can resolve the public annotations. Return a validated `Service` from `service()`, matching the document factory, and keep `new_bundle()` compatible with existing decoded dictionaries.
+2. Import the record types normally so Python can resolve the public annotations. Remove the two wrapper functions and let `Artifact.create()` and `Service.create()` accept enum members or their string values. Keep `new_bundle()` compatible with existing decoded dictionaries.
 3. Verify runtime type reflection, the returned record classes and equivalent saved JSON from record and dictionary inputs. Run the focused tests, contributor checker and full offline suite, and verify the pushed commit on GitHub.
