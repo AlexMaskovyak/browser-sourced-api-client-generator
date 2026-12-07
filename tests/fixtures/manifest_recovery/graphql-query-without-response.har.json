@@ -1,0 +1,24 @@
+{
+  "log": {
+    "version": "1.2",
+    "entries": [
+      {
+        "request": {
+          "method": "POST",
+          "url": "https://api.example.test/graphql",
+          "postData": {
+            "mimeType": "application/json",
+            "text": "{\"operationName\":\"ListItems\",\"query\":\"query ListItems { items { state } }\"}"
+          }
+        },
+        "response": {
+          "status": 0,
+          "content": {
+            "mimeType": "application/json",
+            "text": ""
+          }
+        }
+      }
+    ]
+  }
+}
