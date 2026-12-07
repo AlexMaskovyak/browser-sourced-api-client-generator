@@ -77,6 +77,33 @@ def test_capture_discards_request_headers_and_sanitizes_response_values() -> Non
     assert files_with_private_values == []
 
 
+def test_same_origin_redirect_records_both_exchanges_without_retaining_prior_body_bytes() -> None:
+    """A reused request ID records the redirect before the final response under that ID."""
+    capture, connection = _network_capture()
+    original_body = '{"count":1}'
+    _send_request(capture, url="https://example.test/start", method="POST", post_data=original_body)
+    assert capture.pending_bytes == len(original_body.encode()), "The original request body must occupy the queue."
+    redirect_event = {
+        "requestId": "one",
+        "documentURL": "https://example.test/app",
+        "type": "Fetch",
+        "request": {"url": "https://example.test/items", "method": "GET"},
+        "redirectResponse": {"status": 303, "mimeType": "text/plain"},
+    }
+
+    capture.event("Network.requestWillBeSent", redirect_event)
+
+    assert capture.pending_bytes == 0, "The redirect must release the preceding POST body bytes."
+    connection.call.assert_not_called()
+
+    _send_response(capture)
+    capture.event("Network.loadingFinished", {"requestId": "one"})
+
+    observed_exchanges = [(entry["request"]["url"], entry["response"]["status"]) for entry in capture.discovery.entries]
+    assert observed_exchanges == [("https://example.test/start", 303), ("https://example.test/items", 200)]
+    connection.call.assert_called_once_with("Network.getResponseBody", {"requestId": "one"})
+
+
 def test_foreign_document_events_are_ignored() -> None:
     """A foreign document cannot contribute pending requests or trigger body retrieval."""
     capture, connection = _network_capture()

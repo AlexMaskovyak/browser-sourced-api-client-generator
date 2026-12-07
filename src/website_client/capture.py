@@ -277,7 +277,19 @@ class NetworkCapture:
             "startedDateTime": datetime.fromtimestamp(params.get("wallTime", time.time()), timezone.utc).isoformat(),
         }
 
-    def _record_response(self, identifier: str, params: dict[str, Any], *, http_versions: Mapping[str, str] = HTTP_VERSION_BY_BROWSER_PROTOCOL) -> None:
+    def _record_redirect(self, identifier: str, response: _BrowserResponse) -> None:
+        """Finish the previous exchange before reusing its request ID.
+
+        Args:
+            identifier: Request ID still present in the pending queue.
+            response: Redirect response supplying its status and media type.
+        """
+        previous = self.pending.pop(identifier)
+        self.pending_bytes -= previous.pop("_bytes", 0)
+        previous["response"] = {"status": response.get("status", 0), "content": {"mimeType": response.get("mimeType")}}
+        self.discovery.add(previous)
+
+    def _record_response(self, identifier: str, params: _ResponseEvent, *, http_versions: Mapping[str, str] = HTTP_VERSION_BY_BROWSER_PROTOCOL) -> None:
         """Attach the response metadata to its pending request.
 
         Args:
