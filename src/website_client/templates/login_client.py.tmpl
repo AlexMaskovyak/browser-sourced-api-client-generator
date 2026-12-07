@@ -1,12 +1,12 @@
 """Open this website in a fresh browser and complete interactive login."""
 
 import argparse
+import json
+import sys
 from collections.abc import Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
-import json
 from importlib.resources import files
 from os import PathLike
-import sys
 
 from .browser import BrowserError, BrowserSession
 
@@ -22,7 +22,13 @@ def login(url: str | None = WEBSITE, *, browser: str = "chrome", browser_path: s
         browser_path: Absolute path to a custom browser executable.
 
     Returns:
-        A context manager for the signed-in browser session.
+        A context manager. Enter it to open Chrome and wait for the user's
+        confirmation. The context yields the confirmed session, then closes
+        the browser when the caller leaves the context.
+
+    Raises:
+        BrowserError: Entering the context fails if sign-in cannot start or a
+            client that saves its session is given a URL outside its recorded origin.
     """
     return _login(url, browser, browser_path)
 
@@ -42,12 +48,17 @@ def _login(
         browser: Installed browser to launch.
         browser_path: Optional browser executable.
         recorded_website: Sign-in address built into the package by the generator.
+
+    Yields:
+        The confirmed browser session. For saved-session clients, saves the
+        private profile before yielding and closes the browser on context exit.
     """
     metadata = files(__package__).joinpath("_public.json")
     is_application = metadata.is_file()
     observer = None
     if is_application:
         from .runtime_profile import EndpointHeaderObserver, save_browser_profile, service_origin
+
         if service_origin(url) != service_origin(recorded_website):
             raise BrowserError("Login URL must use the generated website origin.")
         settings = json.loads(metadata.read_text())
@@ -61,7 +72,14 @@ def _login(
         if observe_request is not None:
             session._page.remove_listener("request", observe_request)
         if is_application:
-            save_browser_profile(session._context, None, recorded_website, api_endpoint=api_endpoint, endpoint_headers=observer.saved() if observer else None)
+            observed_headers = observer.saved() if observer else None
+            save_browser_profile(
+                session._context,
+                None,
+                recorded_website,
+                api_endpoint=api_endpoint,
+                endpoint_headers=observed_headers,
+            )
         yield session
 
 
@@ -70,6 +88,13 @@ def main(args: Sequence[str] | None = None) -> int:
 
     Args:
         args: Command arguments, including login. Omit to read the terminal arguments.
+
+    Returns:
+        Zero after confirmation, one for a browser error, or 130 for
+        cancellation.
+
+    Raises:
+        SystemExit: Argparse handles help and invalid or incomplete arguments.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["login"])
@@ -84,9 +109,12 @@ def add_login_arguments(parser: argparse.ArgumentParser, *, recorded_website: st
         parser: Parser that accepts the sign-in address and browser options.
         recorded_website: Sign-in address supplied by generation, when available.
     """
-    parser.add_argument("--url", default=recorded_website, help="Override the website's starting URL.")
-    parser.add_argument("--browser", choices=["chrome", "chromium"], default="chrome")
-    parser.add_argument("--browser-path", help="Path to the installed browser executable.")
+    url_help = "HTTPS website sign-in address. Omit to use the recorded address."
+    if recorded_website is None:
+        url_help = "Required HTTPS website sign-in address."
+    parser.add_argument("--url", default=recorded_website, help=url_help)
+    parser.add_argument("--browser", choices=["chrome", "chromium"], default="chrome", help="Installed browser to open. Default: chrome.")
+    parser.add_argument("--browser-path", help="Absolute path to the installed browser executable.")
 
 
 def run_login(options: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
@@ -95,6 +123,12 @@ def run_login(options: argparse.Namespace, parser: argparse.ArgumentParser) -> i
     Args:
         options: Parsed sign-in address and browser options.
         parser: Parser used to report missing arguments.
+
+    Returns:
+        Zero after sign-in confirmation, one for a browser error or 130 for cancellation.
+
+    Raises:
+        SystemExit: Argparse exits with status two when the login URL is missing.
     """
     if not options.url:
         parser.error("Supply the website login address with --url https://...")

@@ -344,8 +344,14 @@ def add_public_client(project: GeneratedProject, name: str, source: str, website
     return True
 
 
-def add_browser_login(project, website, name):
-    """Add a browser launcher to the upstream SDK and preserve its generated files."""
+def add_browser_login(project: GeneratedProject, website: str | None, name: str) -> None:
+    """Add the browser launcher and its instructions to the generated project.
+
+    Args:
+        project: Staged OpenAPI package to receive the launcher.
+        website: Recorded HTTPS sign-in address, or None to require the caller's URL.
+        name: Installed command name for this package.
+    """
     login_module = render_template("login_client.py.tmpl", website=repr(website))
     root = project.directory
     (root / project.package_name / "_login.py").write_text(login_module)
@@ -357,7 +363,11 @@ def add_browser_login(project, website, name):
     license_file = next(entry for entry in distribution.files or () if entry.name == "LICENSE" and ".dist-info/" in str(entry))
     (root / "LICENSE").write_text(license_file.read_text())
     readme = root / "README.md"
-    login_command = "python3 client.py login" if "login" in project.operations else f"{name} login"
+    # An API operation can already own the CLI name "login". In that case the
+    # package module runs browser sign-in from either an installed wheel or source.
+    login_command = f"{name} login"
+    if "login" in project.operations:
+        login_command = f"python3 -m {project.package_name}._login login"
     instructions = render_template("login_readme.md.tmpl", login_command=login_command)
     endpoint_guide = readme.read_text() if project.operations else ("This OpenAPI definition contains zero endpoints. Browser login is available.\n")
     readme.write_text(instructions + "\n" + endpoint_guide)

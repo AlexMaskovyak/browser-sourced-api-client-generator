@@ -9,7 +9,7 @@ from graphql import parse
 
 from website_client.browser import BrowserError
 from website_client.cli import main
-from website_client.self_discovery import DiscoveryObserver, SelfDiscovery, schema_url, validate_settings
+from website_client.self_discovery import MAX_AUTH_ORIGINS, DiscoveryObserver, SelfDiscovery, schema_url, validate_settings
 from website_client.session_http import BrowserLoginTransport
 
 
@@ -35,35 +35,162 @@ def test_same_origin_schema_links_are_resolved():
     assert schema_url("https://example.test/docs/", "openapi.yaml") == "https://example.test/docs/openapi.yaml"
 
 
-def test_observer_keeps_headers_scoped_and_discovers_only_after_login():
-    """Discovery accepts only active same-site events, strips private URL data, and clears headers."""
+def test_observer_collects_session_headers_before_collecting_graphql_candidates() -> None:
+    """Before discovery starts, a GraphQL request supplies headers only for its API origin."""
     observer = DiscoveryObserver("https://example.test/app")
-    event = {
-        "documentURL": "https://example.test/app",
-        "request": {
-            "url": "https://api.example.test/graphql?query=query%20Probe%20%7B__typename%7D&private=do-not-store",
-            "method": "GET",
-            "headers": {"Authorization": "private-token", "Cookie": "private-cookie"},
-        },
-    }
-    observer.event("Network.requestWillBeSent", event)
+    endpoint = "https://api.example.test/graphql"
+    expected_headers = {("api.example.test", 443): {"authorization": "fixture-token"}}
 
-    assert observer.graphql_endpoints == []
+    _observe_graphql_request(observer, endpoint, headers={"Authorization": "fixture-token"})
 
+    observed_endpoints = observer.graphql_endpoints
+    stored_headers = observer.headers
+    assert not observed_endpoints, f"Expected no candidates before discovery, got {observed_endpoints!r}"
+    assert stored_headers == expected_headers, "Expected the API origin's authorization header before discovery"
+
+
+def test_active_observer_ignores_requests_from_a_foreign_document() -> None:
+    """An unrelated document supplies neither a GraphQL candidate nor session headers."""
+    observer = DiscoveryObserver("https://example.test/app")
     observer.discovering = True
-    observer.event("Network.requestWillBeSent", {**event, "documentURL": "https://sso.test"})
+    endpoint = "https://api.example.test/graphql"
 
-    assert observer.graphql_endpoints == []
+    _observe_graphql_request(observer, endpoint, headers={"Authorization": "fixture-token"}, document_url="https://sso.test")
 
-    observer.event("Network.requestWillBeSent", event)
+    observed_endpoints = observer.graphql_endpoints
+    stored_headers = observer.headers
+    assert not observed_endpoints, f"Expected no candidates from a foreign document, got {observed_endpoints!r}"
+    assert not stored_headers, f"Expected no header origins from a foreign document, got {list(stored_headers)!r}"
 
-    assert observer.graphql_endpoints == ["https://api.example.test/graphql"]
-    assert observer.headers == {("api.example.test", 443): {"authorization": "private-token"}}
-    assert "do-not-store" not in repr(vars(observer))
+
+def test_active_observer_keeps_only_the_endpoint_and_allowed_headers() -> None:
+    """An observed GraphQL GET keeps the query-free URL and excludes the cookie."""
+    observer = DiscoveryObserver("https://example.test/app")
+    observer.discovering = True
+    expected_endpoint = "https://api.example.test/graphql"
+    expected_headers = {("api.example.test", 443): {"authorization": "fixture-token"}}
+    private_query_value = "do-not-store"
+    request = {
+        "url": f"{expected_endpoint}?query=query%20Probe%20%7B__typename%7D&private={private_query_value}",
+        "method": "GET",
+        "headers": {"Authorization": "fixture-token", "Cookie": "fixture-cookie"},
+    }
+
+    _observe_request(observer, request)
+
+    observed_endpoints = observer.graphql_endpoints
+    stored_headers = observer.headers
+    assert observed_endpoints == [expected_endpoint], "Expected the GraphQL URL without its query string"
+    assert stored_headers == expected_headers, "Expected only the authorization header scoped to the API origin"
+    assert private_query_value not in repr(vars(observer)), "Expected the observer to discard the private query value"
+
+
+def test_clearing_observer_erases_headers_and_keeps_graphql_candidates() -> None:
+    """Clearing session headers leaves the collected GraphQL endpoint available."""
+    observer = DiscoveryObserver("https://example.test/app")
+    endpoint = "https://api.example.test/graphql"
+    observer.headers[("api.example.test", 443)] = {"authorization": "fixture-token"}
+    observer.graphql_endpoints.append(endpoint)
 
     observer.clear()
 
-    assert observer.headers == {}
+    observed_endpoints = observer.graphql_endpoints
+    stored_headers = observer.headers
+    assert not stored_headers, f"Expected clear to erase headers for all origins, got {list(stored_headers)!r}"
+    assert observed_endpoints == [endpoint], "Expected clear to preserve the collected endpoint"
+
+
+def test_headerless_origins_do_not_use_slots_needed_by_a_late_graphql_request() -> None:
+    """A late GraphQL request supplies an endpoint and the only stored headers after headerless traffic."""
+    observer = DiscoveryObserver("https://example.test/app")
+    observer.discovering = True
+    _observe_headerless_assets(observer)
+    expected_endpoint = "https://api.example.test/graphql"
+    expected_headers = {("api.example.test", 443): {"authorization": "fixture-token"}}
+
+    _observe_graphql_request(observer, expected_endpoint, headers={"Authorization": "fixture-token"})
+
+    observed_endpoints = observer.graphql_endpoints
+    stored_headers = observer.headers
+    assert observed_endpoints == [expected_endpoint], "Expected headerless traffic to leave the late GraphQL request discoverable"
+    assert stored_headers == expected_headers, "Expected headerless assets to consume no header slots"
+
+
+def test_full_header_store_still_allows_graphql_discovery_at_a_new_origin() -> None:
+    """A full header store keeps its entries while discovery records the late GraphQL endpoint."""
+    observer = DiscoveryObserver("https://example.test/app")
+    observer.discovering = True
+    expected_headers = _fill_header_store(observer)
+    expected_endpoint = "https://late.example.test/graphql"
+    private_query_value = "do-not-store"
+
+    _observe_graphql_request(observer, f"{expected_endpoint}?private={private_query_value}", headers={"Authorization": "late-fixture-token"})
+
+    observed_endpoints = observer.graphql_endpoints
+    stored_headers = observer.headers
+    assert observed_endpoints == [expected_endpoint], "Expected the late GraphQL endpoint without its query string even when header storage is full"
+    assert stored_headers == expected_headers, "Expected a full header store to retain its original entries without saving the new origin"
+    assert private_query_value not in repr(vars(observer)), "Expected the observer to discard the late request's private query value"
+
+
+def _observe_headerless_assets(observer: DiscoveryObserver, *, header_origin_limit: int = MAX_AUTH_ORIGINS) -> None:
+    """Send one more headerless asset request than the number of available origin slots.
+
+    Args:
+        observer: Observer that receives the synthetic GET requests.
+        header_origin_limit: Number of origins the observer can store headers for.
+    """
+    for index in range(header_origin_limit + 1):
+        _observe_request(observer, {"url": f"https://asset{index}.test/script.js", "method": "GET", "headers": {}})
+
+
+def _fill_header_store(observer: DiscoveryObserver, *, header_origin_limit: int = MAX_AUTH_ORIGINS) -> dict[tuple[str, int], dict[str, str]]:
+    """Send one authorization header per origin and return the expected header store.
+
+    Args:
+        observer: Observer that receives the synthetic GET requests.
+        header_origin_limit: Number of distinct HTTPS origins to send.
+
+    Returns:
+        Mapping from each origin's host and port to its lowercase header name and value.
+    """
+    expected_headers = {}
+    for index in range(header_origin_limit):
+        host = f"api{index}.test"
+        token = f"fixture-token-{index}"
+        _observe_request(observer, {"url": f"https://{host}/data", "method": "GET", "headers": {"Authorization": token}})
+        expected_headers[(host, 443)] = {"authorization": token}
+    return expected_headers
+
+
+def _observe_graphql_request(observer: DiscoveryObserver, url: str, *, headers: dict[str, str], document_url: str | None = None) -> None:
+    """Send a POST with a synthetic GraphQL query to the observer.
+
+    Args:
+        observer: Observer that receives the request.
+        url: Destination of the GraphQL request.
+        headers: Request headers to include in the browser event.
+        document_url: Page that initiated the request. Defaults to the observer's website URL.
+    """
+    request = {
+        "url": url,
+        "method": "POST",
+        "headers": headers,
+        "postData": json.dumps({"query": "query Probe { __typename }"}),
+    }
+    _observe_request(observer, request, document_url=document_url)
+
+
+def _observe_request(observer: DiscoveryObserver, request: dict[str, object], *, document_url: str | None = None) -> None:
+    """Deliver a synthetic Chrome request event to the observer.
+
+    Args:
+        observer: Observer that receives the event.
+        request: Browser request fields, including its destination, method and headers.
+        document_url: Page that initiated the request. Defaults to the observer's website URL.
+    """
+    initiating_url = observer.url if document_url is None else document_url
+    observer.event("Network.requestWillBeSent", {"documentURL": initiating_url, "request": request})
 
 
 def session():

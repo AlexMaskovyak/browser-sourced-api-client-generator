@@ -1,5 +1,8 @@
 """Offline command orchestration for interoperable discovery producers."""
 
+from __future__ import annotations
+
+import argparse
 import json
 import sys
 import tempfile
@@ -15,8 +18,18 @@ from .discovery_manifest.records import Artifact, Kind, Manifest, Producer, Prot
 from .normalization import normalize_manifest, select_service
 
 
-def add_commands(commands, generate_command, definition):
-    """Register import/normalize commands and manifest-based generation options."""
+def add_commands(
+    commands: argparse._SubParsersAction,
+    generate_command: argparse.ArgumentParser,
+    definition: argparse._MutuallyExclusiveGroup,
+) -> None:
+    """Register offline pipeline commands on the generator's CLI.
+
+    Args:
+        commands: Top-level subcommands to add `import` and `normalize` to.
+        generate_command: Existing `generate` parser to add service selection to.
+        definition: Mutually exclusive generation inputs, including the new `--manifest`.
+    """
     definition.add_argument(
         "--manifest",
         "--bundle",
@@ -32,7 +45,10 @@ def add_commands(commands, generate_command, definition):
     normalize = commands.add_parser(
         "normalize",
         help="Validate and combine discovery manifests without opening a browser.",
-        description="Validate definitions and assign generation status to each API. Reads discovery manifests and writes one manifest JSON document. Sends no API requests; blocked APIs remain in the output for inspection.",
+        description=(
+            "Validate definitions and assign generation status to each API. Reads discovery manifests "
+            "and writes one manifest JSON document. Sends no API requests; blocked APIs remain in the output for inspection."
+        ),
     )
     normalize.add_argument(
         "--input",
@@ -55,7 +71,10 @@ def add_commands(commands, generate_command, definition):
     imported = commands.add_parser(
         "import",
         help="Create a manifest from operations or an API definition.",
-        description="Read OpenAPI, GraphQL operations, or an optional GraphQL schema and write manifest JSON. Sends no API requests. Use --endpoint for GraphQL or OpenAPI without absolute server URLs.",
+        description=(
+            "Read OpenAPI, GraphQL operations, or an optional GraphQL schema and write manifest JSON. "
+            "Sends no API requests. Use --endpoint for GraphQL or OpenAPI without absolute server URLs."
+        ),
     )
     source = imported.add_mutually_exclusive_group()
     source.add_argument("--openapi", help="Local OpenAPI JSON/YAML file, or '-' for stdin.")
@@ -88,11 +107,19 @@ def add_commands(commands, generate_command, definition):
     imported.add_argument("--output", default="-", help="New manifest JSON file; default stdout.")
 
 
-def import_definition(options) -> Manifest:
+def import_definition(options: argparse.Namespace) -> Manifest:
     """Convert local definitions into a portable manifest with explicit endpoint ownership.
 
-    GraphQL operations alone are supported. A full schema is optional enrichment.
-    Validate documents before emitting them, and allow only one stdin source."""
+    Args:
+        options: Parsed `import` inputs, endpoint override and source description.
+
+    Returns:
+        A discovery manifest with each API linked to its imported documents.
+        GraphQL can supply named operations without a schema.
+
+    Raises:
+        BrowserError: An input is missing, invalid or cannot be associated with an API.
+    """
     if not (options.openapi or options.graphql_schema or options.operations):
         raise BrowserError("Supply --operations, --openapi or --graphql-schema.")
     if options.operations and not options.openapi and not options.graphql_schema:
@@ -179,36 +206,62 @@ def import_definition(options) -> Manifest:
     )
 
 
-def run_offline(options):
-    """Import or merge bounded manifest inputs and write one JSON document.
+def run_offline(options: argparse.Namespace) -> None:
+    """Run `import` or `normalize` and write one manifest to the requested destination.
 
-    Write progress to stderr so stdout can feed the next command unchanged. This
-    path never opens a browser or sends service requests."""
+    Args:
+        options: Parsed command, inputs and destination. A destination of `-`
+            writes JSON to stdout. Normalization prints service statuses to stderr.
+
+    Raises:
+        BrowserError: An input is invalid, exceeds a limit or cannot be combined.
+    """
     if options.command == "import":
-        value = import_definition(options)
-    else:
-        sources = options.input or ["-"]
-        if len(sources) > MAX_MERGE_BUNDLES:
-            raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
-        if sources.count("-") > 1:
-            raise BrowserError("Only one bundle input can use stdin.")
-        inputs, remaining = [], MAX_BUNDLE_BYTES
-        for source in sources:
-            document = read_manifest(source, limit=remaining)
-            remaining -= len(encoded(document.to_dict()).encode("utf-8"))
-            inputs.append(document)
-        value = normalize_manifest(
-            merge_manifests(tuple(inputs)),
-            bind_schema=options.bind_schema,
-            bind_operations=options.bind_operations,
-        )
-        summary = "; ".join(f"{item.id} [{item.protocol.value} {item.endpoint}]:{item.status.value}" for item in value.services)
-        print("Normalized services: " + (summary or "none"), file=sys.stderr)
-    write_manifest(value, options.output)
+        imported_manifest = import_definition(options)
+        write_manifest(imported_manifest, options.output)
+        return
+
+    manifest_paths = options.input or ["-"]
+    if len(manifest_paths) > MAX_MERGE_BUNDLES:
+        raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
+    if manifest_paths.count("-") > 1:
+        raise BrowserError("Only one bundle input can use stdin.")
+
+    manifests = []
+    remaining_input_bytes = MAX_BUNDLE_BYTES
+    for path in manifest_paths:
+        manifest = read_manifest(path, limit=remaining_input_bytes)
+        # The merger counts the canonical UTF-8 form. Debit that size before
+        # opening the next input, even when the source file used less whitespace.
+        canonical_json_bytes = encoded(manifest.to_dict()).encode("utf-8")
+        remaining_input_bytes -= len(canonical_json_bytes)
+        manifests.append(manifest)
+
+    merged_manifest = merge_manifests(tuple(manifests))
+    normalized_manifest = normalize_manifest(
+        merged_manifest,
+        bind_schema=options.bind_schema,
+        bind_operations=options.bind_operations,
+    )
+    service_summaries = (f"{service.id} [{service.protocol.value} {service.endpoint}]:{service.status.value}" for service in normalized_manifest.services)
+    summary = "; ".join(service_summaries)
+    print("Normalized services: " + (summary or "none"), file=sys.stderr)
+    write_manifest(normalized_manifest, options.output)
 
 
-def artifact_reference(document: Artifact):
-    """Serialize selected source metadata into the generation report."""
+def artifact_reference(document: Artifact) -> dict[str, object]:
+    """Describe a source document in the generated project's `generation.json`.
+
+    Args:
+        document: Manifest document whose source contributed to the generated package.
+
+    Returns:
+        A dictionary with string keys. `id` is the document ID string and `sha256`
+        is the hexadecimal content digest. `provenance` is a dictionary containing
+        the acquisition method string `source`, the string lists `locations` and
+        `derivedFrom` (source locations and parent document IDs), and `producers`,
+        a list of dictionaries with `name` and `version` strings.
+    """
     return {
         "id": document.id,
         "sha256": document.sha256,
@@ -229,6 +282,46 @@ def generate_bundle(source: str | Path, output: str | Path, name: str, identifie
         name: Distribution and installed command name.
         identifier: Service ID when the manifest contains multiple APIs.
         allow_inferred: Permit generation from an inferred API definition.
+
+    Returns:
+        A dictionary with string keys, written to `generation.json` and printed
+        by the CLI. All backends include these keys:
+
+        - `generator` and `generatorVersion`: Strings naming the SDK generator
+          and its installed version.
+        - `generationMode`: String identifying `openapi`, `graphql-schema` or
+          `operation-documents`. `operations` lists the generated operation names
+          as strings and can be empty. `liveVerified` is False because generation
+          does not test the live service.
+        - `lineage`: Dictionary identifying the manifest evidence. The strings
+          `inputBundleSha256` and `normalizedBundleSha256` are hexadecimal hashes of
+          the manifest's canonical JSON before and after normalization.
+          `bundleHashFormat` is the string `website-client-canonical-json-v1`.
+          `producer` has the original manifest's producer `name` and `version`
+          strings. `sourceBundles` lists upstream manifests recorded by
+          normalization, each with a `sha256` string, a `producer` dictionary
+          and a `createdAt` timestamp string.
+
+        Within `lineage`, `service` is a dictionary with `id`, `protocol`,
+        `endpoint`, `confidence` and `status` strings for the selected service.
+        `schemaArtifact` identifies the normalized definition given to the
+        generator, and `sourceSchemaArtifact` identifies the original definition.
+        Each is a dictionary shaped like `artifact_reference` or None when absent.
+        `operationArtifacts` lists references to the assigned operation documents,
+        `unassignedArtifacts` lists unassigned document ID strings, and
+        `otherServices` lists dictionaries with `id` and `status` strings.
+        Each list is empty when there are no corresponding records.
+
+        OpenAPI adds `definitionSha256` (the definition's hexadecimal digest)
+        and `definitionValidated` (True). Schema-backed GraphQL adds that same
+        definition digest, `schemaValidated` (True), and the hexadecimal
+        `operationsSha256` and `generatedOperationsSha256` digests for input and
+        generated operation text. GraphQL without a schema adds `schemaValidated`
+        (False), `responseModels` (the string `JSON dictionaries`),
+        `operationsSha256` (the hexadecimal digest of canonical request metadata),
+        `operationDocumentSha256` (a dictionary from each operation name to the
+        hexadecimal digest of its compiled document text), and `limitations`
+        (a list of strings explaining what could not be validated).
     """
     from .generation import generate
 

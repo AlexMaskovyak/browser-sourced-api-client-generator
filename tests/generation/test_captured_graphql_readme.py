@@ -64,6 +64,7 @@ def test_imported_graphql_readme_requires_an_explicit_endpoint(tmp_path: Path) -
     assert "`--url`" in readme
     assert "saved session" not in readme.lower()
     assert "imported-client login" not in readme
+    assert "python3 -m venv .venv" in readme
 
 
 def test_single_word_capture_command_defaults_to_saved_session(tmp_path: Path) -> None:
