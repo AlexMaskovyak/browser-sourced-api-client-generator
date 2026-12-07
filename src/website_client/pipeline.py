@@ -291,18 +291,23 @@ def generate_bundle(source: str | Path, output: str | Path, name: str, identifie
           and its installed version.
         - `generationMode`: String identifying `openapi`, `graphql-schema` or
           `operation-documents`. `operations` lists the generated operation names
-          as strings and can be empty. `liveVerified` is False.
+          as strings and can be empty. `liveVerified` is False because generation
+          does not test the live service.
         - `lineage`: Dictionary identifying the manifest evidence. The strings
-          `inputBundleSha256` and `normalizedBundleSha256` are hexadecimal hashes
-          using `bundleHashFormat`, a string naming the encoding. `producer` has
-          the tool's `name` and `version` strings. `sourceBundles` lists source
-          manifests, each with a `sha256` string, a `producer` dictionary and a
-          `createdAt` timestamp string.
+          `inputBundleSha256` and `normalizedBundleSha256` are hexadecimal hashes of
+          the manifest's canonical JSON before and after normalization.
+          `bundleHashFormat` is the string `website-client-canonical-json-v1`.
+          `producer` has the original manifest's producer `name` and `version`
+          strings. `sourceBundles` lists upstream manifests recorded by
+          normalization, each with a `sha256` string, a `producer` dictionary
+          and a `createdAt` timestamp string.
 
         Within `lineage`, `service` is a dictionary with `id`, `protocol`,
         `endpoint`, `confidence` and `status` strings for the selected service.
-        `schemaArtifact` and `sourceSchemaArtifact` are dictionaries shaped like
-        `artifact_reference` or None. `operationArtifacts` lists those references,
+        `schemaArtifact` identifies the normalized definition given to the
+        generator, and `sourceSchemaArtifact` identifies the original definition.
+        Each is a dictionary shaped like `artifact_reference` or None when absent.
+        `operationArtifacts` lists references to the assigned operation documents,
         `unassignedArtifacts` lists unassigned document ID strings, and
         `otherServices` lists dictionaries with `id` and `status` strings.
         Each list is empty when there are no corresponding records.
@@ -312,10 +317,11 @@ def generate_bundle(source: str | Path, output: str | Path, name: str, identifie
         definition digest, `schemaValidated` (True), and the hexadecimal
         `operationsSha256` and `generatedOperationsSha256` digests for input and
         generated operation text. GraphQL without a schema adds `schemaValidated`
-        (False), `responseModels` (a string), `operationsSha256` (the hexadecimal
-        digest of its operation metadata), `operationDocumentSha256` (a dictionary
-        from operation names to document digests) and `limitations` (a list of
-        strings explaining what could not be validated).
+        (False), `responseModels` (the string `JSON dictionaries`),
+        `operationsSha256` (the hexadecimal digest of canonical request metadata),
+        `operationDocumentSha256` (a dictionary from each operation name to the
+        hexadecimal digest of its compiled document text), and `limitations`
+        (a list of strings explaining what could not be validated).
     """
     from .generation import generate
 
