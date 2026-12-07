@@ -10,12 +10,16 @@ import pytest
 from website_client.login_pagination import PaginationGuard, collection_target, follow_next, next_control
 
 
-def page_entry(path: str = "/messages", body: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Return sanitized capture evidence with a synthetic JSON response.
+def collection_exchange(path: str = "/messages", body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Build one exchange in the shape the recorder passes to pagination.
 
     Args:
         path: Request path relative to the fixture's HTTPS origin.
         body: JSON object to serialize. Omit to supply a list and redacted cursor.
+
+    Returns:
+        An exchange containing the GET request and the successful response,
+        with content type and serialized JSON in the response's content fields.
     """
     response_body = {"items": [], "next_cursor": "[REDACTED]"} if body is None else body
     return {
@@ -31,7 +35,7 @@ def test_missing_list_or_string_continuation_never_authorizes_a_control(body: di
     Args:
         body: Synthetic JSON response missing a list, a string continuation, or both.
     """
-    entries = [page_entry(body=body)]
+    entries = [collection_exchange(body=body)]
 
     selected = collection_target(entries)
 
@@ -40,7 +44,7 @@ def test_missing_list_or_string_continuation_never_authorizes_a_control(body: di
 
 def test_two_collection_candidates_are_ambiguous() -> None:
     """Two observed pageable collections cannot establish which Next is safe to use."""
-    entries = [page_entry(), page_entry("/records")]
+    entries = [collection_exchange(), collection_exchange("/records")]
 
     selected = collection_target(entries)
 
@@ -49,21 +53,27 @@ def test_two_collection_candidates_are_ambiguous() -> None:
 
 def test_sanitized_list_and_continuation_select_the_observed_collection() -> None:
     """A single query-free collection can authorize selection without reading its cursor."""
-    entries = [page_entry()]
+    entries = [collection_exchange()]
 
     selected = collection_target(entries)
 
     assert selected == "https://example.test/messages"
 
 
-def request(url: str = "https://example.test/messages?cursor=private", **changes: object) -> SimpleNamespace:
-    """Return the fields used to classify a synthetic outgoing browser request.
+def continuation_request() -> SimpleNamespace:
+    """Return an eligible browser request double with a synthetic cursor.
 
-    Args:
-        url: Destination of the request.
-        **changes: Additional synthetic properties beyond the predefined request fields.
+    The double exposes the request fields read by the guard, including the
+    resource type and flags for navigation or a redirect.
     """
-    return SimpleNamespace(url=url, method="GET", resource_type="fetch", post_data=None, is_navigation_request=lambda: False, redirected_from=None, **changes)
+    return SimpleNamespace(
+        url="https://example.test/messages?cursor=private",
+        method="GET",
+        resource_type="fetch",
+        post_data=None,
+        is_navigation_request=lambda: False,
+        redirected_from=None,
+    )
 
 
 @pytest.mark.parametrize(
@@ -86,32 +96,35 @@ def test_unexpected_traffic_is_rejected_before_send(changes: dict[str, object]) 
     Args:
         changes: Request fields that make an otherwise eligible continuation ineligible.
     """
-    outgoing = request()
+    outgoing = continuation_request()
     outgoing.__dict__.update(changes)
     connection = Mock()
     guard = PaginationGuard("https://example.test/messages", ("example.test", 443))
 
-    assert guard.permits(outgoing) is False
     event = {
         "requestId": "blocked",
         "request": {"url": outgoing.url, "method": outgoing.method, "postData": outgoing.post_data},
         "resourceType": outgoing.resource_type.title(),
     }
+    continuation_allowed = guard.permits(outgoing)
+    # The paused event adapter does not expose Playwright's redirected_from field.
     if outgoing.redirected_from is None:
         guard.paused(connection, event)
         connection.call.assert_called_once_with("Fetch.failRequest", {"requestId": "blocked", "errorReason": "BlockedByClient"})
+
+    assert continuation_allowed is False
     assert guard.sent is False
 
 
 def test_exact_collection_get_can_only_be_sent_once() -> None:
-    """The first observed continuation read consumes the budget, preventing retry or redirect."""
+    """The first eligible continuation consumes the budget and the repeat is rejected."""
     guard = PaginationGuard("https://example.test/messages", ("example.test", 443))
 
-    initial_send = guard.permits(request())
-    repeated_send = guard.permits(request())
+    first_request_allowed = guard.permits(continuation_request())
+    repeat_request_allowed = guard.permits(continuation_request())
 
-    assert initial_send is True
-    assert repeated_send is False
+    assert first_request_allowed is True
+    assert repeat_request_allowed is False
 
 
 def control(text: str = "Next", **attributes: str | None) -> Mock:
@@ -145,21 +158,27 @@ def page_with(*controls: Mock) -> Mock:
 
 def test_next_selector_rejects_ambiguous_disabled_and_form_controls() -> None:
     """Next must be unique, enabled and outside forms, regardless of its label."""
-    first, second = control(), control("Next page")
-    assert next_control(page_with(first, second)) is None
-    first.is_enabled.return_value = False
-    assert next_control(page_with(first)) is None
-    assert next_control(page_with(control(form="checkout"))) is None
+    ambiguous_page = page_with(control(), control("Next page"))
+    disabled_button = control()
+    disabled_button.is_enabled.return_value = False
     form_child = control()
     form_child.locator.return_value.count.return_value = 1
-    assert next_control(page_with(form_child)) is None
-    assert next_control(page_with(control(type="submit"))) is None
+
+    assert next_control(ambiguous_page) is None, "Two eligible buttons make the choice ambiguous."
+    assert next_control(page_with(disabled_button)) is None, "A disabled button cannot be clicked."
+    assert next_control(page_with(control(form="checkout"))) is None, "An explicit form association excludes the button."
+    assert next_control(page_with(form_child)) is None, "A button nested in a form is excluded."
+    assert next_control(page_with(control(type="submit"))) is None, "A submit button is excluded."
 
 
 def test_next_selector_accepts_a_unique_ordinary_button() -> None:
     """One enabled non-form Next control is returned as the actual click target."""
-    selected = control()
-    assert next_control(page_with(selected)) is selected
+    next_button = control()
+    page = page_with(next_button)
+
+    selected = next_control(page)
+
+    assert selected is next_button
 
 
 def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -172,9 +191,10 @@ def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch
     selected = control()
     page = page_with(selected)
     page.workers = []
-    context = Mock(service_workers=[], pages=[object()])
+    context = Mock(service_workers=[], pages=[page])
     capture = Mock()
-    capture.discovery.entries = [page_entry()]
+    original_exchange = collection_exchange()
+    capture.discovery.entries = [original_exchange]
     connection = Mock(on_event=None)
     session = SimpleNamespace(_context=context, _page=page, _connection=connection, _origin=("example.test", 443), _block_service_workers=True)
 
@@ -199,7 +219,7 @@ def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch
     follow_next(session, capture)
 
     connection.call.assert_any_call("Fetch.failRequest", {"requestId": "write", "errorReason": "BlockedByClient"})
-    assert capture.discovery.entries == [page_entry()]
+    assert capture.discovery.entries == [original_exchange]
     context.unroute.assert_not_called()
 
 
@@ -217,7 +237,7 @@ def test_existing_worker_or_socket_channels_skip_the_action(channel_seen: bool, 
     page.workers = workers
     context = Mock(service_workers=service_workers, pages=[page])
     capture = Mock()
-    capture.discovery.entries = [page_entry()]
+    capture.discovery.entries = [collection_exchange()]
     connection = Mock(on_event=None)
     session = SimpleNamespace(_context=context, _page=page, _connection=connection, _origin=("example.test", 443))
 
@@ -242,12 +262,12 @@ def test_socket_observed_during_preparation_prevents_click(event_stage: Literal[
     selected.click.side_effect = RuntimeError("Unexpected click")
     page = page_with(selected)
     page.workers = []
-    context = Mock(service_workers=[], pages=[object()])
+    context = Mock(service_workers=[], pages=[page])
     connection = Mock(on_event=None)
     session = SimpleNamespace(_context=context, _page=page, _connection=connection, _origin=("example.test", 443), _block_service_workers=True)
     listener = LoginCapture(session)
     listener.capture = Mock()
-    listener.capture.discovery.entries = [page_entry()]
+    listener.capture.discovery.entries = [collection_exchange()]
 
     def deliver_socket(*args: object) -> None:
         """Deliver the queued browser event at the selected preparation step.

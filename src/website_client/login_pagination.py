@@ -40,22 +40,13 @@ def follow_next(session: BrowserSession, capture: NetworkCapture, channel_seen: 
         pass
 
 
-def _follow_next(
-    session: BrowserSession,
-    capture: NetworkCapture,
-    channel_seen: Callable[[], bool] | None,
-    *,
-    click_timeout_milliseconds: int = ACTION_TIMEOUT_MILLISECONDS,
-    observe_seconds: float = OBSERVE_SECONDS,
-) -> None:
+def _follow_next(session: BrowserSession, capture: NetworkCapture, channel_seen: Callable[[], bool] | None) -> None:
     """Select one eligible control, install browser request checks and observe the click.
 
     Args:
         session: Open temporary browser session with the confirmed dashboard.
         capture: Recorder to drain before selecting the control and after clicking.
         channel_seen: Optional callback indicating a socket or transport was observed.
-        click_timeout_milliseconds: Time allowed for the browser click in milliseconds.
-        observe_seconds: Window in which to start another drain pass after the click.
     """
     capture.drain()
     context, page = session._context, session._page
@@ -77,8 +68,9 @@ def _follow_next(
     if len(context.pages) != 1 or len(page.frames) != 1:
         return
 
-    control.click(timeout=click_timeout_milliseconds, no_wait_after=True)
-    deadline = time.monotonic() + observe_seconds
+    control.click(timeout=ACTION_TIMEOUT_MILLISECONDS, no_wait_after=True)
+    # This deadline limits when another check and drain pass can start.
+    deadline = time.monotonic() + OBSERVE_SECONDS
     while time.monotonic() < deadline:
         session._check()
         capture.drain()
@@ -127,7 +119,7 @@ def _guard_browser_requests(session: BrowserSession, context: BrowserContext, pa
             route.abort("blockedbyclient")
 
     def block_socket(socket: WebSocketRoute) -> None:
-        """Keep a routed socket disconnected.
+        """Leave a routed socket disconnected by returning without opening its server connection.
 
         Args:
             socket: Playwright route for the new socket.
@@ -149,10 +141,15 @@ def _guard_browser_requests(session: BrowserSession, context: BrowserContext, pa
 
 
 def block_new_workers(session: BrowserSession) -> bool:
-    """Return whether the worker-start restriction was installed on the current page.
+    """Restrict new workers on the current login page before the optional click.
 
     Args:
-        session: Open temporary browser session with an eligible dashboard.
+        session: Open temporary browser session displaying the login dashboard.
+
+    Returns:
+        True when the page reports that it installed the restriction and found
+        no existing service-worker controller or registration. False when the
+        frame has a different origin or the browser script reports failure.
     """
     connection = session._connection
     frame = connection.call("Page.getFrameTree")["frameTree"]["frame"]
@@ -164,12 +161,16 @@ def block_new_workers(session: BrowserSession) -> bool:
     return not result.get("exceptionDetails") and result.get("result", {}).get("value") is True
 
 
-def collection_target(entries: Iterable[dict[str, Any]], *, continuation_field_pattern: re.Pattern[str] = CONTINUATION) -> str | None:
-    """Return the sole observed query-free collection URL, or None when ambiguous or absent.
+def collection_target(entries: Iterable[dict[str, Any]]) -> str | None:
+    """Find the collection that a single optional Next click may read.
 
     Args:
         entries: Sanitized exchanges including each request and response content.
-        continuation_field_pattern: Accepted JSON field names for a string continuation.
+
+    Returns:
+        The sole observed URL from successful GETs without a query string whose
+        JSON object contains both a list and a recognized string continuation
+        field. Return None if there are zero such URLs or more than one.
     """
     targets = set()
     for entry in entries:
@@ -187,29 +188,25 @@ def collection_target(entries: Iterable[dict[str, Any]], *, continuation_field_p
         if not isinstance(body, dict):
             continue
         has_list = any(isinstance(value, list) for value in body.values())
-        has_continuation = any(continuation_field_pattern.fullmatch(name) and isinstance(value, str) for name, value in body.items())
+        has_continuation = any(CONTINUATION.fullmatch(name) and isinstance(value, str) for name, value in body.items())
         if has_list and has_continuation:
             targets.add(request["url"])
     return next(iter(targets)) if len(targets) == 1 else None
 
 
-def next_control(
-    page: Page,
-    *,
-    max_controls: int = MAX_CONTROLS,
-    text_timeout_milliseconds: int = ACTION_TIMEOUT_MILLISECONDS,
-    next_label_pattern: re.Pattern[str] = NEXT,
-) -> Locator | None:
-    """Return the sole visible enabled Next control outside forms, or None.
+def next_control(page: Page) -> Locator | None:
+    """Find the control that the caller can click under the request restrictions.
 
     Args:
         page: Confirmed Playwright page with the observed collection.
-        max_controls: Reject the selection if the initial inventory exceeds this count.
-        text_timeout_milliseconds: Time allowed to read a candidate's text in milliseconds.
-        next_label_pattern: Pattern matched against the control's aria-label or visible text.
+
+    Returns:
+        The sole visible, enabled control outside forms whose accessibility
+        label or visible text matches Next. Return None if no control qualifies,
+        several qualify or the initial inventory exceeds the control limit.
     """
     controls = page.locator('button, [role="button"], a[href]')
-    if controls.count() > max_controls:
+    if controls.count() > MAX_CONTROLS:
         return None
     eligible = []
     for index in range(controls.count()):
@@ -220,8 +217,8 @@ def next_control(
             continue
         if control.locator('xpath=ancestor::*[self::form or @role="form"]').count():
             continue
-        text = control.get_attribute("aria-label") or control.inner_text(timeout=text_timeout_milliseconds)
-        if next_label_pattern.fullmatch(text.strip()):
+        text = control.get_attribute("aria-label") or control.inner_text(timeout=ACTION_TIMEOUT_MILLISECONDS)
+        if NEXT.fullmatch(text.strip()):
             eligible.append(control)
     return eligible[0] if len(eligible) == 1 else None
 
@@ -240,16 +237,16 @@ class PaginationGuard:
         self.allowed_origin = allowed_origin
         self.sent = False
 
-    def permits(self, request: Request | SimpleNamespace, *, cursor_argument_pattern: re.Pattern[str] = CURSOR_ARGUMENT) -> bool:
+    def permits(self, request: Request | SimpleNamespace) -> bool:
         """Return whether a request is the single allowed continuation.
 
         Args:
             request: Playwright request or equivalent fields from a paused Chrome send.
-            cursor_argument_pattern: Accepted query names for the continuation value.
 
         Returns:
-            True for the first eligible same-origin GET to the observed collection.
-            Returning True consumes the one-request budget.
+            True for the first eligible same-origin GET to the observed collection
+            with one recognized, non-empty cursor argument. This consumes the
+            one-request budget. False on rejection, leaving the budget as it was.
         """
         try:
             parsed = urlsplit(request.url)
@@ -263,7 +260,7 @@ class PaginationGuard:
                 and origin(request.url) == self.allowed_origin
                 and parsed.path == self.target.path
                 and len(arguments) == 1
-                and bool(cursor_argument_pattern.fullmatch(arguments[0][0]))
+                and bool(CURSOR_ARGUMENT.fullmatch(arguments[0][0]))
                 and bool(arguments[0][1])
                 and request.redirected_from is None
                 and request_allowed(request, self.allowed_origin) is None
