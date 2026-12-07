@@ -77,8 +77,9 @@ def select_schema(
 ) -> Service:
     """Return the service record that supplies the schema for the merge.
 
-    Prefer a supplied schema over a missing one and a schema from another source
-    over an inferred schema. Keep the first service when neither has a schema.
+    Prefer a service that names a schema, then prefer non-inferred confidence
+    over inferred confidence. Keep the first service when neither names a
+    schema or both schemas have the same hash and the same inference status.
 
     Args:
         prior: Existing service record whose schema may be selected.
@@ -125,34 +126,26 @@ def merge_service(prior: Service, incoming: Service, artifacts: dict[str, Artifa
     )
 
 
-def merge_manifests(
-    manifests: tuple[Manifest, ...],
-    *,
-    max_bundle_count: int = MAX_MERGE_BUNDLES,
-    max_bundle_bytes: int = MAX_BUNDLE_BYTES,
-    merge_producer_version: str = DEFAULT_PRODUCER.version,
-) -> Manifest:
-    """Combine manifests, retaining the source digests and merged service records.
+def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:
+    """Combine one to 20 manifests with at most 64 MiB of canonical input JSON.
 
     Args:
-        manifests: Validated manifests in input order.
-        max_bundle_count: Maximum number of input manifests.
-        max_bundle_bytes: Maximum combined bytes in the canonical input JSON.
-        merge_producer_version: Version to record for the tool that merged the inputs.
+        manifests: Validated manifest records in merge order. Input order
+            resolves ties between matching schema records.
 
     Returns:
-        A new discovery manifest for multiple inputs, or the single input unchanged.
+        The single input record unchanged, or a new discovery manifest with
+        combined documents and services. A new manifest records the merge tool
+        as its producer and keeps each source's digest, producer and creation time.
 
     Raises:
         BrowserError: Inputs are invalid, exceed a limit or contain a conflict.
     """
     if type(manifests) is not tuple or any(type(item) is not Manifest for item in manifests):
         raise BrowserError("Merge requires validated Manifest records.")
-    if not manifests or len(manifests) > max_bundle_count:
-        raise BrowserError(_merge_limit_message(max_bundle_count, max_bundle_bytes))
+    _validate_merge_budget(manifests)
     manifest_sizes_bytes = (len(encoded(item.to_dict()).encode()) for item in manifests)
-    if sum(manifest_sizes_bytes) > max_bundle_bytes:
-        raise BrowserError(_merge_limit_message(max_bundle_count, max_bundle_bytes))
+    _validate_merge_budget(manifests, combined_input_bytes=sum(manifest_sizes_bytes))
     if len(manifests) == 1:
         return manifests[0]
 
@@ -174,41 +167,61 @@ def merge_manifests(
     return Manifest.create(
         tuple(artifacts.values()),
         tuple(services.values()),
-        Producer("website-client-merge", merge_producer_version),
+        _merge_producer(),
         created_at=latest,
         source_bundles=sources,
     )
 
 
-def _merge_limit_message(max_bundle_count: int, max_bundle_bytes: int) -> str:
-    """Describe both merge limits in the validation error.
+def merge_bundles(bundles: Collection[dict[str, Any]]) -> dict[str, Any]:
+    """Validate and merge version 1 discovery manifests supplied as JSON dictionaries.
 
     Args:
-        max_bundle_count: Maximum number of input manifests.
-        max_bundle_bytes: Maximum combined bytes in canonical input JSON.
+        bundles: Sized collection of decoded manifest objects, each keyed by its
+            public JSON field names. The collection's iteration order is the merge order.
+
+    Returns:
+        A JSON-compatible manifest dictionary with version, stage, producer,
+        creation time, documents and services. One input keeps its fields and
+        values. Multiple inputs also record the source manifests in sourceBundles.
+
+    Raises:
+        BrowserError: An input is invalid, the shared merge limits are exceeded,
+            or source records conflict.
     """
-    mebibytes, remainder_bytes = divmod(max_bundle_bytes, 1024 * 1024)
-    byte_unit = "byte" if max_bundle_bytes == 1 else "bytes"
-    size = f"{max_bundle_bytes:,} {byte_unit}" if remainder_bytes else f"{mebibytes} MiB"
-    bundle_unit = "bundle" if max_bundle_count == 1 else "bundles"
-    return f"Merge at most {max_bundle_count} {bundle_unit} totaling at most {size}."
+    _validate_merge_budget(bundles)
+    manifests = tuple(Manifest.from_dict(value) for value in bundles)
+    return merge_manifests(manifests).to_dict()
 
 
-def merge_bundles(
-    bundles: Collection[dict[str, Any]],
+def _validate_merge_budget(
+    bundles: Collection[object],
     *,
+    combined_input_bytes: int = 0,
     max_bundle_count: int = MAX_MERGE_BUNDLES,
     max_bundle_bytes: int = MAX_BUNDLE_BYTES,
-) -> dict[str, Any]:
-    """Validate serialized manifests and return the combined manifest dictionary.
+) -> None:
+    """Reject empty merges and keep input count and size within their limits.
 
     Args:
-        bundles: Manifests in input order, keyed by public JSON field names.
+        bundles: Input manifests. Only their count is inspected.
+        combined_input_bytes: Total UTF-8 bytes of the canonical input JSON.
+            Omit to check the count before encoding the input.
         max_bundle_count: Maximum number of input manifests.
         max_bundle_bytes: Maximum combined bytes in canonical input JSON.
+
+    Raises:
+        BrowserError: No manifests were supplied or a merge limit was exceeded.
     """
-    if not bundles or len(bundles) > max_bundle_count:
-        raise BrowserError(_merge_limit_message(max_bundle_count, max_bundle_bytes))
-    manifests = tuple(Manifest.from_dict(value) for value in bundles)
-    result = merge_manifests(manifests, max_bundle_count=max_bundle_count, max_bundle_bytes=max_bundle_bytes)
-    return result.to_dict()
+    if not bundles or len(bundles) > max_bundle_count or combined_input_bytes > max_bundle_bytes:
+        max_bundle_mebibytes = max_bundle_bytes // (1024 * 1024)
+        raise BrowserError(f"Merge at most {max_bundle_count} bundles totaling at most {max_bundle_mebibytes} MiB.")
+
+
+def _merge_producer(*, version: str = DEFAULT_PRODUCER.version) -> Producer:
+    """Return the merge tool's producer record.
+
+    Args:
+        version: Installed generator version recorded for the merge tool.
+    """
+    return Producer("website-client-merge", version)

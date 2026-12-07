@@ -241,7 +241,6 @@ class Artifact(Record):
         locations: tuple[str, ...] = (),
         derived_from: tuple[str, ...] = (),
         producer: Producer | None = None,
-        default_producer: Producer = DEFAULT_PRODUCER,
     ) -> Self:
         """Build a stored document with content hashes and sorted source references.
 
@@ -252,8 +251,11 @@ class Artifact(Record):
             source: How the document was obtained.
             locations: URLs associated with the document.
             derived_from: IDs of other manifest documents that supplied its contents.
-            producer: Tool that supplied the document, when known.
-            default_producer: Tool to record when producer is None.
+            producer: Tool that supplied the document. Omit to record the generator.
+
+        Returns:
+            An immutable document record with its content-derived ID, SHA-256
+            content hash, and sorted, deduplicated source URLs and document IDs.
         """
         if type(kind) is not Kind:
             raise BrowserError("Artifact kind must be a Kind value.")
@@ -263,7 +265,7 @@ class Artifact(Record):
             source,
             locations,
             derived_from,
-            (producer if producer is not None else default_producer,),
+            (_producer_or_default(producer),),
         )
         provenance = replace(
             provenance,
@@ -399,25 +401,38 @@ class Manifest(Record):
         *,
         created_at: str | None = None,
         source_bundles: tuple[SourceBundle, ...] | None = None,
-        default_producer: Producer = DEFAULT_PRODUCER,
     ) -> Self:
         """Build a discovery-stage manifest with the current format name and version.
 
         Args:
             artifacts: Stored documents and their source details.
             services: API endpoints and the document IDs assigned to them.
-            producer: Tool that supplied the manifest, when known.
+            producer: Tool that supplied the manifest. Omit to record the generator.
             created_at: Creation time with timezone. Omit to use the current UTC time.
             source_bundles: Source manifest digests, tools and creation times.
-            default_producer: Tool to record when producer is None.
+                Omit when there are no input manifests to reference.
+
+        Returns:
+            A validated discovery record with the supplied documents and service
+            references. Its JSON includes sourceBundles when source records are supplied.
         """
         return cls(
             cls._FORMAT_NAME,
             cls._FORMAT_VERSION,
             Stage.DISCOVERY,
-            producer if producer is not None else default_producer,
+            _producer_or_default(producer),
             created_at if created_at is not None else datetime.now(timezone.utc).isoformat(),
             artifacts,
             services,
             source_bundles=source_bundles,
         )
+
+
+def _producer_or_default(producer: Producer | None, *, default_producer: Producer = DEFAULT_PRODUCER) -> Producer:
+    """Return the supplied producer, or the generator's producer record for None.
+
+    Args:
+        producer: Tool record supplied by the caller, if known.
+        default_producer: Generator tool record used when producer is None.
+    """
+    return producer if producer is not None else default_producer

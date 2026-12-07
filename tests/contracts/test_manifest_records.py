@@ -2,12 +2,13 @@
 
 import json
 from dataclasses import FrozenInstanceError, replace
+from inspect import signature
 from pathlib import Path
 
 import pytest
 
 from website_client.browser import BrowserError
-from website_client.discovery_manifest import artifact, new_bundle, service
+from website_client.discovery_manifest import artifact, merge_bundles, merge_manifests, new_bundle, service
 from website_client.discovery_manifest.records import Artifact, Manifest, Protocol, Service, Stage, Status
 from website_client.normalization import normalize_manifest
 
@@ -24,6 +25,15 @@ def example_manifest():
         [item],
         [service("openapi", "https://example.test", item["id"])],
     )
+
+
+def test_public_merge_functions_only_accept_the_input_manifests() -> None:
+    """Both merge entry points expose only the input collection as a parameter."""
+    expected_parameters = {"merge_bundles": ["bundles"], "merge_manifests": ["manifests"]}
+
+    observed_parameters = {merge.__name__: list(signature(merge).parameters) for merge in (merge_bundles, merge_manifests)}
+
+    assert observed_parameters == expected_parameters, "The public merge signatures must keep limits and producer details internal"
 
 
 def test_record_round_trip_preserves_optional_fields_and_source_bytes():
