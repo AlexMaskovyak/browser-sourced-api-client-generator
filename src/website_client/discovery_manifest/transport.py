@@ -54,8 +54,9 @@ def read_manifest(source: str | PathLike[str], limit: int = MAX_BUNDLE_BYTES) ->
         limit: Maximum encoded size of the input in bytes.
 
     Returns:
-        A validated Manifest with the source metadata, API services, and
-        documents that those services refer to by ID.
+        A validated Manifest with source metadata, service records, and
+        documents. A service can refer to documents by ID. The manifest can
+        also contain reports or other documents that no service references.
 
     Raises:
         BrowserError: The input cannot be read or fails JSON or manifest validation.
@@ -81,8 +82,9 @@ def read_bundle(source: str | PathLike[str], limit: int = MAX_BUNDLE_BYTES) -> d
         limit: Maximum encoded size of the input in bytes.
 
     Returns:
-        Manifest data keyed by the public field names, including `services` and
-        `artifacts`.
+        The validated manifest as a dictionary using the public JSON fields.
+        `services` lists API records, and `artifacts` lists stored documents such
+        as definitions and reports. Either list can be empty.
     """
     return read_manifest(source, limit).to_dict()
 
