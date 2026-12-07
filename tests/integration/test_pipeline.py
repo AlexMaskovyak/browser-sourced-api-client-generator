@@ -100,10 +100,10 @@ def test_generate_from_manifest_preserves_an_api_with_zero_endpoints(tmp_path: P
 
     report = generate_from_manifest(manifest, output, "empty-client")
 
-    assert report["generator"] == "openapi-python-client"
-    assert report["operations"] == []
-    assert (output / "empty_client/client.py").is_file()
-    assert (output / "empty_client/_login.py").is_file()
+    assert report["generator"] == "openapi-python-client", "The empty OpenAPI definition must still use the OpenAPI generator."
+    assert report["operations"] == [], "The generator must produce zero operations from a definition with no endpoints."
+    assert (output / "empty_client/client.py").is_file(), "The empty definition must still produce the client module."
+    assert (output / "empty_client/_login.py").is_file(), "The empty definition must retain the generated login module."
 
 
 def test_generation_from_only_a_manifest_is_offline_and_records_hashes(tmp_path: Path) -> None:
@@ -123,13 +123,15 @@ def test_generation_from_only_a_manifest_is_offline_and_records_hashes(tmp_path:
     delivered_operations = (output / "operations.graphql").read_text()
     source_schema_id = source_manifest.services[0].schema_artifact
     source_schema = next(item for item in source_manifest.artifacts if item.id == source_schema_id)
-    assert generation_report == report
-    assert report["operations"] == ["CreateItem", "GetItem"]
-    assert report["lineage"]["inputManifestSha256"] == digest(source_manifest.to_dict())
-    assert report["operationsSha256"] == sha256(delivered_operations)
-    assert report["lineage"]["sourceSchemaArtifact"]["id"] == source_schema_id
-    assert report["lineage"]["sourceSchemaArtifact"]["sha256"] == source_schema.sha256
-    assert not (output / "exploration.json").exists()
+    assert generation_report == report, "The generation report returned to Python must match generation.json on disk."
+    assert report["operations"] == ["CreateItem", "GetItem"], "The saved GraphQL manifest must generate CreateItem and GetItem in order."
+    assert report["lineage"]["inputManifestSha256"] == digest(source_manifest.to_dict()), "The generation report must hash the canonical input manifest."
+    assert report["operationsSha256"] == sha256(delivered_operations), "The recorded operations digest must match the delivered GraphQL operation text."
+    assert (
+        report["lineage"]["sourceSchemaArtifact"]["id"] == source_schema_id
+    ), "The generation report must identify the source schema referenced by the selected service."
+    assert report["lineage"]["sourceSchemaArtifact"]["sha256"] == source_schema.sha256, "The report must carry the original schema document digest."
+    assert not (output / "exploration.json").exists(), "Offline generation from a manifest must not publish an exploration report."
 
 
 def test_generate_cli_reads_normalized_manifest_from_stdin(tmp_path: Path) -> None:
@@ -154,10 +156,10 @@ def test_generate_cli_reads_normalized_manifest_from_stdin(tmp_path: Path) -> No
         normalized_manifest,
     )
 
-    assert generate_process.returncode == 0, generate_process.stderr
+    assert generate_process.returncode == 0, f"The CLI must generate from the normalized manifest on stdin: {generate_process.stderr}"
     report = json.loads(generate_process.stdout)
-    assert report["operations"] == ["create_item", "get_item"]
-    assert (output / "generation.json").exists()
+    assert report["operations"] == ["create_item", "get_item"], "Generation from stdin must include both expected REST operations."
+    assert (output / "generation.json").exists(), "The CLI must write generation.json for the project generated from stdin."
 
 
 def test_tampered_manifest_does_not_publish_a_client(tmp_path: Path) -> None:
@@ -175,7 +177,7 @@ def test_tampered_manifest_does_not_publish_a_client(tmp_path: Path) -> None:
         encoded(manifest_json),
     )
     assert generate_process.returncode != 0, "Generation accepted a manifest with a mismatched content hash."
-    assert not output.exists()
+    assert not output.exists(), "Generation must leave the output directory absent after detecting tampered content."
 
 
 def run_producer_pipeline(
@@ -248,8 +250,8 @@ def test_truncated_producer_output_stops_generation(tmp_path: Path, *, producer_
     result = run_producer_pipeline(tmp_path, truncated_payload, producer_exit_code)
 
     assert result.returncode != 0, "The pipeline accepted incomplete JSON."
-    assert result.stdout == ""
-    assert not (tmp_path / "client").exists()
+    assert result.stdout == "", "The command pipeline must emit no report when the manifest JSON is truncated."
+    assert not (tmp_path / "client").exists(), "Truncated input must leave the client output directory absent."
 
 
 def test_pipefail_reports_late_producer_failure_but_cannot_undo_generation(tmp_path: Path, *, producer_exit_code: int = PRODUCER_FAILURE_EXIT_CODE) -> None:
@@ -263,8 +265,10 @@ def test_pipefail_reports_late_producer_failure_but_cannot_undo_generation(tmp_p
 
     result = run_producer_pipeline(tmp_path, payload, producer_exit_code)
 
-    assert result.returncode == producer_exit_code, result.stderr
-    assert (tmp_path / "client/generation.json").exists()
+    assert result.returncode == producer_exit_code, f"Expected the producer's late exit status {producer_exit_code}, got {result.returncode}: {result.stderr}"
+    assert (
+        tmp_path / "client/generation.json"
+    ).exists(), "The already published client must keep its report when the producer fails after emitting valid JSON."
 
 
 def test_normalize_success_reports_blocked_apis_without_claiming_generation(tmp_path: Path) -> None:
@@ -277,8 +281,10 @@ def test_normalize_success_reports_blocked_apis_without_claiming_generation(tmp_
 
     normalize_process = run_generator_cli(["normalize"], manifest, working_directory=tmp_path)
 
-    assert normalize_process.returncode == 0, normalize_process.stderr
-    assert json.loads(normalize_process.stdout)["services"][0]["status"] == "blocked"
+    assert normalize_process.returncode == 0, f"Normalization must succeed even when the service is blocked: {normalize_process.stderr}"
+    assert (
+        json.loads(normalize_process.stdout)["services"][0]["status"] == "blocked"
+    ), "Normalization must report a blocked service when no GraphQL definition or operations are supplied."
     assert list(tmp_path.iterdir()) == [], "Normalizing to stdout must leave the working directory empty."
 
 
@@ -296,10 +302,10 @@ def test_cli_combines_piped_operations_with_a_file_schema(tmp_path: Path) -> Non
         encoded(graphql_manifest(schema=False).to_dict()),
     )
 
-    assert normalize_process.returncode == 0, normalize_process.stderr
+    assert normalize_process.returncode == 0, f"Normalization must combine the operations and saved schema: {normalize_process.stderr}"
     service = json.loads(normalize_process.stdout)["services"][0]
-    assert service["status"] == "ready"
-    assert service["operationNames"] == ["CreateItem", "GetItem"]
+    assert service["status"] == "ready", "The file schema and matching operations from stdin must produce a ready service."
+    assert service["operationNames"] == ["CreateItem", "GetItem"], "The merged service must retain both CreateItem and GetItem in order."
 
 
 def test_normalize_charges_canonical_bytes_before_opening_the_next_manifest(tmp_path: Path) -> None:
@@ -329,7 +335,7 @@ def test_normalize_charges_canonical_bytes_before_opening_the_next_manifest(tmp_
     with pytest.raises(BrowserError, match="size limit"):
         pipeline.run_offline(options, max_manifest_bytes=shared_byte_limit)
 
-    assert not output.exists()
+    assert not output.exists(), "An input that exceeds the combined byte limit must leave the output file absent."
 
 
 def test_discovery_manifest_preserves_schemas_and_frontend_documents_beyond_har() -> None:
@@ -380,5 +386,9 @@ def test_browser_sign_in_is_tied_to_an_observed_operation() -> None:
         }
     )
     manifest = capture_manifest(discovery, discovery.files("browser", sign_in_url=website))
-    assert captured_website(manifest, service, openapi_paths={"/record": {"get": {}}}) is None
-    assert captured_website(manifest, service, openapi_paths={"/status.json": {"get": {}}}) == website
+    assert (
+        captured_website(manifest, service, openapi_paths={"/record": {"get": {}}}) is None
+    ), "An unrelated route must not attach the captured site to the selected service."
+    assert (
+        captured_website(manifest, service, openapi_paths={"/status.json": {"get": {}}}) == website
+    ), "The observed status operation must associate its recorded sign-in site."

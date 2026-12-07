@@ -195,12 +195,21 @@ def test_typed_normalization_round_trips_all_metadata_and_is_idempotent() -> Non
 
     normalized = normalize_manifest(original)
 
-    assert normalized.services[0].status is Status.READY
-    assert normalized.normalization.policy_version == 1
-    assert normalized.source_manifests[0].producer == original.producer
-    assert Manifest.from_dict(normalized.to_dict()) == normalized
-    assert normalize_manifest(normalized) == normalized
-    assert original.stage is Stage.DISCOVERY
+    assert normalized.services, "Normalization must retain the service from the discovery manifest."
+    service = normalized.services[0]
+    assert service.status is Status.READY, f"Expected the supported service {service.id} to be ready, got {service.status!r}."
+    assert normalized.normalization is not None, "The result must include normalization metadata."
+    assert normalized.normalization.policy_version == 1, "Normalization must record policy version 1."
+    assert normalized.source_manifests, "Normalization must record where the discovery manifest came from."
+    source_producer = normalized.source_manifests[0].producer
+    assert source_producer == original.producer, f"Expected the source manifest producer to be {original.producer!r}, got {source_producer!r}."
+
+    restored = Manifest.from_dict(normalized.to_dict())
+    renormalized = normalize_manifest(normalized)
+
+    assert restored == normalized, "Saving and reading the normalized manifest must preserve every field."
+    assert renormalized == normalized, "Normalizing the same manifest again must preserve its fields and source references."
+    assert original.stage is Stage.DISCOVERY, "Normalization must leave the original discovery manifest at the discovery stage."
 
 
 def test_typed_core_requires_the_validated_boundary():
@@ -317,17 +326,18 @@ def test_capture_transport_and_api_selection_exchange_records(tmp_path: Path) ->
 
     captured = capture_manifest(Discovery(), {"openapi-downloaded-0001.json": content})
 
-    assert isinstance(captured, Manifest)
-    assert isinstance(captured.artifacts[0], Artifact)
+    assert isinstance(captured, Manifest), "Browser capture must return a Manifest so it can be written directly."
+    assert captured.artifacts, "The exported OpenAPI definition must be present in the captured manifest."
+    assert isinstance(captured.artifacts[0], Artifact), "The captured document must be an Artifact record."
 
     saved = tmp_path / "manifest.json"
     write_manifest(captured, saved)
     restored = read_manifest(saved)
 
-    assert restored == captured
+    assert restored == captured, "The saved manifest must restore the same capture record."
 
     target = select_service(normalize_manifest(restored))
 
-    assert isinstance(target, Service)
-    assert target.protocol is Protocol.OPENAPI
-    assert target.status is Status.READY
+    assert isinstance(target, Service), "Selection must return a Service record for the captured API."
+    assert target.protocol is Protocol.OPENAPI, "The selected service must preserve the OpenAPI protocol of the captured definition."
+    assert target.status is Status.READY, "The captured OpenAPI definition must be ready for generation after normalization."

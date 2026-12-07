@@ -117,9 +117,9 @@ def test_generated_methods_send_exact_requests_and_guard_mutations(tmp_path: Pat
     output = tmp_path / "client"
     report = generate_from_manifest(manifest(tmp_path, observed=True), output, "captured-client")
 
-    assert report["generationMode"] == "operation-documents"
-    assert report["schemaValidated"] is False
-    assert report["lineage"]["schemaArtifact"] is None
+    assert report["generationMode"] == "operation-documents", "A manifest containing captured operations alone must use operation-document generation."
+    assert report["schemaValidated"] is False, "The report must disclose that the operation documents had no schema validation."
+    assert report["lineage"]["schemaArtifact"] is None, "The report must contain no schema reference when the manifest has no schema."
 
     monkeypatch.syspath_prepend(str(output))
     module = importlib.import_module("captured_client.client")
@@ -136,7 +136,7 @@ def test_generated_methods_send_exact_requests_and_guard_mutations(tmp_path: Pat
         with module.Client("https://example.test/graphql", http_client=transport, allow_writes=True) as client:
             client.create(input={"name": "Example"})
 
-            assert json.loads(captured_requests[-1].content)["operationName"] == "Create"
+            assert json.loads(captured_requests[-1].content)["operationName"] == "Create", "The confirmed write must send the Create operation."
 
     assert_generated_cli_help_and_write_confirmation(output)
 
@@ -163,8 +163,10 @@ def test_generated_clients_reject_the_live_tab_override(tmp_path: Path, monkeypa
         text=True,
         timeout=20,
     )
-    assert rejected.returncode == 2
-    assert "unrecognized arguments: --browser-handoff" in rejected.stderr
+    assert rejected.returncode == 2, f"Expected exit 2 for the unsupported browser handoff argument, got {rejected.returncode}: {rejected.stderr}"
+    assert (
+        "unrecognized arguments: --browser-handoff" in rejected.stderr
+    ), f"The CLI must name the rejected browser handoff argument. Error output: {rejected.stderr}"
 
 
 def test_operation_only_import_normalize_generate_pipe(tmp_path):
@@ -240,10 +242,12 @@ def test_get_requests_preserve_variables_and_do_not_follow_redirects(tmp_path: P
             with pytest.raises(RuntimeError, match="non-success"):
                 client.find(id="7")
 
-    assert len(captured_requests) == 1
-    assert captured_requests[0].method == "GET"
-    assert json.loads(captured_requests[0].url.params["variables"]) == {"id": "7"}
-    assert captured_requests[0].url.params["operationName"] == "Find"
+    assert len(captured_requests) == 1, f"The client must stop at the redirect after one GET, got {len(captured_requests)} requests."
+    assert captured_requests[0].method == "GET", "The generated request must preserve the captured GET method."
+    assert json.loads(captured_requests[0].url.params["variables"]) == {
+        "id": "7"
+    }, "The GET request must encode the supplied ID in the variables query parameter."
+    assert captured_requests[0].url.params["operationName"] == "Find", "The GET request must retain the recorded Find operationName query parameter."
 
 
 def test_partial_graphql_errors_fail_without_retry_or_server_message_leaks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -275,8 +279,8 @@ def test_partial_graphql_errors_fail_without_retry_or_server_message_leaks(tmp_p
             with pytest.raises(RuntimeError) as error:
                 client.find(id="7")
 
-    assert len(captured_requests) == 1
-    assert "do-not-print" not in str(error.value)
+    assert len(captured_requests) == 1, f"Partial GraphQL errors must stop after one request, got {len(captured_requests)} requests."
+    assert "do-not-print" not in str(error.value), "The client error must omit the private message returned by the server."
 
     bad = tmp_path / "bad.json"
     bad.write_text('{"id": null}')
@@ -297,9 +301,9 @@ def test_partial_graphql_errors_fail_without_retry_or_server_message_leaks(tmp_p
         timeout=10,
     )
 
-    assert result.returncode != 0
-    assert "Input must satisfy its non-null" in result.stderr
-    assert "may have succeeded" not in result.stderr
+    assert result.returncode != 0, "The CLI must fail when a required write variable is explicitly null."
+    assert "Input must satisfy its non-null" in result.stderr, f"The CLI error must explain the non-null variable constraint. Error output: {result.stderr}"
+    assert "may have succeeded" not in result.stderr, "The CLI must not report an uncertain write when validation prevented the request."
 
 
 def test_cli_failure_reports_safe_http_status_and_browser_reason(capsys):
@@ -337,18 +341,24 @@ def test_generation_documents_public_methods_and_repeats_exactly(tmp_path: Path)
     generate_from_manifest(source, first_output, "documented-client")
     generate_from_manifest(source, second_output, "documented-client")
 
-    assert generated_files(first_output) == generated_files(second_output)
+    assert generated_files(first_output) == generated_files(
+        second_output
+    ), "Generating twice from the same manifest must produce the same paths and file bytes."
 
     tree = ast.parse((first_output / "documented_client/client.py").read_text())
-    client = next(node for node in tree.body if isinstance(node, ast.ClassDef))
+    client = next((node for node in tree.body if isinstance(node, ast.ClassDef)), None)
 
-    assert "context manager" in ast.get_docstring(client)
+    assert client is not None, "The generated client.py must define a client class."
+    client_docstring = ast.get_docstring(client) or ""
+    assert "context manager" in client_docstring, "The generated Client docstring must explain context manager usage."
 
     methods = {node.name: ast.get_docstring(node) for node in client.body if isinstance(node, ast.FunctionDef)}
 
-    assert all(methods.values())
-    assert "GraphQL $id: ID!. Required." in methods["find"]
-    assert "Defaults to UNSET" in methods["find"]
-    assert "not validated without a server schema" in methods["find"]
-    assert "allow_writes=True" in methods["create"]
-    assert "No automatic retry" in methods["create"]
+    assert all(methods.values()), "Every public generated method must have a docstring."
+    assert "find" in methods, "The generated client must expose the Find operation as find()."
+    assert "create" in methods, "The generated client must expose the Create operation as create()."
+    assert "GraphQL $id: ID!. Required." in methods["find"], "The Find docstring must identify the required GraphQL ID parameter."
+    assert "Defaults to UNSET" in methods["find"], "The Find docstring must explain the default for an omitted optional parameter."
+    assert "not validated without a server schema" in methods["find"], "The Find docstring must disclose that no server schema validated the response."
+    assert "allow_writes=True" in methods["create"], "The Create docstring must explain how to allow the write explicitly."
+    assert "No automatic retry" in methods["create"], "The Create docstring must explain that the client will not retry a failed write."

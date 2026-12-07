@@ -58,7 +58,7 @@ def test_independent_producer_document_is_accepted(tmp_path: Path) -> None:
 
     restored = read_manifest(path)
 
-    assert restored.to_dict() == manifest
+    assert restored.to_dict() == manifest, "Loading and serializing the independent producer manifest must preserve its fields."
 
 
 def test_tampering_is_detected() -> None:
@@ -83,7 +83,7 @@ def test_duplicate_json_keys_are_rejected(tmp_path: Path) -> None:
     duplicate_key_path = tmp_path / "duplicate.json"
     duplicate_key_path.write_text('{"version":0,' + valid_json[1:])
 
-    assert read_manifest(valid_path).to_dict() == valid_manifest
+    assert read_manifest(valid_path).to_dict() == valid_manifest, "The control manifest must load before testing the duplicate-key variant."
     with pytest.raises(BrowserError, match="valid JSON discovery manifest"):
         read_manifest(duplicate_key_path)
 
