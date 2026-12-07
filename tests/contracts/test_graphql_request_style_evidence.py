@@ -12,10 +12,13 @@ from website_client.operation_runtime import DEFAULT_POST_FIELDS
 
 
 def observed_manifest(metadata: Mapping[str, object]) -> Manifest:
-    """Construct a validated report at the ordinary request-style input boundary.
+    """Build the discovery manifest used to test GraphQL request-style evidence.
 
     Args:
         metadata: GraphQL observation fields to include in the synthetic report.
+
+    Returns:
+        A discovery-stage Manifest with one report document and no service records.
     """
     report = {"endpoints": [{"origin": "https://example.test", "path": "/graphql", "method": "POST", "graphql": {"name": "Find", **metadata}}]}
     document = Artifact.create("discovery.json", "report", json.dumps(report), "report")
