@@ -6,7 +6,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from website_client.browser import BrowserSession
-from website_client.capture import NetworkCapture
+from website_client.capture import MAX_CAPTURE_BODY_BYTES, MAX_NETWORK_BUFFER_BYTES, NetworkCapture
 
 
 def test_controlled_exploration_defers_body_reads_until_queue_is_drained() -> None:
@@ -126,55 +126,57 @@ def test_reversed_completions_pair_each_body_with_its_request(defer_bodies: bool
 
 
 @pytest.mark.parametrize(
-    "request_limit, body_limit_bytes, pending_limit_bytes, request_bodies, expected_ids",
+    "request_limit, body_limit_bytes, pending_limit_bytes, request_bodies, expected_pending_bytes",
     [
-        (1, 10, 20, ["", ""], {"0"}),
-        (2, 2, 20, ["é", "éé"], {"0"}),
-        (3, 2, 3, ["é", "é"], {"0"}),
+        (1, 10, 20, ["", ""], 0),
+        (2, 2, 20, ["é", "éé"], 2),
+        (3, 2, 3, ["é", "é"], 2),
     ],
     ids=["pending-request-count", "single-body-utf8-bytes", "total-pending-bytes"],
 )
 def test_pending_limits_reject_overflow_without_retaining_its_bytes(
+    monkeypatch: pytest.MonkeyPatch,
     request_limit: int,
     body_limit_bytes: int,
     pending_limit_bytes: int,
     request_bodies: list[str],
-    expected_ids: set[str],
+    expected_pending_bytes: int,
 ) -> None:
     """A request over a count or UTF-8 byte limit adds no pending content.
 
     Args:
+        monkeypatch: Sets smaller recorder limits for the two synthetic requests.
         request_limit: Maximum number of pending requests.
         body_limit_bytes: Maximum bytes in a single body.
         pending_limit_bytes: Maximum bytes across pending bodies.
         request_bodies: Text of the synthetic requests, in arrival order.
-        expected_ids: IDs expected to remain pending after the last event.
+        expected_pending_bytes: Bytes from the accepted request's body.
     """
-    capture, connection = _network_capture(
-        max_pending_requests=request_limit,
-        max_capture_body_bytes=body_limit_bytes,
-        max_pending_body_bytes=pending_limit_bytes,
-    )
-    expected_pending_bytes = sum(len(body.encode("utf-8")) for index, body in enumerate(request_bodies) if str(index) in expected_ids)
+    monkeypatch.setattr("website_client.capture.MAX_PENDING_REQUESTS", request_limit)
+    monkeypatch.setattr("website_client.capture.MAX_CAPTURE_BODY_BYTES", body_limit_bytes)
+    monkeypatch.setattr("website_client.capture.MAX_PENDING_BODY_BYTES", pending_limit_bytes)
+    capture, connection = _network_capture()
 
     for index, body in enumerate(request_bodies):
         _send_request(capture, identifier=str(index), post_data=body)
 
-    assert set(capture.pending) == expected_ids
+    assert set(capture.pending) == {"0"}
     assert capture.pending_bytes == expected_pending_bytes
     assert capture.discovery.omitted == 1
     connection.call.assert_not_called()
 
 
 @pytest.mark.parametrize("read_fails", [True, False], ids=["read-error", "oversized-body"])
-def test_response_body_failure_preserves_endpoint_metadata_and_reports_gap(read_fails: bool) -> None:
+def test_response_body_failure_preserves_endpoint_metadata_and_reports_gap(monkeypatch: pytest.MonkeyPatch, read_fails: bool) -> None:
     """A response retrieval failure or oversized body preserves the endpoint and counts the gap.
 
     Args:
+        monkeypatch: Sets a recorder body limit small enough to exercise the overflow case.
         read_fails: Raise an error while retrieving the body instead of returning
             JSON larger than the recorder allows.
     """
-    capture, connection = _network_capture(max_capture_body_bytes=8)
+    monkeypatch.setattr("website_client.capture.MAX_CAPTURE_BODY_BYTES", 8)
+    capture, connection = _network_capture()
     if read_fails:
         connection.call.side_effect = RuntimeError("private-token")
     else:
@@ -192,21 +194,30 @@ def test_response_body_failure_preserves_endpoint_metadata_and_reports_gap(read_
 
 
 def test_manual_capture_applies_browser_buffer_and_cleans_up_when_cancelled() -> None:
-    """A cancelled recording uses the configured browser buffer and detaches its listener."""
-    capture, connection = _network_capture(max_capture_body_bytes=8)
+    """Cancelling capture detaches the listener and discards its queued work."""
+    capture, connection = _network_capture(defer_bodies=True)
     _send_request(capture)
+    capture.event("Network.loadingFinished", {"requestId": "one"})
     capture.session.wait_for_enter.side_effect = KeyboardInterrupt
-
-    with pytest.raises(KeyboardInterrupt):
-        capture.run(max_network_buffer_bytes=32)
-
     expected_browser_calls = [
-        call("Network.enable", {"maxTotalBufferSize": 32, "maxResourceBufferSize": 8, "maxPostDataSize": 8}),
+        call(
+            "Network.enable",
+            {
+                "maxTotalBufferSize": MAX_NETWORK_BUFFER_BYTES,
+                "maxResourceBufferSize": MAX_CAPTURE_BODY_BYTES,
+                "maxPostDataSize": MAX_CAPTURE_BODY_BYTES,
+            },
+        ),
         call("Network.disable"),
     ]
+
+    with pytest.raises(KeyboardInterrupt):
+        capture.run()
+
     assert connection.call.call_args_list == expected_browser_calls
     assert connection.on_event is None
     assert not capture.pending
+    assert not capture.finished
 
 
 def test_failed_load_releases_pending_body_without_fetching_response_body() -> None:
@@ -225,17 +236,20 @@ def test_failed_load_releases_pending_body_without_fetching_response_body() -> N
     connection.call.assert_not_called()
 
 
-def _network_capture(*, defer_bodies: bool = False, **capture_limits: int) -> tuple[NetworkCapture, Mock]:
-    """Return a recorder and browser connection whose response body defaults to empty JSON.
+def _network_capture(*, defer_bodies: bool = False) -> tuple[NetworkCapture, Mock]:
+    """Build a recorder for synthetic browser events at example.test.
 
     Args:
-        defer_bodies: Choose whether the test reads a body during drain.
-        **capture_limits: Optional request count and body byte limits passed to the recorder.
+        defer_bodies: Read completed bodies during drain instead of on completion.
+
+    Returns:
+        The recorder and its mock connection for configuring responses and
+        checking protocol calls. The default response body is an empty JSON object.
     """
     connection = Mock()
     connection.call.return_value = {"body": "{}"}
     session = Mock(spec=BrowserSession, _connection=connection, _origin=("example.test", 443))
-    return NetworkCapture(session, defer_bodies=defer_bodies, **capture_limits), connection
+    return NetworkCapture(session, defer_bodies=defer_bodies), connection
 
 
 def _send_request(
@@ -279,7 +293,7 @@ def _send_response(capture: NetworkCapture, *, identifier: str = "one", status: 
     Args:
         capture: Recorder receiving the response event.
         identifier: ID of the request that received the response.
-        status: HTTP response status expected in the recorded exchange.
+        status: HTTP status to include in the synthetic response event.
     """
     capture.event(
         "Network.responseReceived",

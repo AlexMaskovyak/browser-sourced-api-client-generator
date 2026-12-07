@@ -128,11 +128,15 @@ def test_finish_exports_only_the_upstream_contract_and_sanitized_evidence(monkey
     assert result.definition["paths"]["/records"]["get"]["operationId"] == "get_records"
     assert set(result.evidence) == {"capture.har", "inference.json"}
     assert observed_inference_inputs == [result.evidence["capture.har"]]
-    assert "private-" not in observed_inference_inputs[0]
+    assert all("private-" not in evidence for evidence in result.evidence.values())
 
 
 def _login_listener() -> tuple[LoginCapture, Mock]:
-    """Pair a capture listener with a mock browser that returns identifiable private values."""
+    """Return the login listener and its mock browser connection.
+
+    The connection supplies synthetic private values and records body requests
+    so tests can verify which values and requests the listener retains.
+    """
     connection = Mock()
     connection.call.return_value = {"body": json.dumps({"id": "private-id", "subject": "private-subject"})}
     session = Mock(spec=BrowserSession, _origin=("example.test", 443), _connection=connection)

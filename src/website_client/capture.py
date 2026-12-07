@@ -2,7 +2,6 @@
 
 import time
 from collections import deque
-from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any, TextIO
 
@@ -31,10 +30,6 @@ class NetworkCapture:
         session: BrowserSession,
         max_entries: int = DEFAULT_MAX_ENTRIES,
         defer_bodies: bool = False,
-        *,
-        max_pending_requests: int = MAX_PENDING_REQUESTS,
-        max_capture_body_bytes: int = MAX_CAPTURE_BODY_BYTES,
-        max_pending_body_bytes: int = MAX_PENDING_BODY_BYTES,
     ) -> None:
         """Initialize the request queue and discovery result without starting capture.
 
@@ -42,55 +37,42 @@ class NetworkCapture:
             session: Browser session that supplies page origin and protocol events.
             max_entries: Maximum number of completed exchanges to retain.
             defer_bodies: Wait for drain before reading completed response bodies.
-            max_pending_requests: Maximum number of requests awaiting completion.
-            max_capture_body_bytes: Byte limit for an individual request or response body.
-            max_pending_body_bytes: Combined byte limit for pending request bodies.
         """
         self.session = session
         self.connection = session._connection
         self.discovery = Discovery(max_entries)
         self.pending: dict[str, dict[str, Any]] = {}
+        # The queue stores the request ID, completion time and failed-load flag.
         self.finished: deque[tuple[str, float, bool]] = deque()
         self.reading_finished = False
         self.body_failures = 0
         self.pending_bytes = 0
         self.defer_bodies = defer_bodies
-        self.max_pending_requests = max_pending_requests
-        self.max_capture_body_bytes = max_capture_body_bytes
-        self.max_pending_body_bytes = max_pending_body_bytes
 
-    def run(
-        self,
-        input_stream: TextIO | None = None,
-        output_stream: TextIO | None = None,
-        *,
-        max_network_buffer_bytes: int = MAX_NETWORK_BUFFER_BYTES,
-        capture_drain_seconds: float = CAPTURE_DRAIN_SECONDS,
-    ) -> Discovery:
-        """Capture until confirmation, briefly drain pending work and return discovery.
+    def run(self, input_stream: TextIO | None = None, output_stream: TextIO | None = None) -> Discovery:
+        """Record browser traffic until the user presses Enter, then drain queued events.
 
         Always remove the listener, clear in-flight storage and best-effort disable network
         events, including when the user cancels.
 
         Args:
-            input_stream: Stream connected to an interactive terminal. Omit to
-                use standard input.
-            output_stream: Stream for the capture prompt. Omit to use standard error.
-            max_network_buffer_bytes: Combined size of Chrome's network capture buffer.
-            capture_drain_seconds: Time after confirmation during which a new
-                drain pass can start. An in-progress pass can finish after it.
+            input_stream: Terminal input used to confirm capture. Omit to use standard input.
+            output_stream: Destination for the capture prompt. Omit to use standard error.
 
         Returns:
-            Discovery results with sanitized entries and counts of omitted or failed captures.
+            The discovery result used to write the sanitized HTTP archive (HAR)
+            and endpoint definitions. It counts omitted entries, including
+            requests still pending at the deadline, and capture failures,
+            including failed loads and unavailable response bodies.
         """
         self.connection.on_event = self.event
         try:
             self.connection.call(
                 "Network.enable",
                 {
-                    "maxTotalBufferSize": max_network_buffer_bytes,
-                    "maxResourceBufferSize": self.max_capture_body_bytes,
-                    "maxPostDataSize": self.max_capture_body_bytes,
+                    "maxTotalBufferSize": MAX_NETWORK_BUFFER_BYTES,
+                    "maxResourceBufferSize": MAX_CAPTURE_BODY_BYTES,
+                    "maxPostDataSize": MAX_CAPTURE_BODY_BYTES,
                 },
             )
             self.session.wait_for_enter(
@@ -99,7 +81,8 @@ class NetworkCapture:
                 output_stream,
                 self.drain,
             )
-            deadline = time.monotonic() + capture_drain_seconds
+            # A drain pass started before the deadline can finish after it.
+            deadline = time.monotonic() + CAPTURE_DRAIN_SECONDS
             while time.monotonic() < deadline:
                 self.drain()
                 if not self.pending:
@@ -167,8 +150,8 @@ class NetworkCapture:
 
         post_data = request.get("postData", "")
         body_size_bytes = len(post_data.encode()) if isinstance(post_data, str) else 0
-        request_limit_reached = len(self.pending) >= self.max_pending_requests
-        body_limit_exceeded = body_size_bytes > self.max_capture_body_bytes or self.pending_bytes + body_size_bytes > self.max_pending_body_bytes
+        request_limit_reached = len(self.pending) >= MAX_PENDING_REQUESTS
+        body_limit_exceeded = body_size_bytes > MAX_CAPTURE_BODY_BYTES or self.pending_bytes + body_size_bytes > MAX_PENDING_BODY_BYTES
         capture_limit_reached = len(self.discovery.entries) >= self.discovery.max_entries
         if request_limit_reached or body_limit_exceeded or capture_limit_reached:
             self.discovery.omitted += 1
@@ -183,22 +166,15 @@ class NetworkCapture:
             "startedDateTime": datetime.fromtimestamp(params.get("wallTime", time.time()), timezone.utc).isoformat(),
         }
 
-    def _record_response(
-        self,
-        identifier: str,
-        params: dict[str, Any],
-        *,
-        http_versions: Mapping[str, str] = HTTP_VERSION_BY_BROWSER_PROTOCOL,
-    ) -> None:
+    def _record_response(self, identifier: str, params: dict[str, Any]) -> None:
         """Attach the response metadata to its pending request.
 
         Args:
             identifier: Request ID already present in pending storage.
             params: Protocol event carrying response metadata.
-            http_versions: HAR HTTP version strings keyed by Chrome protocol names.
         """
         response = params.get("response", {})
-        http_version = http_versions.get(response.get("protocol"), "")
+        http_version = HTTP_VERSION_BY_BROWSER_PROTOCOL.get(response.get("protocol"), "")
         self.pending[identifier]["request"]["httpVersion"] = http_version
         self.pending[identifier]["response"] = {
             "status": response.get("status", 0),
@@ -254,7 +230,7 @@ class NetworkCapture:
         try:
             body = self.connection.call("Network.getResponseBody", {"requestId": identifier})
             body_text = body.get("body", "")
-            if not isinstance(body_text, str) or len(body_text.encode()) > self.max_capture_body_bytes:
+            if not isinstance(body_text, str) or len(body_text.encode()) > MAX_CAPTURE_BODY_BYTES:
                 raise ValueError()
             content["text"] = body_text
             if body.get("base64Encoded"):
