@@ -5,12 +5,19 @@ import json
 import os
 import sys
 from collections.abc import Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 from .browser import BrowserError, BrowserSession, origin
 from .capture import NetworkCapture
 from .discovery import DEFAULT_MAX_ENTRIES, MAX_CAPTURE_ENTRIES, import_har, new_output, publish
 from .exploration import DEFAULT_EXPLORE_SECONDS, DEFAULT_MAX_ACTIONS, DEFAULT_MAX_DEPTH, DEFAULT_MAX_PAGES
 from .self_discovery import DEFAULT_MAX_PROBES, DEFAULT_OBSERVE_SECONDS
+
+if TYPE_CHECKING:
+    from .browser import LoginConfirmation
+    from .login_capture import LoginCaptureResult
+    from .page_link import PageLink
 
 
 def main(
@@ -352,8 +359,20 @@ def login_and_generate(options):
     return 0
 
 
-def _capture_login(options, output):
-    """Observe a fresh sign-in and save state only for accepted JSON operations."""
+def _capture_login(options: argparse.Namespace, output: Path) -> "tuple[LoginConfirmation, PageLink | None, LoginCaptureResult]":
+    """Observe a fresh sign-in and save state when capture yields supported JSON reads.
+
+    Args:
+        options: Parsed login arguments with the website URL, browser, browser
+            path and optional private profile path.
+        output: Directory where the login client has already been written.
+
+    Returns:
+        The terminal confirmation dictionary, the first eligible page link or
+        None, and the capture result, in that order. The capture result holds
+        an inferred REST definition and sanitized evidence when supported JSON
+        reads were found. Otherwise it has no definition and empty evidence.
+    """
     from .login_capture import LoginCapture
     from .page_link import first_page_link
     from .runtime_profile import profile_directory
@@ -371,8 +390,11 @@ def _capture_login(options, output):
     session.observe_network(capture.event)
     with session:
         result = session.confirm_login()
-        dashboard, hrefs = session.dashboard_links()
-        link = first_page_link(options.url, dashboard, hrefs)
+        document_url, anchor_values = session.dashboard_links()
+        # The browser snapshot holds the document URL first and the anchor list second.
+        dashboard_url = cast(str, document_url)
+        hrefs = (value for value in cast(list[object], anchor_values) if isinstance(value, str))
+        link = first_page_link(options.url, dashboard_url, hrefs)
         capture.follow_next()
         captured = capture.finish()
         if captured.definition is not None:

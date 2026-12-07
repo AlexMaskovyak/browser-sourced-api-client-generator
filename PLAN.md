@@ -12,15 +12,28 @@ for browser-captured REST and GraphQL operations. Follow
 [Architecture](ARCHITECTURE.md) for component ownership and
 [the test guide](tests/README.md) for runnable checks.
 
+## Review repository-wide contributor standards
+
+Review all tracked files on `main` against [the contributor rules](AGENTS.md). Keep this work on a separate branch. The generator, its package templates and the synthetic test sites remain the sources for their current behavior. Use [the architecture guide](ARCHITECTURE.md) to trace browser observations through the manifest and into an installed client before editing across a boundary.
+
+1. **Inventory.** List the tracked source, templates, test sites, tests, scripts, configuration and documentation. Check which files the changed-Python standards checker covers. Review annotations, parameter and result descriptions, keyword-only defaults, function structure and test diagnostics directly. Use generated output to review template behavior.
+2. **Correct in focused passes.** Group changes by the component or test boundary they affect. Keep published commands, package layout, API arguments, capture and session behavior, and expected fixture requests compatible. Run focused tests and the standards checker before each commit. Compare affected files with open PRs [#45](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/45) and [#46](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/46) before editing their behavior. Keep proposed architecture and plan changes with [#42](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/42).
+3. **Verify and hand off.** Review the complete diff against `main` and compare affected generated signatures, command help and examples with installed output. Run the [full Docker suite](tests/README.md#component-and-integration-tests) and the [host Chrome sign-in checks](tests/README.md#check-the-sign-in-from-your-own-chrome-installation) against synthetic sites. Record the tested revision, results, overlap with open PRs and any deferred findings in the review. Leave merging to the maintainer.
+
+### Rework the standards changes after review
+
+Read every inline review against its original diff. Follow the same question through the rest of the changes. Explain concrete inputs, results and failure messages from the perspective of a caller or test reader. Remove changes that add labels or types without clarifying the behavior.
+
+Explain REST and GraphQL through the same manifest fields. Check Python line length with the contributor checker. Keep Markdown paragraphs on a single source line so the viewer handles wrapping. Run the affected tests and contributor checks before each commit. Ask an independent reviewer to trace the workflow, check test assertions and follow the instructions from a clean environment. Run the complete synthetic suite at the proposed head and record the result in the draft before reporting review readiness.
+
 ## Workflows to support
 
-| README workflow | Completion criterion |
-| --- | --- |
-| [Quick start](README.md#quick-start) | The generator creates a login-capable package before opening Chrome. When a dashboard makes a supported JSON read, infer its OpenAPI operation and expose it in Python and the CLI. Keep the starter package if login is interrupted or no supported operation is found. |
-| [Record requests](README.md#record-requests-manually) and [generate from a manifest](README.md#generate-from-a-discovery-manifest) | Observe the operation during normal navigation. Keep the website sign-in address and selected API address with the saved discovery evidence. Normalize, select a service and build the package offline from the saved input. |
-| [Use a saved session](README.md#use-a-saved-session-for-a-captured-read) | Run the installed client's `login` command, sign in, return to the signed-in site and confirm. The browser closes after saving the private session. Call the installed read with only its operation arguments. The CLI and Python both use the recorded API address and make a direct request after Chrome closes. |
-| [Generate from OpenAPI](README.md#generate-directly-from-openapi) or [GraphQL operations](README.md#generate-from-graphql-operations) | Support supplied definitions. When they lack a recorded sign-in address, use caller-supplied connection settings as documented. Show the exact CLI command and Python method names in the generated README. |
-| [Other installed workflows](README.md#using-generated-clients) | Keep documented pagination, linked HTML reads, explicit per-operation sign-in, confirmed writes and selected downloads working. Each keeps its documented inputs and request behavior. |
+- **Prepare a client during login.** The generator creates a login-capable package before opening Chrome. A supported dashboard JSON read produces an inferred OpenAPI operation, a Python method and a CLI command. Keep the starter package if login is interrupted or discovery finds no supported operation. [Quick start](README.md#quick-start).
+- **Capture and generate offline.** Record an operation during normal navigation. Keep the sign-in address and selected API address with the saved evidence. Normalize the manifest, select a service, and build offline. [Record requests](README.md#record-requests-manually) and [generate from a manifest](README.md#generate-from-a-discovery-manifest).
+- **Read with a saved session.** Run the installed client's `login` command. Sign in, return to the signed-in site and confirm. Chrome closes after saving the private session. Both interfaces then send a direct request to the recorded API. Supply only the operation arguments. [Use a saved session](README.md#use-a-saved-session-for-a-captured-read).
+- **Generate from OpenAPI.** Preserve the supplied REST methods, routes, inputs and response types in the Python and CLI interfaces. Use caller-supplied connection settings when the evidence lacks a recorded sign-in address. [Generate from OpenAPI](README.md#generate-directly-from-openapi).
+- **Generate from GraphQL operation documents.** Use an optional schema for stronger validation and models. Document the Python methods, CLI commands and connection inputs. [Generate from GraphQL operations](README.md#generate-from-graphql-operations).
+- **Keep other installed workflows working.** Preserve the documented inputs and request behavior for pagination, linked HTML reads, per-operation sign-in, confirmed writes and selected downloads. [Other installed workflows](README.md#using-generated-clients).
 
 ## Boundaries
 
@@ -46,6 +59,12 @@ for browser-captured REST and GraphQL operations. Follow
   Business writes require explicit confirmation. An uncertain write requires
   checking the server before any retry. A documented download may make a
   separate request for the selected file.
+
+## Keep schema discovery working when header storage fills
+
+1. Replay synthetic browser request events to reproduce two failures. A late GraphQL request should be found after headerless requests from many origins and after the observer has stored headers for the maximum number of origins.
+2. Keep candidate recognition independent of the in-memory session-header store in the discovery observer. Store allowed headers only for their own origin, and preserve the request filters, candidate limits and probe limits. If the store is full, a new origin can still supply a candidate. A probe may be rejected if the origin requires headers the observer could not retain.
+3. Verify both regressions, existing observer and probe behavior, contributor standards and the full Docker suite before submitting for review. The change is complete when both late requests supply a candidate, headerless requests consume no slots, and headers remain bounded and origin-scoped. Keep each observer test focused on one action, with separate setup and assertions that identify whether discovery or header storage failed.
 
 ## Lessons that affect implementation
 
@@ -106,3 +125,10 @@ for browser-captured REST and GraphQL operations. Follow
    standards checker and full relevant Docker suite, and report live service
    evidence separately from fixture results. Include tested commits and
    remaining limits in the review or handoff.
+
+## Verify generation when a saved API definition is invalid
+
+1. Import a synthetic HTTP archive that records a named GraphQL query on an API host but has no response. Discovery supplies the operation document and its endpoint. The archive uses a reserved `.test` address.
+2. Save a manifest that combines this discovery evidence with an inferred OpenAPI definition that omits a required path parameter. Normalization checks each service independently. Generation selects a usable service and publishes a package with a report that identifies the selected service and blocked services.
+3. Check that the GraphQL package includes the recorded query and that the report names its endpoint and the blocked REST service. With only the invalid REST definition, check that generation exits with status 1, leaves the manifest intact, and creates no package.
+4. Combine a published OpenAPI definition with a GraphQL query that selects a field absent from its schema. Check that generation selects the REST service, publishes its operations and definition, and reports the GraphQL service as blocked. Run both blocked-only cases and verify exit status 1, an unchanged input, and no published package. Run the manifest recovery tests, contributor standards check, and complete Docker suite before handoff.

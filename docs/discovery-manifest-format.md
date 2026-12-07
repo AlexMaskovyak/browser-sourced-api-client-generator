@@ -5,6 +5,15 @@ generator. For installation, commands and recovery, start with
 [the pipeline guide](discovery-pipeline.md). A discovery manifest is one JSON file
 containing API definitions, supporting evidence and their relationships.
 
+## See how a service points to its definitions
+
+Each service names its API address and refers to the documents stored in `artifacts`. Both examples below use document IDs in those references, so the definitions still match the right service after you move the manifest.
+
+- **REST.** Suppose `https://api.example.com/` serves `GET /items/{item_id}`. Store the OpenAPI file as one document and put its ID in the service's `schemaArtifact` field. Leave `operationArtifacts` empty because the OpenAPI file already describes the GET. [Sample OpenAPI file](../tests/fixtures/openapi.json)
+- **GraphQL.** Suppose `https://api.example.com/graphql` serves `GetItem`. Store the schema and the named queries and mutations as separate documents. Put the schema's ID in `schemaArtifact` and the operation document's ID in `operationArtifacts`. [Sample schema](../tests/fixtures/schema.graphql) · [Sample operations](../tests/fixtures/operations.graphql)
+
+Run either offline import example to see how its definitions become a client. [Import examples](discovery-pipeline.md#connect-a-different-producer)
+
 ## Version 1 fields
 
 The normative structural schema ships with the package at
