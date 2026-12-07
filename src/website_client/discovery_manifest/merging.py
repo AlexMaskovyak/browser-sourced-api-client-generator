@@ -1,38 +1,67 @@
 """Merge validated producer records, resolving each schema choice explicitly."""
 
+from collections.abc import Collection, Hashable, Iterable
 from dataclasses import replace
 from datetime import datetime, timezone
+from typing import TypeVar
 
 from ..browser import BrowserError
 from .model import MAX_BUNDLE_BYTES, digest, encoded
 from .records import DEFAULT_PRODUCER, Artifact, Confidence, Manifest, Producer, Service, SourceBundle
 
 MAX_MERGE_BUNDLES = 20
+Item = TypeVar("Item", bound=Hashable)
 
 
-def unique(values):
-    """Return hashable values once each in their first-seen order."""
+def unique(values: Iterable[Item]) -> tuple[Item, ...]:
+    """Return one copy of each item in first-seen order.
+
+    Args:
+        values: Hashable items, such as document IDs or immutable source records.
+    """
     return tuple(dict.fromkeys(values))
 
 
 def merge_artifact(prior: Artifact, incoming: Artifact) -> Artifact:
-    """Combine provenance for matching artifact content and reject conflicting IDs."""
+    """Return the first document with URLs, source IDs and tools from both copies.
+
+    Keep the first document's source category.
+
+    Args:
+        prior: First document seen for this ID.
+        incoming: Later document with the same ID.
+
+    Raises:
+        BrowserError: The two documents have different kinds or content.
+    """
     if (prior.kind, prior.content) != (incoming.kind, incoming.content):
         raise BrowserError("Conflicting artifact IDs across producers.")
-    first, second = prior.provenance, incoming.provenance
+    previous_source = prior.provenance
+    incoming_source = incoming.provenance
     return replace(
         prior,
         provenance=replace(
-            first,
-            locations=unique(first.locations + second.locations),
-            derived_from=unique(first.derived_from + second.derived_from),
-            producers=unique(first.producers + second.producers),
+            previous_source,
+            locations=unique(previous_source.locations + incoming_source.locations),
+            derived_from=unique(previous_source.derived_from + incoming_source.derived_from),
+            producers=unique(previous_source.producers + incoming_source.producers),
         ),
     )
 
 
 def schema_document(target: Service, artifacts: dict[str, Artifact]) -> Artifact | None:
-    """Resolve a service schema reference, returning None only when none is declared."""
+    """Return the document named by the service schema reference.
+
+    Args:
+        target: Service whose schema reference is being resolved.
+        artifacts: Stored documents keyed by ID.
+
+    Returns:
+        The referenced schema document, or None if the service declares no schema.
+
+    Raises:
+        BrowserError: The service names a document missing from the index.
+    """
     if target.schema_artifact is None:
         return None
     try:
@@ -46,7 +75,20 @@ def select_schema(
     incoming: Service,
     artifacts: dict[str, Artifact],
 ) -> Service:
-    """Prefer a complete source over inference; reject unresolved conflicts."""
+    """Return the service record that supplies the schema for the merge.
+
+    Prefer a service that names a schema, then prefer non-inferred confidence
+    over inferred confidence. Keep the first service when neither names a
+    schema or both schemas have the same hash and the same inference status.
+
+    Args:
+        prior: Existing service record whose schema may be selected.
+        incoming: Later record of the same service whose schema may be selected.
+        artifacts: Stored documents keyed by the schema reference IDs.
+
+    Raises:
+        BrowserError: The available schemas conflict and neither is preferred.
+    """
     existing = schema_document(prior, artifacts)
     candidate = schema_document(incoming, artifacts)
     if existing is None:
@@ -63,7 +105,16 @@ def select_schema(
 
 
 def merge_service(prior: Service, incoming: Service, artifacts: dict[str, Artifact]) -> Service:
-    """Combine matching service references using the explicitly selected schema and confidence."""
+    """Return the service with the selected schema and combined operation references.
+
+    Args:
+        prior: First service record seen for this ID.
+        incoming: Later record with the same service ID.
+        artifacts: Stored documents keyed by ID for schema selection.
+
+    Raises:
+        BrowserError: The ID refers to different APIs or the schemas conflict.
+    """
     if (prior.protocol, prior.endpoint) != (incoming.protocol, incoming.endpoint):
         raise BrowserError("Conflicting service IDs across producers.")
     selected = select_schema(prior, incoming, artifacts)
@@ -76,14 +127,26 @@ def merge_service(prior: Service, incoming: Service, artifacts: dict[str, Artifa
 
 
 def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:
-    """Merge bounded validated inputs, preserving source digests and rejecting conflicting evidence."""
+    """Combine one to 20 manifests with at most 64 MiB of canonical input JSON.
+
+    Args:
+        manifests: Validated manifest records in merge order. Input order
+            resolves ties between matching schema records.
+
+    Returns:
+        The single input record unchanged, or a new discovery manifest with
+        combined documents and services. A new manifest records the merge tool
+        as its producer and uses the latest creation time in UTC. Its source records include the inputs' digests, producers and creation times.
+        Existing source records and each input's own source record are deduplicated in first-seen order. Use Manifest.to_dict() for version 1 JSON.
+
+    Raises:
+        BrowserError: Inputs are invalid, exceed a limit or contain a conflict.
+    """
     if type(manifests) is not tuple or any(type(item) is not Manifest for item in manifests):
         raise BrowserError("Merge requires validated Manifest records.")
-    if not manifests or len(manifests) > MAX_MERGE_BUNDLES:
-        raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
+    _validate_merge_budget(manifests)
     manifest_sizes_bytes = (len(encoded(item.to_dict()).encode()) for item in manifests)
-    if sum(manifest_sizes_bytes) > MAX_BUNDLE_BYTES:
-        raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
+    _validate_merge_budget(manifests, combined_input_bytes=sum(manifest_sizes_bytes))
     if len(manifests) == 1:
         return manifests[0]
 
@@ -105,14 +168,40 @@ def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:
     return Manifest.create(
         tuple(artifacts.values()),
         tuple(services.values()),
-        Producer("website-client-merge", DEFAULT_PRODUCER.version),
+        _merge_producer(),
         created_at=latest,
         source_bundles=sources,
     )
 
 
-def merge_bundles(bundles):
-    """Compatibility adapter for callers supplying version 1 JSON dictionaries."""
-    if not bundles or len(bundles) > MAX_MERGE_BUNDLES:
-        raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
-    return merge_manifests(tuple(Manifest.from_dict(value) for value in bundles)).to_dict()
+def _validate_merge_budget(
+    bundles: Collection[object],
+    *,
+    combined_input_bytes: int = 0,
+    max_bundle_count: int = MAX_MERGE_BUNDLES,
+    max_bundle_bytes: int = MAX_BUNDLE_BYTES,
+) -> None:
+    """Reject empty merges and keep input count and size within their limits.
+
+    Args:
+        bundles: Input manifests. Only their count is inspected.
+        combined_input_bytes: Total UTF-8 bytes of the canonical input JSON.
+            Omit to check the count before encoding the input.
+        max_bundle_count: Maximum number of input manifests.
+        max_bundle_bytes: Maximum combined bytes in canonical input JSON.
+
+    Raises:
+        BrowserError: No manifests were supplied or a merge limit was exceeded.
+    """
+    if not bundles or len(bundles) > max_bundle_count or combined_input_bytes > max_bundle_bytes:
+        max_bundle_mebibytes = max_bundle_bytes // (1024 * 1024)
+        raise BrowserError(f"Merge at most {max_bundle_count} bundles totaling at most {max_bundle_mebibytes} MiB.")
+
+
+def _merge_producer(*, version: str = DEFAULT_PRODUCER.version) -> Producer:
+    """Return the merge tool's producer record.
+
+    Args:
+        version: Installed generator version recorded for the merge tool.
+    """
+    return Producer("website-client-merge", version)

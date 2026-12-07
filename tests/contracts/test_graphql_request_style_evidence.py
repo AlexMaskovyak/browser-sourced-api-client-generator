@@ -6,20 +6,23 @@ from collections.abc import Mapping
 import pytest
 
 from website_client.browser import BrowserError
-from website_client.discovery_manifest import artifact, new_bundle
-from website_client.discovery_manifest.records import Manifest
+from website_client.discovery_manifest.records import Artifact, Manifest
 from website_client.operation_requests import RequestStyle, request_styles
 from website_client.operation_runtime import DEFAULT_POST_FIELDS
 
 
 def observed_manifest(metadata: Mapping[str, object]) -> Manifest:
-    """Construct a validated report at the ordinary request-style input boundary.
+    """Build the discovery manifest used to test GraphQL request-style evidence.
 
     Args:
         metadata: GraphQL observation fields to include in the synthetic report.
+
+    Returns:
+        A discovery-stage Manifest with one report document and no service records.
     """
     report = {"endpoints": [{"origin": "https://example.test", "path": "/graphql", "method": "POST", "graphql": {"name": "Find", **metadata}}]}
-    return Manifest.from_dict(new_bundle([artifact("discovery.json", "report", json.dumps(report), "report")], []))
+    document = Artifact.create("discovery.json", "report", json.dumps(report), "report")
+    return Manifest.create((document,))
 
 
 def test_legacy_request_style_uses_established_standard_fields(*, default_post_fields: tuple[str, ...] = DEFAULT_POST_FIELDS) -> None:

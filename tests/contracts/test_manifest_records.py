@@ -2,28 +2,99 @@
 
 import json
 from dataclasses import FrozenInstanceError, replace
+from inspect import signature
 from pathlib import Path
+from typing import get_type_hints
 
 import pytest
 
+from website_client import discovery_manifest
 from website_client.browser import BrowserError
-from website_client.discovery_manifest import artifact, new_bundle, service
-from website_client.discovery_manifest.records import Artifact, Manifest, Protocol, Service, Stage, Status
+from website_client.discovery_manifest import merge_manifests
+from website_client.discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Protocol, Service, Source, Stage, Status
+from website_client.discovery_manifest.wire_format import ManifestJSON
 from website_client.normalization import normalize_manifest
 
 
-def example_manifest():
-    """Create an OpenAPI service whose definition refers to the packaged sample document."""
-    item = artifact(
+def example_manifest() -> ManifestJSON:
+    """Return a discovery manifest dictionary with an OpenAPI service and its sample definition."""
+    item = Artifact.create(
         "api.json",
         "openapi",
         (Path(__file__).resolve().parents[1] / "fixtures/openapi.json").read_text(),
         "external",
     )
-    return new_bundle(
-        [item],
-        [service("openapi", "https://example.test", item["id"])],
-    )
+    target = Service.create("openapi", "https://example.test", item.id)
+    return Manifest.create((item,), (target,)).to_dict()
+
+
+def test_artifact_class_accepts_strings_and_preserves_saved_json() -> None:
+    """The class accepts strings and manifest JSON retains the document and its service reference."""
+    expected_locations = ("https://example.test/definition",)
+    expected_content = '{\n  "openapi": "3.1.0"\n}'
+
+    document = Artifact.create("api.json", "openapi", expected_content, "external", locations=expected_locations)
+
+    target = Service.create("openapi", "https://example.test", document.id)
+    serialized = Manifest.create((document,), (target,)).to_dict()
+    restored = Manifest.from_dict(serialized)
+
+    assert isinstance(document, Artifact), f"Expected an Artifact record, got {type(document).__name__}"
+    assert document.kind is Kind.OPENAPI, "The record must store the resolved Kind member"
+    assert document.provenance.source is Source.EXTERNAL, "The provenance must store the resolved Source member"
+    assert document.content == expected_content, "The record must retain the exact input text"
+    assert restored.artifacts == (document,), "Reading the manifest must restore the original document record"
+    assert serialized["services"][0]["schemaArtifact"] == document.id, "The saved service must reference the record's ID"
+    assert serialized["artifacts"][0]["provenance"]["locations"] == list(expected_locations), "Saved provenance must retain the source URL"
+
+
+def test_factory_type_hints_resolve_the_public_record_types() -> None:
+    """Runtime reflection resolves the two record types and the string inputs their class methods accept."""
+    expected_manifest_inputs = {"artifacts": tuple[Artifact, ...], "services": tuple[Service, ...]}
+
+    manifest_hints = get_type_hints(Manifest.create)
+    artifact_hints = get_type_hints(Artifact.create)
+    service_hints = get_type_hints(Service.create)
+
+    assert artifact_hints["kind"] == Kind | str, "Artifact.create() must expose the enum and string kinds"
+    assert artifact_hints["source"] == Source | str, "Artifact.create() must expose the enum and string sources"
+    assert service_hints["protocol"] == Protocol | str, "Service.create() must expose the enum and string protocols"
+    assert service_hints["confidence"] == Confidence | str, "Service.create() must expose the enum and string confidence values"
+    for parameter, expected_type in expected_manifest_inputs.items():
+        assert manifest_hints[parameter] == expected_type, f"Manifest.create() must resolve the record type for {parameter}"
+
+
+def test_service_class_accepts_strings_and_preserves_saved_json() -> None:
+    """Saving and reading a manifest preserves its canonical service and empty operation list."""
+    expected_endpoint = "https://example.test/graphql"
+    original_endpoint = "https://EXAMPLE.test:443/graphql"
+
+    target = Service.create("graphql", original_endpoint, confidence="external")
+    serialized = Manifest.create(services=(target,)).to_dict()
+    restored = Manifest.from_dict(serialized)
+
+    assert isinstance(target, Service), f"Expected a Service record, got {type(target).__name__}"
+    assert target.protocol is Protocol.GRAPHQL, "The record must store the resolved Protocol member"
+    assert target.confidence is Confidence.EXTERNAL, "The record must store the resolved Confidence member"
+    assert target.endpoint == expected_endpoint, "The Service must store the canonical endpoint"
+    assert target.operation_artifacts == (), "An unassigned Service must have no operation documents"
+    assert serialized["services"][0]["operationArtifacts"] == [], "Saved JSON must include an empty operation list"
+    assert restored.services == (target,), "Reading the manifest must restore the canonical service record"
+
+
+def test_manifest_construction_uses_the_record_class() -> None:
+    """The package exposes Manifest through records and removes the duplicate wrapper."""
+    assert not hasattr(discovery_manifest, "new_bundle"), "Use Manifest.create() to construct discovery records"
+
+
+def test_public_merge_accepts_only_manifest_records() -> None:
+    """The package exports the typed merge and keeps its limits internal."""
+    expected_parameters = ["manifests"]
+
+    observed_parameters = list(signature(merge_manifests).parameters)
+
+    assert observed_parameters == expected_parameters, "The merge signature must keep limits and producer details internal"
+    assert not hasattr(discovery_manifest, "merge_bundles"), "Serialize merged records with Manifest.to_dict()"
 
 
 def test_record_round_trip_preserves_optional_fields_and_source_bytes():

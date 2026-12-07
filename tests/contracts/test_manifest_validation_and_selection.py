@@ -7,17 +7,18 @@ import pytest
 
 from tests.support.api_bundles import FIXTURES, graphql_bundle, openapi_bundle
 from website_client.browser import BrowserError
-from website_client.discovery_manifest import artifact, digest, encoded, merge_bundles, new_bundle, read_bundle, service, validate_bundle, write_bundle
-from website_client.normalization import choose_service, normalize_bundle
+from website_client.discovery_manifest import digest, encoded, merge_manifests, read_bundle, validate_bundle, write_bundle
+from website_client.discovery_manifest.records import Artifact, Manifest, Protocol, Service, Status
+from website_client.normalization import choose_service, normalize_bundle, normalize_manifest, select_service
 
 
-def test_endpoint_identity_normalizes_default_port_and_hostname():
+def test_endpoint_identity_normalizes_default_port_and_hostname() -> None:
     """Equivalent hostnames and default ports produce the same canonical service."""
-    first = service("graphql", "https://EXAMPLE.test:443/graphql")
-    second = service("graphql", "https://example.test/graphql")
+    first = Service.create("graphql", "https://EXAMPLE.test:443/graphql")
+    second = Service.create("graphql", "https://example.test/graphql")
 
     assert first == second
-    assert service("openapi", "https://example.test")["endpoint"].endswith("/")
+    assert Service.create("openapi", "https://example.test").endpoint.endswith("/")
 
 
 def test_provenance_cycles_are_rejected():
@@ -31,24 +32,28 @@ def test_provenance_cycles_are_rejected():
         validate_bundle(value)
 
 
-def test_merge_validates_timestamp_before_using_it():
-    """A malformed source timestamp makes merging fail before selecting a timestamp."""
-    first, second = graphql_bundle(), graphql_bundle()
-    second["createdAt"] = "not a timestamp"
+def test_manifest_rejects_malformed_source_timestamp() -> None:
+    """Decoded manifests with malformed creation timestamps fail validation before use."""
+    bundle = graphql_bundle()
+    bundle["createdAt"] = "not a timestamp"
 
-    with pytest.raises(BrowserError):
-        merge_bundles([first, second])
+    with pytest.raises(BrowserError, match="Invalid discovery bundle"):
+        Manifest.from_dict(bundle)
 
 
-def test_merge_uses_timestamp_instant_instead_of_timezone_text_order():
+def test_merge_uses_timestamp_instant_instead_of_timezone_text_order() -> None:
     """Merging selects the later instant even when timezone text sorts differently."""
     first, second = graphql_bundle(), graphql_bundle()
     first["createdAt"] = "2026-11-01T01:00:00+02:00"
     second["createdAt"] = "2026-11-01T00:00:00Z"
 
-    merged = merge_bundles([first, second])
+    expected_timestamp = "2026-11-01T00:00:00+00:00"
+    inputs = (Manifest.from_dict(first), Manifest.from_dict(second))
 
-    assert merged["createdAt"] == "2026-11-01T00:00:00+00:00"
+    merged = merge_manifests(inputs)
+    saved = merged.to_dict()
+
+    assert saved["createdAt"] == expected_timestamp, f"Expected the latest timestamp in UTC, got {saved['createdAt']}"
 
 
 def test_producer_readiness_is_recomputed():
@@ -136,61 +141,78 @@ def test_normalization_is_idempotent_and_preserves_source_artifacts():
         assert actual_artifact == expected_artifact
 
 
-def test_external_schema_producer_completes_a_capture():
+def test_external_schema_producer_completes_a_capture() -> None:
     """An independent schema completes captured operations while retaining both sources."""
     walk = graphql_bundle(schema=False)
     upstream = graphql_bundle(operations=False)
     upstream["producer"] = {"name": "independent-schema-registry", "version": "2026-11"}
 
-    merged = normalize_bundle(merge_bundles([walk, upstream]))
-
-    assert merged["services"][0]["status"] == "ready"
     expected_source_hashes = {digest(walk), digest(upstream)}
-    actual_source_hashes = {item["sha256"] for item in merged["sourceBundles"]}
+    inputs = (Manifest.from_dict(walk), Manifest.from_dict(upstream))
 
-    assert actual_source_hashes >= expected_source_hashes
-    assert len(merged["services"][0]["operationArtifacts"]) == 1
+    normalized = normalize_manifest(merge_manifests(inputs))
+
+    selected = normalized.services[0]
+    actual_source_hashes = {item.sha256 for item in normalized.source_bundles or ()}
+    assert selected.status is Status.READY, f"Expected a ready service, got {selected.status}"
+    assert actual_source_hashes >= expected_source_hashes, f"Missing source digests: {expected_source_hashes - actual_source_hashes}"
+    assert len(selected.operation_artifacts) == 1, "The merged service must retain its one captured operation document"
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_merge_published_schema_replaces_previously_normalized_inference(reverse):
-    """Published schemas replace normalized inference regardless of merge order."""
-    inputs = [normalize_bundle(openapi_bundle(inferred=True)), openapi_bundle()]
-    if reverse:
-        inputs.reverse()
-    normalized = normalize_bundle(merge_bundles(inputs))
-    target = normalized["services"][0]
+def test_merge_published_schema_replaces_previously_normalized_inference(reverse: bool) -> None:
+    """Published schemas replace normalized inference regardless of merge order.
 
-    assert target["status"] == "ready"
-    definitions = {item["id"]: item for item in normalized["artifacts"]}
-    spec = json.loads(definitions[target["schemaArtifact"]]["content"])
+    Args:
+        reverse: Merge the published source first when true.
+    """
+    inferred = normalize_manifest(Manifest.from_dict(openapi_bundle(inferred=True)))
+    published = Manifest.from_dict(openapi_bundle())
+    inputs = (published, inferred) if reverse else (inferred, published)
+    expected_schema_id = published.artifacts[0].id
 
-    assert not spec.get("x-discovery-inferred")
-    assert target["sourceSchemaArtifact"] == openapi_bundle()["artifacts"][0]["id"]
+    normalized = normalize_manifest(merge_manifests(inputs))
+
+    target = normalized.services[0]
+    assert target.status is Status.READY, f"Expected a ready service, got {target.status}"
+    assert target.source_schema_artifact == expected_schema_id, "Normalization must retain the published schema as the source"
+
+    definitions = {item.id: item for item in normalized.artifacts}
+    selected_definition = definitions.get(target.schema_artifact) if target.schema_artifact is not None else None
+    assert selected_definition is not None, "The ready service must reference an existing schema document"
+    spec = json.loads(selected_definition.content)
+    assert not spec.get("x-discovery-inferred"), "The selected schema must be the published definition"
 
 
-def test_merge_accepts_rfc3339_lowercase_timestamp():
+def test_merge_accepts_rfc3339_lowercase_timestamp() -> None:
     """Lowercase RFC3339 timestamps merge into a canonical UTC timestamp."""
     first, second = graphql_bundle(), graphql_bundle()
     first["createdAt"] = "2026-10-31T00:00:00Z"
     second["createdAt"] = "2026-11-01t00:00:00z"
 
-    merged = merge_bundles([first, second])
+    expected_timestamp = "2026-11-01T00:00:00+00:00"
+    inputs = (Manifest.from_dict(first), Manifest.from_dict(second))
 
-    assert merged["createdAt"] == "2026-11-01T00:00:00+00:00"
+    merged = merge_manifests(inputs)
+    saved = merged.to_dict()
+
+    assert saved["createdAt"] == expected_timestamp, f"Expected the latest timestamp in UTC, got {saved['createdAt']}"
 
 
-def test_conflicting_inferred_schemas_do_not_depend_on_input_order():
+def test_conflicting_inferred_schemas_do_not_depend_on_input_order() -> None:
     """Different inferred schemas are rejected in either merge order."""
     first, second = openapi_bundle(inferred=True), openapi_bundle(inferred=True)
     spec = json.loads(second["artifacts"][0]["content"])
     spec["info"]["title"] = "A different sample"
-    replacement = artifact("other.json", "openapi", encoded(spec), "inferred")
-    second["artifacts"] = [replacement]
-    second["services"][0]["schemaArtifact"] = replacement["id"]
-    for inputs in ([first, second], [second, first]):
+    replacement = Artifact.create("other.json", "openapi", encoded(spec), "inferred")
+    second["artifacts"] = [replacement.to_dict()]
+    second["services"][0]["schemaArtifact"] = replacement.id
+    first_manifest = Manifest.from_dict(first)
+    second_manifest = Manifest.from_dict(second)
+
+    for inputs in ((first_manifest, second_manifest), (second_manifest, first_manifest)):
         with pytest.raises(BrowserError, match="Conflicting schemas"):
-            merge_bundles(inputs)
+            merge_manifests(inputs)
 
 
 def test_operations_are_not_bound_by_schema_similarity():
@@ -206,17 +228,18 @@ def test_operations_are_not_bound_by_schema_similarity():
     assert normalized["services"][1]["status"] == "blocked"
 
 
-def test_multiple_ready_services_require_selection():
+def test_multiple_ready_services_require_selection() -> None:
     """Multiple ready services require an explicit ID before GraphQL can be selected."""
-    normalized = normalize_bundle(merge_bundles([openapi_bundle(), graphql_bundle()]))
+    rest = Manifest.from_dict(openapi_bundle())
+    graphql = Manifest.from_dict(graphql_bundle())
+    graph_service_id = graphql.services[0].id
+
+    normalized = normalize_manifest(merge_manifests((rest, graphql)))
 
     with pytest.raises(BrowserError, match="--service"):
-        choose_service(normalized)
-    selected_service_id = normalized["services"][1]["id"]
-
-    selected = choose_service(normalized, selected_service_id)
-
-    assert selected["protocol"] == "graphql"
+        select_service(normalized)
+    selected = select_service(normalized, graph_service_id)
+    assert selected.protocol is Protocol.GRAPHQL, f"Expected the selected GraphQL service, got {selected.protocol}"
 
 
 def test_inferred_contract_requires_explicit_acceptance():
@@ -231,39 +254,39 @@ def test_inferred_contract_requires_explicit_acceptance():
     assert accepted["status"] == "review_required"
 
 
-def test_conflicting_operations_block_one_service_without_discarding_evidence():
+def test_conflicting_operations_block_one_service_without_discarding_evidence() -> None:
     """Conflicting operations block their service while preserving the conflicting artifact."""
     bundle = graphql_bundle()
-    conflict = artifact(
+    conflict = Artifact.create(
         "conflict.graphql",
         "graphql-operations",
         "query GetItem($id: ID!) { item(id: $id) { id } }",
         "frontend",
     )
-    bundle["artifacts"].append(conflict)
-    bundle["services"][0]["operationArtifacts"].append(conflict["id"])
+    bundle["artifacts"].append(conflict.to_dict())
+    bundle["services"][0]["operationArtifacts"].append(conflict.id)
 
     normalized = normalize_bundle(bundle)
 
     assert normalized["services"][0]["status"] == "blocked"
     assert "Conflicting" in normalized["services"][0]["issues"][0]
-    assert any(item["id"] == conflict["id"] for item in normalized["artifacts"])
+    assert any(item["id"] == conflict.id for item in normalized["artifacts"])
 
 
-def test_unbound_frontend_write_can_be_explicitly_associated():
+def test_unbound_frontend_write_can_be_explicitly_associated() -> None:
     """Explicitly associating an unassigned frontend document makes its service ready."""
     bundle = graphql_bundle(operations=False)
-    document = artifact(
+    document = Artifact.create(
         "declared.graphql",
         "graphql-operations",
         (FIXTURES / "operations.graphql").read_text(),
         "frontend",
     )
-    bundle["artifacts"].append(document)
+    bundle["artifacts"].append(document.to_dict())
 
     incomplete = normalize_bundle(bundle)
 
-    assert document["id"] in incomplete["normalization"]["unassignedArtifacts"]
+    assert document.id in incomplete["normalization"]["unassignedArtifacts"]
 
     complete = normalize_bundle(bundle, bind_operations=[bundle["services"][0]["id"] + "=declared.graphql"])
 
@@ -271,17 +294,17 @@ def test_unbound_frontend_write_can_be_explicitly_associated():
     assert complete["artifacts"][1]["provenance"]["source"] == "frontend"
 
 
-def test_form_inventory_is_retained_without_fabricating_a_callable_contract():
+def test_form_inventory_is_retained_without_fabricating_a_callable_contract() -> None:
     """Form reports retain their content without creating a selectable service."""
-    item = artifact(
+    item = Artifact.create(
         "exploration.json",
         "report",
         json.dumps({"forms": [{"action": "/submit", "method": "POST"}]}),
         "report",
     )
-    normalized = normalize_bundle(new_bundle([item]))
+    normalized = normalize_manifest(Manifest.create((item,)))
 
-    assert not normalized["services"]
-    assert normalized["artifacts"][0]["content"] == item["content"]
+    assert not normalized.services, "A form inventory must not create an API service"
+    assert normalized.artifacts[0].content == item.content, "Normalization must preserve the form report"
     with pytest.raises(BrowserError):
-        choose_service(normalized)
+        select_service(normalized)

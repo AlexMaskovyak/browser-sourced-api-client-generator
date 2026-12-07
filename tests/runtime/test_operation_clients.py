@@ -10,15 +10,22 @@ from pathlib import Path
 import httpx
 import pytest
 
-from website_client.discovery_manifest import artifact, new_bundle, service, write_bundle
+from website_client.discovery_manifest import write_manifest
+from website_client.discovery_manifest.records import Artifact, Manifest, Service
 from website_client.pipeline import generate_bundle
 
 DOC = (Path(__file__).resolve().parents[1] / "fixtures/captured-operations.graphql").read_text()
 
 
-def manifest(tmp_path, text=DOC, *, observed=False):
-    """Write an operation-only bundle, optionally including an observation of the Find request."""
-    item = artifact("operations.graphql", "graphql-operations", text, "external")
+def manifest(tmp_path: Path, text: str = DOC, *, observed: bool = False) -> Path:
+    """Write an operation-only bundle and return the path to its manifest JSON.
+
+    Args:
+        tmp_path: Temporary directory in which to save the manifest.
+        text: GraphQL operation document to put in the manifest.
+        observed: Include a report of the captured Find request.
+    """
+    item = Artifact.create("operations.graphql", "graphql-operations", text, "external")
     documents = [item]
     if observed:
         data = {
@@ -32,15 +39,10 @@ def manifest(tmp_path, text=DOC, *, observed=False):
                 }
             ]
         }
-        documents.append(artifact("discovery.json", "report", json.dumps(data), "report"))
+        documents.append(Artifact.create("discovery.json", "report", json.dumps(data), "report"))
     path = tmp_path / "manifest.json"
-    write_bundle(
-        new_bundle(
-            documents,
-            [service("graphql", "https://example.test/graphql", operations=[item["id"]])],
-        ),
-        path,
-    )
+    target = Service.create("graphql", "https://example.test/graphql", operations=(item.id,))
+    write_manifest(Manifest.create(tuple(documents), (target,)), path)
     return path
 
 
@@ -201,15 +203,21 @@ def test_operation_only_import_normalize_generate_pipe(tmp_path):
     assert json.loads(generated.stdout)["generationMode"] == "operation-documents"
 
 
-def test_get_requests_preserve_variables_and_do_not_follow_redirects(tmp_path, monkeypatch):
-    """An observed GET operation encodes its variables and reports a redirect after exactly one request."""
+def test_get_requests_preserve_variables_and_do_not_follow_redirects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An observed GET operation encodes its variables and reports a redirect after exactly one request.
+
+    Args:
+        tmp_path: Temporary directory for the source manifest and generated client.
+        monkeypatch: Replaces the generated client's transport with the test HTTP responder.
+    """
     source = manifest(tmp_path, observed=True)
     data = json.loads(source.read_text())
     report = next(item for item in data["artifacts"] if item["name"] == "discovery.json")
     evidence = json.loads(report["content"])
     evidence["endpoints"][0]["method"] = "GET"
-    replacement = artifact("discovery.json", "report", json.dumps(evidence), "report")
-    data["artifacts"] = [replacement if item["id"] == report["id"] else item for item in data["artifacts"]]
+    replacement = Artifact.create("discovery.json", "report", json.dumps(evidence), "report")
+    replacement_document = replacement.to_dict()
+    data["artifacts"] = [replacement_document if item["id"] == report["id"] else item for item in data["artifacts"]]
     source.write_text(json.dumps(data))
     output = tmp_path / "get-client"
     generate_bundle(source, output, "observed-get")
