@@ -274,8 +274,8 @@ class Artifact(Record):
             producer: Tool that supplied the document. Omit to record the generator.
 
         Returns:
-            An immutable document record with its content-derived ID, SHA-256
-            content hash, and sorted, deduplicated source URLs and document IDs.
+            An immutable document record. Its ID derives from the kind, filename and text. Its SHA-256 hash covers the exact UTF-8 text.
+            Provenance contains the source category, the producer and sorted, deduplicated source URLs and document IDs.
 
         Raises:
             BrowserError: A document field or its source details fail validation.
