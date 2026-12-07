@@ -1,7 +1,7 @@
 """The login listener must never pair a same-origin request with a redirected body."""
 
 import json
-from typing import Any
+from typing import TypedDict
 from unittest.mock import Mock
 
 import pytest
@@ -91,6 +91,15 @@ def test_identifier_routes_and_repeated_query_arguments_are_excluded(url: str) -
     connection.call.assert_not_called()
 
 
+class _ConverterReport(TypedDict):
+    """Name, version and generic diagnostic reasons supplied by HAR inference."""
+
+    backend: str
+    version: str
+    warnings: list[dict[str, str]]
+    leaks: list[dict[str, str]]
+
+
 def test_finish_exports_only_the_upstream_contract_and_sanitized_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
     """Finishing passes sanitized HAR to inference and returns its contract with capture evidence.
 
@@ -98,25 +107,31 @@ def test_finish_exports_only_the_upstream_contract_and_sanitized_evidence(monkey
         monkeypatch: Replaces the HAR inference function with a controlled converter.
     """
     capture, _ = _login_listener()
-    converter_definition: dict[str, Any] = {
+    converter_definition: dict[str, object] = {
         "openapi": "3.1.0",
         "info": {"title": "Records", "version": "1"},
         "paths": {"/records": {"get": {"responses": {"200": {"description": "Observed"}}}}},
     }
+    converter_report: _ConverterReport = {
+        "backend": "har2sdk",
+        "version": "0.6.15",
+        "warnings": [{"reason": "upstream_inference_warning"}],
+        "leaks": [],
+    }
     observed_inference_inputs: list[str] = []
 
-    def infer(sanitized_har: str) -> tuple[dict[str, Any], dict[str, str]]:
-        """Record the inference input and return the predefined specification and converter details.
+    def infer(sanitized_har: str) -> tuple[dict[str, object], _ConverterReport]:
+        """Record the inference input and return the predefined specification and report.
 
         Args:
             sanitized_har: Serialized HAR passed to the inference function.
 
         Returns:
-            The converter's OpenAPI dictionary followed by its name and version
-            as a separate dictionary.
+            The OpenAPI document with a successful GET at /records, followed by
+            the converter name, version, warning reasons and leak reasons.
         """
         observed_inference_inputs.append(sanitized_har)
-        return converter_definition, {"backend": "har2sdk", "version": "0.6.15"}
+        return converter_definition, converter_report
 
     monkeypatch.setattr("website_client.login_capture.infer_har", infer)
 
@@ -128,6 +143,7 @@ def test_finish_exports_only_the_upstream_contract_and_sanitized_evidence(monkey
     assert result.definition["paths"]["/records"]["get"]["operationId"] == "get_records"
     assert set(result.evidence) == {"capture.har", "inference.json"}
     assert observed_inference_inputs == [result.evidence["capture.har"]]
+    assert json.loads(result.evidence["inference.json"]) == converter_report
     assert all("private-" not in evidence for evidence in result.evidence.values())
 
 

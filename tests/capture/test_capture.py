@@ -1,6 +1,9 @@
 """Browser events retain paired, bounded observations without private values."""
 
 import json
+from collections.abc import Callable
+from functools import partial
+from typing import Never, TextIO
 from unittest.mock import Mock, call
 
 import pytest
@@ -154,10 +157,14 @@ def test_pending_limits_reject_overflow_without_retaining_its_bytes(
         request_bodies: Text of the synthetic requests, in arrival order.
         expected_pending_bytes: Bytes from the accepted request's body.
     """
-    monkeypatch.setattr("website_client.capture.MAX_PENDING_REQUESTS", request_limit)
-    monkeypatch.setattr("website_client.capture.MAX_CAPTURE_BODY_BYTES", body_limit_bytes)
-    monkeypatch.setattr("website_client.capture.MAX_PENDING_BODY_BYTES", pending_limit_bytes)
     capture, connection = _network_capture()
+    record_request = partial(
+        capture._record_request,
+        pending_request_limit=request_limit,
+        body_limit_bytes=body_limit_bytes,
+        pending_body_limit_bytes=pending_limit_bytes,
+    )
+    monkeypatch.setattr(capture, "_record_request", record_request)
 
     for index, body in enumerate(request_bodies):
         _send_request(capture, identifier=str(index), post_data=body)
@@ -177,8 +184,8 @@ def test_response_body_failure_preserves_endpoint_metadata_and_reports_gap(monke
         read_fails: Raise an error while retrieving the body instead of returning
             JSON larger than the recorder allows.
     """
-    monkeypatch.setattr("website_client.capture.MAX_CAPTURE_BODY_BYTES", 8)
     capture, connection = _network_capture()
+    monkeypatch.setattr(capture, "_read_body", partial(capture._read_body, body_limit_bytes=8))
     if read_fails:
         connection.call.side_effect = RuntimeError("private-token")
     else:
@@ -190,22 +197,34 @@ def test_response_body_failure_preserves_endpoint_metadata_and_reports_gap(monke
     capture.drain()
 
     assert capture.body_failures == 1
-    assert len(capture.discovery.endpoints) == 1
     [exchange] = capture.discovery.entries
+    assert exchange["request"]["url"] == "https://example.test/items"
+    assert exchange["response"]["status"] == 200
     assert "text" not in exchange["response"]["content"]
+    assert len(capture.discovery.endpoints) == 1
 
 
-def test_manual_capture_applies_browser_buffer_and_cleans_up_when_cancelled() -> None:
-    """Cancelling capture detaches the listener and discards its queued work."""
+def test_manual_capture_applies_browser_buffer_and_cleans_up_when_cancelled(
+    *, network_buffer_bytes: int = MAX_NETWORK_BUFFER_BYTES, body_limit_bytes: int = MAX_CAPTURE_BODY_BYTES
+) -> None:
+    """Cancelling capture detaches the listener and discards its queued work.
+
+    Args:
+        network_buffer_bytes: Expected total buffer bytes passed to Chrome.
+        body_limit_bytes: Expected per-resource and request body bytes passed to Chrome.
+    """
     capture, connection = _network_capture(defer_bodies=True)
     connection.on_event = None
     _send_request(capture)
 
-    def cancel_after_completion(*confirmation_inputs: object) -> None:
+    def cancel_after_completion(prompt: str, input_stream: TextIO | None, output_stream: TextIO | None, poll: Callable[[], None]) -> Never:
         """Deliver a browser completion while the prompt is open, then simulate cancellation.
 
         Args:
-            *confirmation_inputs: Prompt, terminal streams and poll callback passed by the recorder.
+            prompt: Instructions displayed while the recorder waits for Enter.
+            input_stream: Optional interactive input supplied to the recorder.
+            output_stream: Optional destination for the prompt.
+            poll: Callback the terminal normally runs while waiting for Enter.
         """
         connection.on_event("Network.loadingFinished", {"requestId": "one"})
         assert capture.finished, "The installed listener must queue the response before cancellation."
@@ -216,9 +235,9 @@ def test_manual_capture_applies_browser_buffer_and_cleans_up_when_cancelled() ->
         call(
             "Network.enable",
             {
-                "maxTotalBufferSize": MAX_NETWORK_BUFFER_BYTES,
-                "maxResourceBufferSize": MAX_CAPTURE_BODY_BYTES,
-                "maxPostDataSize": MAX_CAPTURE_BODY_BYTES,
+                "maxTotalBufferSize": network_buffer_bytes,
+                "maxResourceBufferSize": body_limit_bytes,
+                "maxPostDataSize": body_limit_bytes,
             },
         ),
         call("Network.disable"),
