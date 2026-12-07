@@ -64,9 +64,11 @@ def test_capture_discards_request_headers_and_sanitizes_response_values() -> Non
     _send_response(capture)
     capture.event("Network.loadingFinished", {"requestId": "one"})
 
-    observed_files = json.dumps(capture.discovery.files("browser"))
-    assert "private-response" not in observed_files
-    assert len(capture.discovery.entries) == 1
+    exported_files = capture.discovery.files("browser")
+    [exported_exchange] = json.loads(exported_files["capture.har"])["log"]["entries"]
+    observed_body = json.loads(exported_exchange["response"]["content"]["text"])
+    assert observed_body == {"id": "[REDACTED]"}
+    assert all("private-token" not in content and "private-response" not in content for content in exported_files.values())
 
 
 def test_foreign_document_events_are_ignored() -> None:
@@ -196,9 +198,20 @@ def test_response_body_failure_preserves_endpoint_metadata_and_reports_gap(monke
 def test_manual_capture_applies_browser_buffer_and_cleans_up_when_cancelled() -> None:
     """Cancelling capture detaches the listener and discards its queued work."""
     capture, connection = _network_capture(defer_bodies=True)
+    connection.on_event = None
     _send_request(capture)
-    capture.event("Network.loadingFinished", {"requestId": "one"})
-    capture.session.wait_for_enter.side_effect = KeyboardInterrupt
+
+    def cancel_after_completion(*confirmation_inputs: object) -> None:
+        """Deliver a browser completion while the prompt is open, then simulate cancellation.
+
+        Args:
+            *confirmation_inputs: Prompt, terminal streams and poll callback passed by the recorder.
+        """
+        connection.on_event("Network.loadingFinished", {"requestId": "one"})
+        assert capture.finished, "The installed listener must queue the response before cancellation."
+        raise KeyboardInterrupt
+
+    capture.session.wait_for_enter.side_effect = cancel_after_completion
     expected_browser_calls = [
         call(
             "Network.enable",

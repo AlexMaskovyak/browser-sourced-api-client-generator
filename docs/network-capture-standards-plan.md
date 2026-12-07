@@ -16,7 +16,7 @@ exported from the process.
 2. Review the recorder and the synthetic capture and login-capture tests.
    Check each result against its callers. Annotate inputs and results and
    separate test setup, actions and assertions.
-   Keep existing coverage for unrelated frames, reordered responses, failed
+   Keep existing coverage for foreign-origin documents, reordered responses, failed
    body reads, and queue capacity.
 3. Run `poetry run pytest tests/capture/test_capture.py tests/capture/test_login_capture.py`
    and the contributor checker, then run the full Docker suite. The review is

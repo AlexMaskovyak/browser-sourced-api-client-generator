@@ -62,7 +62,7 @@ class NetworkCapture:
         Returns:
             The discovery result used to write the sanitized HTTP archive (HAR)
             and endpoint definitions. It counts omitted entries, including
-            requests still pending at the deadline, and capture failures,
+            requests still pending after the final drain pass, and capture failures,
             including failed loads and unavailable response bodies.
         """
         self.connection.on_event = self.event
@@ -183,7 +183,7 @@ class NetworkCapture:
         }
 
     def drain(self) -> None:
-        """Dispatch queued browser events, then retrieve bodies for completed requests."""
+        """Pump browser events and process any completions still in the queue."""
         self.connection.pump()
         self._consume_finished()
 

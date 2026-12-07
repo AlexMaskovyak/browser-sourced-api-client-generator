@@ -23,7 +23,7 @@ def test_redirect_cannot_attach_cross_origin_response_to_allowed_request() -> No
     assert capture.capture.pending_bytes == 0
 
 
-def test_capture_retains_query_names_and_types_without_values() -> None:
+def test_login_capture_retains_query_names_and_response_fields_without_values() -> None:
     """Login capture retains query and response structure while replacing private values."""
     capture, _ = _login_listener()
 
