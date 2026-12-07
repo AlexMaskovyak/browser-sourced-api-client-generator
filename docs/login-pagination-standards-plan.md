@@ -13,8 +13,9 @@ Use only synthetic recordings and browser requests in verification.
    until the temporary context closes. Previous reads remain available if
    the optional action cannot complete.
 2. Annotate the selection, callback and request-guard inputs and results.
-   Document the time and size limits where used. Make the synthetic tests
-   explain the exact controls and traffic they expect.
+   Check each return value against its callers. Keep the existing control
+   inventory, label, timing and continuation rules fixed. Make the synthetic
+   tests explain the exact controls and traffic they expect.
 3. Run `poetry run pytest tests/capture/test_login_pagination.py` after
    [installing development dependencies](../README.md#run-tests-and-contributor-standards).
    Run the contributor checker and the full Docker suite, including installed
