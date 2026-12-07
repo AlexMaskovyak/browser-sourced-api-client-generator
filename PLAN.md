@@ -14,76 +14,26 @@ for browser-captured REST and GraphQL operations. Follow
 
 ## Review repository-wide contributor standards
 
-Review all tracked files on `main` against [the contributor rules](AGENTS.md).
-Keep this work on a separate branch. The generator, its package templates and
-the synthetic test sites remain the sources for their current behavior. Use
-[the architecture guide](ARCHITECTURE.md) to trace browser observations through
-the manifest and into an installed client before editing across a boundary.
+Review all tracked files on `main` against [the contributor rules](AGENTS.md). Keep this work on a separate branch. The generator, its package templates and the synthetic test sites remain the sources for their current behavior. Use [the architecture guide](ARCHITECTURE.md) to trace browser observations through the manifest and into an installed client before editing across a boundary.
 
-1. **Inventory.** List the tracked source, templates, test sites, tests, scripts,
-   configuration and documentation. Check which files the changed-Python
-   standards checker covers. Review annotations, parameter and result
-   descriptions, keyword-only defaults, function structure and test diagnostics
-   directly. Use generated output to review template behavior.
-2. **Correct in focused passes.** Group changes by the component or test
-   boundary they affect. Keep published commands, package layout, API arguments,
-   capture and session behavior, and expected fixture requests compatible. Run
-   focused tests and the standards checker before each commit. Compare affected
-   files with open PRs [#45](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/45)
-   and [#46](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/46)
-   before editing their behavior. Keep proposed architecture and plan changes
-   with [#42](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/42).
-3. **Verify and hand off.** Review the complete diff against `main` and compare
-   affected generated signatures, command help and examples with installed
-   output. Run the [full Docker suite](tests/README.md#component-and-integration-tests)
-   and the [host Chrome sign-in checks](tests/README.md#check-the-sign-in-from-your-own-chrome-installation)
-   against synthetic sites. Record the tested revision, results, overlap with
-   open PRs and any deferred findings in the review. Leave merging to the
-   maintainer.
+1. **Inventory.** List the tracked source, templates, test sites, tests, scripts, configuration and documentation. Check which files the changed-Python standards checker covers. Review annotations, parameter and result descriptions, keyword-only defaults, function structure and test diagnostics directly. Use generated output to review template behavior.
+2. **Correct in focused passes.** Group changes by the component or test boundary they affect. Keep published commands, package layout, API arguments, capture and session behavior, and expected fixture requests compatible. Run focused tests and the standards checker before each commit. Compare affected files with open PRs [#45](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/45) and [#46](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/46) before editing their behavior. Keep proposed architecture and plan changes with [#42](https://github.com/AlexMaskovyak/browser-sourced-api-client-generator/pull/42).
+3. **Verify and hand off.** Review the complete diff against `main` and compare affected generated signatures, command help and examples with installed output. Run the [full Docker suite](tests/README.md#component-and-integration-tests) and the [host Chrome sign-in checks](tests/README.md#check-the-sign-in-from-your-own-chrome-installation) against synthetic sites. Record the tested revision, results, overlap with open PRs and any deferred findings in the review. Leave merging to the maintainer.
 
 ### Rework the standards changes after review
 
-Read every inline review against its original diff. Follow the same question
-through the rest of the changes. Explain concrete inputs, results and failure
-messages from the perspective of a caller or test reader. Remove changes that add
-labels or types without clarifying the behavior.
+Read every inline review against its original diff. Follow the same question through the rest of the changes. Explain concrete inputs, results and failure messages from the perspective of a caller or test reader. Remove changes that add labels or types without clarifying the behavior.
 
-Explain REST and GraphQL through the same manifest fields. Check the 160-column
-limit across changed files and use lists when a table cannot fit. Run the affected
-tests and contributor checks before each commit. Ask an independent reviewer to
-trace the workflow, check test assertions and follow the instructions from a
-clean environment. Run the complete synthetic suite at the proposed head and
-record the result in the draft before reporting review readiness.
+Explain REST and GraphQL through the same manifest fields. Check Python line length with the contributor checker. Keep Markdown paragraphs on a single source line so the viewer handles wrapping. Run the affected tests and contributor checks before each commit. Ask an independent reviewer to trace the workflow, check test assertions and follow the instructions from a clean environment. Run the complete synthetic suite at the proposed head and record the result in the draft before reporting review readiness.
 
 ## Workflows to support
 
-- **Prepare a client during login.** The generator creates a login-capable
-  package before opening Chrome. A supported dashboard JSON read produces an
-  inferred OpenAPI operation, a Python method and a CLI command. Keep the
-  starter package if login is interrupted or discovery finds no supported
-  operation. [Quick start](README.md#quick-start).
-- **Capture and generate offline.** Record an operation during normal
-  navigation. Keep the sign-in address and selected API address with the
-  saved evidence. Normalize the manifest, select a service, and build
-  offline. [Record requests](README.md#record-requests-manually) and
-  [generate from a manifest](README.md#generate-from-a-discovery-manifest).
-- **Read with a saved session.** Run the installed client's `login` command.
-  Sign in, return to the signed-in site and confirm. Chrome closes after
-  saving the private session. Both interfaces then send a direct request
-  to the recorded API. Supply only the operation arguments.
-  [Use a saved session](README.md#use-a-saved-session-for-a-captured-read).
-- **Generate from OpenAPI.** Preserve the supplied REST methods, routes, inputs
-  and response types in the Python and CLI interfaces. Use caller-supplied
-  connection settings when the evidence lacks a recorded sign-in address.
-  [Generate from OpenAPI](README.md#generate-directly-from-openapi).
-- **Generate from GraphQL operation documents.** Use an optional schema for
-  stronger validation and models. Document the Python methods, CLI commands
-  and connection inputs.
-  [Generate from GraphQL operations](README.md#generate-from-graphql-operations).
-- **Keep other installed workflows working.** Preserve the documented inputs
-  and request behavior for pagination, linked HTML reads, per-operation sign-in,
-  confirmed writes and selected downloads.
-  [Other installed workflows](README.md#using-generated-clients).
+- **Prepare a client during login.** The generator creates a login-capable package before opening Chrome. A supported dashboard JSON read produces an inferred OpenAPI operation, a Python method and a CLI command. Keep the starter package if login is interrupted or discovery finds no supported operation. [Quick start](README.md#quick-start).
+- **Capture and generate offline.** Record an operation during normal navigation. Keep the sign-in address and selected API address with the saved evidence. Normalize the manifest, select a service, and build offline. [Record requests](README.md#record-requests-manually) and [generate from a manifest](README.md#generate-from-a-discovery-manifest).
+- **Read with a saved session.** Run the installed client's `login` command. Sign in, return to the signed-in site and confirm. Chrome closes after saving the private session. Both interfaces then send a direct request to the recorded API. Supply only the operation arguments. [Use a saved session](README.md#use-a-saved-session-for-a-captured-read).
+- **Generate from OpenAPI.** Preserve the supplied REST methods, routes, inputs and response types in the Python and CLI interfaces. Use caller-supplied connection settings when the evidence lacks a recorded sign-in address. [Generate from OpenAPI](README.md#generate-directly-from-openapi).
+- **Generate from GraphQL operation documents.** Use an optional schema for stronger validation and models. Document the Python methods, CLI commands and connection inputs. [Generate from GraphQL operations](README.md#generate-from-graphql-operations).
+- **Keep other installed workflows working.** Preserve the documented inputs and request behavior for pagination, linked HTML reads, per-operation sign-in, confirmed writes and selected downloads. [Other installed workflows](README.md#using-generated-clients).
 
 ## Boundaries
 

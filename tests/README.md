@@ -1,8 +1,6 @@
 # Choose a test for your change
 
-Start Docker and run these commands from the repository root. The image build
-can download dependencies. The Docker test containers use local fixture sites
-with disposable accounts and records.
+Start Docker and run these commands from the repository root. The image build can download dependencies. The Docker test containers use local fixture sites with disposable accounts and records.
 
 | What you changed | Command or procedure |
 | --- | --- |
@@ -44,9 +42,7 @@ Start Docker and run the payroll checks from the repository root:
 ./scripts/test-payroll-sites.sh
 ```
 
-The first build downloads dependencies. The checks run against disposable
-employee accounts with external networking disabled. Choose a smaller run
-when you need to locate a failure.
+The first build downloads dependencies. The checks run against disposable employee accounts with external networking disabled. Choose a smaller run when you need to locate a failure.
 
 | Run | Behavior under test |
 | --- | --- |
@@ -54,14 +50,9 @@ when you need to locate a failure.
 | `./scripts/test-payroll-sites.sh --clients` | The generator can capture those workflows and its installed Python package and CLI can perform them. |
 | `./scripts/test-payroll-sites.sh` | Runs both sets of checks. |
 
-The installed-client suite compares both expense pages, a selected expense's
-details, the paystub list and the selected PDF bytes with the backend. It also
-checks that creating an expense requires confirmation. The full capture includes
-an expense confirmation and a PDF download. The smaller `rest-reads` capture
-covers expense and paystub reads only.
+The installed-client suite compares both expense pages, a selected expense's details, the paystub list and the selected PDF bytes with the backend. It also checks that creating an expense requires confirmation. The full capture includes an expense confirmation and a PDF download. The smaller `rest-reads` capture covers expense and paystub reads only.
 
-If the full package fails to build, read the generation error first. Its
-installed tests cannot run even if the smaller package or the browser suite works.
+If the full package fails to build, read the generation error first. Its installed tests cannot run even if the smaller package or the browser suite works.
 
 The website suite also checks these actions. [Read its fixture contract](acceptance/payroll_site/README.md).
 
@@ -82,10 +73,7 @@ From the repository root, use Docker Compose to start both sites:
 docker compose -f docker/payroll.compose.yaml up --build --wait
 ```
 
-Open [REST payroll](http://localhost:18080/app) or
-[GraphQL payroll](http://localhost:18081/app) in Chrome. Each site has its own
-disposable account and records. Use `localhost` so Chrome accepts the secure
-session cookies over HTTP without a local certificate.
+Open [REST payroll](http://localhost:18080/app) or [GraphQL payroll](http://localhost:18081/app) in Chrome. Each site has its own disposable account and records. Use `localhost` so Chrome accepts the secure session cookies over HTTP without a local certificate.
 
 Run the command for the site you selected to read its current credentials. These commands read data only:
 
@@ -101,39 +89,26 @@ GraphQL credentials:
 docker compose -f docker/payroll.compose.yaml exec graphql cat /tmp/payroll/credentials.json
 ```
 
-Enter `username` and `password` in the first form, then enter `code` in the
-verification form. Credentials change when the service restarts. If sign-in
-fails, read them again from the same service whose URL you opened.
+Enter `username` and `password` in the first form, then enter `code` in the verification form. Credentials change when the service restarts. If sign-in fails, read them again from the same service whose URL you opened.
 
-If you started Compose with `-p <project-name>`, include that option when you
-read credentials, copy a certificate or stop the sites.
+If you started Compose with `-p <project-name>`, include that option when you read credentials, copy a certificate or stop the sites.
 
-Confirming an expense creates a record in memory on that site only. When you
-select a GraphQL paystub, the site returns its file URL. The signed-in browser
-uses that URL to download the PDF.
+Confirming an expense creates a record in memory on that site only. When you select a GraphQL paystub, the site returns its file URL. The signed-in browser uses that URL to download the PDF.
 
-Each site's HTTP and HTTPS addresses share credentials, sessions and records.
-To use HTTPS, copy the site's public test certificate authority (CA) and trust
-it in your test browser environment. The command below reads the REST
-certificate from the container and saves `payroll-rest-ca.crt` locally.
-[REST over HTTPS](https://localhost:18443/app) ·
-[GraphQL over HTTPS](https://localhost:18444/app)
+Each site's HTTP and HTTPS addresses share credentials, sessions and records. To use HTTPS, copy the site's public test certificate authority (CA) and trust it in your test browser environment. The command below reads the REST certificate from the container and saves `payroll-rest-ca.crt` locally. [REST over HTTPS](https://localhost:18443/app) · [GraphQL over HTTPS](https://localhost:18444/app)
 
 ```sh
 docker compose -f docker/payroll.compose.yaml cp rest:/tmp/payroll/ca.crt ./payroll-rest-ca.crt
 ```
 
-If a port is occupied, set the corresponding variable before starting Compose
-and use the chosen port in the browser URL.
+If a port is occupied, set the corresponding variable before starting Compose and use the chosen port in the browser URL.
 
 | Site | HTTP port variable | HTTPS port variable |
 | --- | --- | --- |
 | REST | `PAYROLL_REST_HTTP_PORT` | `PAYROLL_REST_PORT` |
 | GraphQL | `PAYROLL_GRAPHQL_HTTP_PORT` | `PAYROLL_GRAPHQL_PORT` |
 
-Published ports accept connections only from this computer. Compose supplies
-`--http-port` for manual browser use. Pass that option yourself if you start the
-standalone server and need HTTP.
+Published ports accept connections only from this computer. Compose supplies `--http-port` for manual browser use. Pass that option yourself if you start the standalone server and need HTTP.
 
 ### Check the sign-in from your own Chrome installation
 
@@ -143,12 +118,7 @@ Leave both Docker sites running. Install Chrome and the project's development de
 poetry run pytest -q host_tests/payroll/test_compose_sign_in.py
 ```
 
-If you started Compose with `-p <project-name>`, set `PAYROLL_COMPOSE_PROJECT` to
-that name for the test. Expect two passing cases. Playwright opens each sign-in
-page in fresh Chrome, enters a wrong password, retries with the current
-credentials and compares the displayed expenses with the server response.
-If Compose cannot find the services, check the project name and confirm both
-sites are running.
+If you started Compose with `-p <project-name>`, set `PAYROLL_COMPOSE_PROJECT` to that name for the test. Expect two passing cases. Playwright opens each sign-in page in fresh Chrome, enters a wrong password, retries with the current credentials and compares the displayed expenses with the server response. If Compose cannot find the services, check the project name and confirm both sites are running.
 
 ### Stop the sites
 
@@ -167,9 +137,7 @@ that the installed client reports HTTP 404 after exactly one backend request.
 Separate setup, the call under test, and assertions. Name the expected and
 observed values so a failure tells the reader what differed.
 
-Pytest checks for a nonempty docstring during collection and lists any test
-that needs one. A reviewer checks that the explanation matches the assertions.
-[Contributor rules](../AGENTS.md)
+Pytest checks for a nonempty docstring during collection and lists any test that needs one. A reviewer checks that the explanation matches the assertions. [Contributor rules](../AGENTS.md)
 
 ## Review the change independently
 
@@ -232,57 +200,25 @@ separate sessions. Loading both briefs in one session cannot establish independe
 
 ## Acceptance tests
 
-Read the result for the stage you are changing. Fix a failed setup before
-interpreting later stages. Run skipped browser cases in Docker to verify sign-in.
+Read the result for the stage you are changing. Fix a failed setup before interpreting later stages. Run skipped browser cases in Docker to verify sign-in.
 
-- **Site and backend.** Require password and multi-factor authentication. A
-  changed record, unknown ID and expired session must produce distinguishable
-  results. The site supplies no API definition.
-  [Fixture controls](acceptance/message_site/test_fixture_controls.py)
-- **Sign-in.** The generator and installed client must each open a fresh
-  browser, complete both forms and receive the record fetched by the dashboard.
-  [Browser sign-in test](acceptance/message_site/test_browser_sign_in.py)
-- **Capture.** The saved HTTP archive must pair the dashboard's GET with its
-  response, retain argument names and field types, and remove credentials and
-  message values. [Capture test](acceptance/message_site/test_capture_contract.py)
-- **Inference.** The generated OpenAPI must describe the GET, its string query
-  argument and the JSON fields the backend returned.
-  [Inference test](acceptance/message_site/test_inference_contract.py)
-- **Installed client.** Python and the CLI must each request a record different
-  from the one observed. Check the server's argument log and compare each
-  returned subject with the value set immediately before the call. Verify the
-  errors for missing records and expired authorization.
-  [Installed client test](acceptance/message_site/test_installed_client.py)
+- **Site and backend.** Require password and multi-factor authentication. A changed record, unknown ID and expired session must produce distinguishable results. The site supplies no API definition. [Fixture controls](acceptance/message_site/test_fixture_controls.py)
+- **Sign-in.** The generator and installed client must each open a fresh browser, complete both forms and receive the record fetched by the dashboard. [Browser sign-in test](acceptance/message_site/test_browser_sign_in.py)
+- **Capture.** The saved HTTP archive must pair the dashboard's GET with its response, retain argument names and field types, and remove credentials and message values. [Capture test](acceptance/message_site/test_capture_contract.py)
+- **Inference.** The generated OpenAPI must describe the GET, its string query argument and the JSON fields the backend returned. [Inference test](acceptance/message_site/test_inference_contract.py)
+- **Installed client.** Python and the CLI must each request a record different from the one observed. Check the server's argument log and compare each returned subject with the value set immediately before the call. Verify the errors for missing records and expired authorization. [Installed client test](acceptance/message_site/test_installed_client.py)
 
-The installed tests exercise two site variants in both Python and the CLI.
-One serves gzip-compressed JSON with the `message_id` argument. The other
-serves uncompressed JSON with the argument `operation`. Each test captures the
-dashboard, builds and installs a wheel, changes the backend subject and checks
-one authenticated request using the exact query name. The gzip cases also
-check the raw bytes and captured `Content-Encoding` header. The baseline,
-missing-message and expired-session cases run separately.
+The installed tests exercise two site variants in both Python and the CLI. One serves gzip-compressed JSON with the `message_id` argument. The other serves uncompressed JSON with the argument `operation`. Each test captures the dashboard, builds and installs a wheel, changes the backend subject and checks one authenticated request using the exact query name. The gzip cases also check the raw bytes and captured `Content-Encoding` header. The baseline, missing-message and expired-session cases run separately.
 
-The acceptance driver supplies only the dashboard URL and directories for
-output and session state. The dashboard's own fetch supplies the API path,
-argument name and response fields. The independently installed consumers
-check the expected method and arguments after generation.
+The acceptance driver supplies only the dashboard URL and directories for output and session state. The dashboard's own fetch supplies the API path, argument name and response fields. The independently installed consumers check the expected method and arguments after generation.
 
-Define the public interface first. For a new capability, have an independent
-author write the acceptance test and record its failure on the preceding
-revision. Add focused unit tests when they help locate the cause. In review, name
-the first failing stage and the evidence that identifies it. [Product plan](../PLAN.md)
+Define the public interface first. For a new capability, have an independent author write the acceptance test and record its failure on the preceding revision. Add focused unit tests when they help locate the cause. In review, name the first failing stage and the evidence that identifies it. [Product plan](../PLAN.md)
 
-The parent-domain session case serves `app.fixture.test` over HTTPS on container
-loopback. Chromium must accept the login cookie issued for `fixture.test`.
-After Chrome closes, both installed interfaces must authenticate with the saved
-profile.
+The parent-domain session case serves `app.fixture.test` over HTTPS on container loopback. Chromium must accept the login cookie issued for `fixture.test`. After Chrome closes, both installed interfaces must authenticate with the saved profile.
 
 ## Component and integration tests
 
-Use these directories to find a test while developing. With the Poetry
-development dependencies installed, run `poetry run pytest tests/capture` from the
-repository root to exercise the recorder. Run `./scripts/test-docker.sh` for the
-complete suite, including the tests that need a browser or installed wheel.
+Use these directories to find a test while developing. With the Poetry development dependencies installed, run `poetry run pytest tests/capture` from the repository root to exercise the recorder. Run `./scripts/test-docker.sh` for the complete suite, including the tests that need a browser or installed wheel.
 
 | Directory | Input and output checked |
 | --- | --- |
@@ -295,8 +231,7 @@ complete suite, including the tests that need a browser or installed wheel.
 | `runtime/` | Generated operation arguments, transports, redirects and error handling. |
 | `integration/` | Multiple components together, including manifest-to-package commands, generated interfaces, zero-link login and one protected HTML read. |
 
-Use the component and integration tests to catch regressions. Use the independently
-authored installed-client test to judge the message-client milestone.
+Use the component and integration tests to catch regressions. Use the independently authored installed-client test to judge the message-client milestone.
 
 ## Verify saved REST and GraphQL reads across hosts
 
