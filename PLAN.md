@@ -26,6 +26,13 @@ Read every inline review against its original diff. Follow the same question thr
 
 Explain REST and GraphQL through the same manifest fields. Check Python line length with the contributor checker. Keep Markdown paragraphs on a single source line so the viewer handles wrapping. Run the affected tests and contributor checks before each commit. Ask an independent reviewer to trace the workflow, check test assertions and follow the instructions from a clean environment. Run the complete synthetic suite at the proposed head and record the result in the draft before reporting review readiness.
 
+## Standardize discovery manifest names
+
+1. Trace the CLI, Python helpers, test fixtures and saved JSON. Use “discovery manifest” for the document that identifies APIs and connects them to the definitions and observed operations that support generation. Keep OpenAPI reference bundling and certificate bundles in their existing terminology.
+2. Build manifests with `Manifest.create()` and validate decoded JSON with `Manifest.from_dict()`. Read and write files and streams through `read_manifest()` and `write_manifest()`. Use `.to_dict()` at JSON boundaries and remove redundant dictionary adapters. Update Python names, CLI flags and generation report fields to match.
+3. Keep the version 1 manifest schema fields and canonical encoding, including the published JSON key `sourceBundles` for source manifests. Convert existing saved manifests by reading, validating and writing canonical JSON. Compare the decoded records and canonical bytes before replacing a saved file. If validation or comparison fails, keep the original and report the failure.
+4. Test older saved files, CLI help and file and stdin workflows, and byte-for-byte equality for equivalent JSON inputs. Run the affected tests and standards check, review the complete diff against the merge base with an independent reviewer, and run the full Docker suite before pushing.
+
 ## Workflows to support
 
 - **Prepare a client during login.** The generator creates a login-capable package before opening Chrome. A supported dashboard JSON read produces an inferred OpenAPI operation, a Python method and a CLI command. Keep the starter package if login is interrupted or discovery finds no supported operation. [Quick start](README.md#quick-start).
