@@ -66,10 +66,21 @@ def endpoint_url(url: str) -> str:
 
 
 def observed_endpoint(url: str) -> str:
-    """Return an endpoint for a captured request, with a literal or inferred route.
+    """Return a canonical HTTPS endpoint pattern for an observed request.
 
     Args:
-        url: Observed request URL. The result drops query values and fragments.
+        url: Observed request URL.
+
+    Returns:
+        An HTTPS URL that retains nondefault ports and omits the query string
+        and fragment. Likely identifiers become path parameters. For example,
+        https://example.test:8443/orders/42?view=summary becomes
+        https://example.test:8443/orders/{id_2}. A GraphQL URL such as
+        https://example.test/graphql?operation=List keeps its /graphql path.
+
+    Raises:
+        BrowserError: The result cannot be represented as a valid HTTPS endpoint.
+        ValueError: The address cannot be parsed or its path is used for authentication.
     """
     from ..discovery import route
 

@@ -24,7 +24,7 @@ def graphql_bundle(
         operations: Include the sample operation documents.
         fixtures: Directory containing the schema and operation files.
     """
-    definition = (
+    schema_document = (
         artifact(
             "schema.graphql",
             "graphql-schema",
@@ -34,7 +34,7 @@ def graphql_bundle(
         if schema
         else None
     )
-    document = (
+    operations_document = (
         artifact(
             "operations.graphql",
             "graphql-operations",
@@ -44,15 +44,17 @@ def graphql_bundle(
         if operations
         else None
     )
-    artifacts = [item for item in (definition, document) if item]
+    artifacts = [document for document in (schema_document, operations_document) if document is not None]
+    schema_id = schema_document["id"] if schema_document is not None else None
+    operation_ids = [operations_document["id"]] if operations_document is not None else []
     return new_bundle(
         artifacts,
         [
             service(
                 "graphql",
                 endpoint,
-                definition["id"] if definition else None,
-                [document["id"]] if document else [],
+                schema=schema_id,
+                operations=operation_ids,
             )
         ],
     )
@@ -68,7 +70,8 @@ def openapi_bundle(
 
     Args:
         inferred: Mark the definition as inferred rather than externally supplied.
-        paths: Replacement OpenAPI routes. Omit to retain the sample's routes.
+        paths: Replacement OpenAPI paths object, keyed by route template such as
+            /orders/{order_id}. Omit to retain the sample's routes.
         fixtures: Directory containing the OpenAPI definition.
     """
     spec = json.loads((fixtures / "openapi.json").read_text())
@@ -76,14 +79,15 @@ def openapi_bundle(
         spec["paths"] = paths
     if inferred:
         spec["x-discovery-inferred"] = True
-    item = artifact("openapi.json", "openapi", encoded(spec), "inferred" if inferred else "external")
+    schema_document = artifact("openapi.json", "openapi", encoded(spec), "inferred" if inferred else "external")
+    schema_id = schema_document["id"]
     return new_bundle(
-        [item],
+        [schema_document],
         [
             service(
                 "openapi",
                 "https://example.test",
-                item["id"],
+                schema=schema_id,
                 confidence="inferred" if inferred else "external",
             )
         ],
