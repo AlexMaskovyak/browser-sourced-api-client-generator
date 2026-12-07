@@ -2,13 +2,97 @@
 
 import importlib
 import json
+import re
 import sys
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
+from types import ModuleType
+from unittest.mock import Mock
 
 import pytest
 
 from website_client.generation import generate_openapi_client
+
+
+@pytest.fixture
+def boolean_record_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[ModuleType, Mock]]:
+    """Generate the saved-session CLI for a REST read with an optional boolean query argument.
+
+    Args:
+        tmp_path: Temporary destination for the generated OpenAPI project.
+        monkeypatch: Imports the generated package and replaces its read with a request spy.
+
+    Yields:
+        The generated CLI module and the spy that records arguments at the read boundary.
+    """
+    definition_path = Path(__file__).resolve().parents[1] / "fixtures/query-parameter-order.openapi.json"
+    definition = json.loads(definition_path.read_text())
+    archived_filter = {"name": "include-archived", "in": "query", "schema": {"type": "boolean"}}
+    definition["paths"]["/record"]["get"]["parameters"] = [archived_filter]
+    output = tmp_path / "client"
+    generate_openapi_client(output, "boolean-record-client", json.dumps(definition), website="https://example.test")
+
+    monkeypatch.syspath_prepend(str(output))
+    client = importlib.import_module("boolean_record_client")
+    cli = importlib.import_module("boolean_record_client.public_cli")
+    read = Mock(return_value={"subject": "Current record"})
+    monkeypatch.setattr(client.Client, "get_record", read)
+    yield cli, read
+
+    for module_name in tuple(sys.modules):
+        if module_name == "boolean_record_client" or module_name.startswith("boolean_record_client."):
+            del sys.modules[module_name]
+
+
+def test_saved_rest_cli_converts_explicit_booleans_and_preserves_omission(boolean_record_cli: tuple[ModuleType, Mock]) -> None:
+    """The generated CLI passes actual booleans to the read or leaves the argument absent.
+
+    Args:
+        boolean_record_cli: Generated CLI and spy for the saved-session read.
+    """
+    cli, read = boolean_record_cli
+    for value, expected in [("t", True), ("F", False), ("TrUe", True), ("fAlSe", False)]:
+        read.reset_mock()
+        status = cli.main(["get-record", "--include-archived", value])
+
+        assert status == 0, f"The saved-session read must accept --include-archived {value}, but exited with status {status}."
+        assert read.call_count == 1, f"--include-archived {value} must call the saved read exactly once."
+        actual = read.call_args.kwargs.get("include_archived")
+        assert actual is expected, f"--include-archived {value} must pass {expected!r} as a boolean, got {actual!r}."
+
+    read.reset_mock()
+    status = cli.main(["get-record"])
+
+    assert status == 0, f"Omitting --include-archived must allow the read, but it exited with status {status}."
+    read.assert_called_once_with()
+
+
+def test_saved_rest_cli_rejects_invalid_booleans_and_shows_choices(boolean_record_cli: tuple[ModuleType, Mock], capsys: pytest.CaptureFixture[str]) -> None:
+    """Invalid boolean values fail before the read and command help lists the accepted spellings.
+
+    Args:
+        boolean_record_cli: Generated CLI and spy for the saved-session read.
+        capsys: Captures argparse's error output and command help.
+    """
+    cli, read = boolean_record_cli
+    for value in ["yes", "0", " true", ""]:
+        with pytest.raises(SystemExit) as rejected:
+            cli.main(["get-record", "--include-archived", value])
+
+        assert rejected.value.code == 2, f"--include-archived {value!r} must exit with argparse status 2."
+        assert "--include-archived" in capsys.readouterr().err, "The error must identify the rejected boolean flag."
+        read.assert_not_called()
+
+    with pytest.raises(SystemExit) as help_exit:
+        cli.main(["get-record", "--help"])
+    help_text = capsys.readouterr().out
+    help_words = set(re.findall(r"\b[a-z]+\b", help_text.lower()))
+
+    assert help_exit.value.code == 0, "The saved-session read must provide command help."
+    assert "--include-archived" in help_text, "Command help must include the boolean flag."
+    assert {"true", "false", "t", "f"} <= help_words, f"Command help must list true, false, t and f. Got {help_text!r}."
+    read.assert_not_called()
 
 
 def test_two_query_parameters_keep_their_wire_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

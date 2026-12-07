@@ -19,15 +19,18 @@ def boolean(value: str) -> bool:
         value: Text passed with a generated boolean flag.
 
     Returns:
-        True for `true` and False for `false`. Letter case is ignored.
+        True for `true` or `t`, and False for `false` or `f`. Letter case is ignored.
 
     Raises:
         argparse.ArgumentTypeError: Any other text makes argparse reject the flag value.
     """
-    normalized_value = value.lower()
-    if normalized_value not in {"true", "false"}:
-        raise argparse.ArgumentTypeError("Use true or false.")
-    return normalized_value == "true"
+    match value.lower():
+        case "true" | "t":
+            return True
+        case "false" | "f":
+            return False
+        case _:
+            raise argparse.ArgumentTypeError("Use true, false, t, or f.")
 
 
 SCALAR_TYPES = {"string": str, "integer": int, "number": float, "boolean": boolean}
@@ -71,6 +74,7 @@ def add_operation_argument(
         required=parameter["required"],
         type=scalar_types[parameter["type"]],
         default=argparse.SUPPRESS,
+        metavar="{true,false,t,f}" if parameter["type"] == "boolean" else None,
         help=help_text.replace("%", "%%") if help_text else None,
     )
 
