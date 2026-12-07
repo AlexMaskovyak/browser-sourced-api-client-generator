@@ -4,10 +4,7 @@ Use Python 3.11 or newer and install Chrome or Chromium for sign-in.
 
 ## Install the delivered wheel
 
-For a wheel-only delivery, obtain this README, the generated client wheel (`.whl`),
-and all dependency wheels for your Python version and operating system from the
-person delivering the client. Keep the client wheel beside this README. No generator
-checkout or source files are required. From that directory on macOS or Linux, run:
+For a wheel-only delivery, obtain this README, the generated client wheel (`.whl`), and all dependency wheels for your Python version and operating system from the person delivering the client. Keep the client wheel beside this README and the dependency wheels in a separate directory. From the README directory on macOS or Linux, run the following commands.
 
 ```sh
 python3 -m venv .venv
@@ -52,10 +49,7 @@ environment. The package opens its recorded sign-in address, `$website`.
 $name login
 ```
 
-Complete sign-in and MFA, then return to the terminal and press Enter when the
-dashboard is ready. The client saves the session and closes Chrome. Use `--browser chromium` or
-`--browser-path /absolute/browser/path` to select an installed browser. Source deliveries
-also include the standalone `python3 client.py login` command.
+Complete sign-in and any multi-factor authentication. When the dashboard is ready, return to the terminal and press Enter. Expect `{"authentication": "user-confirmed", "sessionClosed": true}` after the client saves the session and closes the browser. Use `--browser chromium` for Chromium or pass the absolute path to an installed browser with `--browser-path`. Source deliveries also include the `python3 client.py login` command.
 
 Use the activated environment for the Python and shell examples below. Python
 reads return generated models. Access fields as attributes or use `to_dict()`

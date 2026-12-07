@@ -1,0 +1,25 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Inventory REST API",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://inventory.example.test"
+    }
+  ],
+  "paths": {
+    "/items/{item_id}": {
+      "get": {
+        "operationId": "getItem",
+        "responses": {
+          "200": {
+            "description": "Item found"
+          }
+        }
+      }
+    }
+  },
+  "x-discovery-inferred": true
+}
