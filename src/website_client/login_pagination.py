@@ -6,7 +6,7 @@ import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NotRequired, TypedDict, cast
 from urllib.parse import parse_qsl, urlsplit
 
 from playwright.sync_api import BrowserContext, Locator, Page, Request, Route, WebSocketRoute
@@ -21,6 +21,50 @@ OBSERVE_SECONDS = 1
 NEXT = re.compile(r"next(?:\s+(?:page|results|items))?", re.I)
 CONTINUATION = re.compile(r"(?:next[_-]?(?:cursor|token)|continuation[_-]?(?:cursor|token))", re.I)
 CURSOR_ARGUMENT = re.compile(r"(?:(?:next[_-]?|continuation[_-]?)?(?:cursor|token)|page[_-]?token)", re.I)
+
+
+class _CollectionRequest(TypedDict):
+    """Request method and sanitized address used to identify the collection."""
+
+    method: str
+    url: str
+
+
+class _CollectionContent(TypedDict):
+    """Response media type and optional sanitized JSON text."""
+
+    mimeType: str
+    text: NotRequired[str]
+
+
+class _CollectionResponse(TypedDict):
+    """HTTP status and content fields read from an exchange."""
+
+    status: int
+    content: _CollectionContent
+
+
+class CollectionExchange(TypedDict):
+    """Fields pagination reads from an exchange retained by the recorder."""
+
+    request: _CollectionRequest
+    response: _CollectionResponse
+
+
+class _PausedRequest(TypedDict):
+    """Request fields supplied by Chrome before sending."""
+
+    url: str
+    method: str
+    postData: NotRequired[str | None]
+
+
+class _PausedEvent(TypedDict):
+    """Chrome request ID, request fields and optional resource type."""
+
+    requestId: str
+    request: _PausedRequest
+    resourceType: NotRequired[str]
 
 
 def follow_next(session: BrowserSession, capture: NetworkCapture, channel_seen: Callable[[], bool] | None = None) -> None:
@@ -40,13 +84,22 @@ def follow_next(session: BrowserSession, capture: NetworkCapture, channel_seen: 
         pass
 
 
-def _follow_next(session: BrowserSession, capture: NetworkCapture, channel_seen: Callable[[], bool] | None) -> None:
+def _follow_next(
+    session: BrowserSession,
+    capture: NetworkCapture,
+    channel_seen: Callable[[], bool] | None,
+    *,
+    click_timeout_milliseconds: int = ACTION_TIMEOUT_MILLISECONDS,
+    observation_window_seconds: float = OBSERVE_SECONDS,
+) -> None:
     """Select one eligible control, install browser request checks and observe the click.
 
     Args:
         session: Open temporary browser session with the confirmed dashboard.
         capture: Recorder to drain before selecting the control and after clicking.
         channel_seen: Optional callback indicating a socket or transport was observed.
+        click_timeout_milliseconds: Time allowed for Playwright to click the control.
+        observation_window_seconds: Time in which another browser check and drain can start after the click.
     """
     capture.drain()
     context, page = session._context, session._page
@@ -68,9 +121,9 @@ def _follow_next(session: BrowserSession, capture: NetworkCapture, channel_seen:
     if len(context.pages) != 1 or len(page.frames) != 1:
         return
 
-    control.click(timeout=ACTION_TIMEOUT_MILLISECONDS, no_wait_after=True)
+    control.click(timeout=click_timeout_milliseconds, no_wait_after=True)
     # This deadline limits when another check and drain pass can start.
-    deadline = time.monotonic() + OBSERVE_SECONDS
+    deadline = time.monotonic() + observation_window_seconds
     while time.monotonic() < deadline:
         session._check()
         capture.drain()
@@ -99,8 +152,9 @@ def _guard_browser_requests(session: BrowserSession, context: BrowserContext, pa
             params: Fields for the supplied event.
         """
         if method == "Fetch.requestPaused":
-            guard.paused(connection, params)
-        elif previous is not None:
+            guard.paused(connection, cast(_PausedEvent, params))
+            return
+        if previous is not None:
             previous(method, params)
 
     def http_guard(route: Route) -> None:
@@ -113,10 +167,10 @@ def _guard_browser_requests(session: BrowserSession, context: BrowserContext, pa
             in_main_frame = route.request.frame == page.main_frame
         except Exception:
             in_main_frame = False
-        if in_main_frame:
-            route.continue_()
-        else:
+        if not in_main_frame:
             route.abort("blockedbyclient")
+            return
+        route.continue_()
 
     def block_socket(socket: WebSocketRoute) -> None:
         """Leave a routed socket disconnected by returning without opening its server connection.
@@ -161,18 +215,20 @@ def block_new_workers(session: BrowserSession) -> bool:
     return not result.get("exceptionDetails") and result.get("result", {}).get("value") is True
 
 
-def collection_target(entries: Iterable[dict[str, Any]]) -> str | None:
+def collection_target(entries: Iterable[CollectionExchange]) -> str | None:
     """Find the collection that a single optional Next click may read.
 
     Args:
-        entries: Sanitized exchanges including each request and response content.
+        entries: Sanitized exchanges. Each request supplies its URL and HTTP method.
+            Each response supplies its status, MIME type and optional body text.
 
     Returns:
         The sole observed URL from successful GETs without a query string whose
-        JSON object contains both a list and a recognized string continuation
-        field. Return None if there are zero such URLs or more than one.
+        JSON object contains both a top-level list and a recognized top-level
+        continuation field with a string value. Return None if there are zero
+        such URLs or more than one. Repeated observations of one URL count once.
     """
-    targets = set()
+    targets: set[str] = set()
     for entry in entries:
         request, response = entry["request"], entry["response"]
         content = response["content"]
@@ -187,11 +243,25 @@ def collection_target(entries: Iterable[dict[str, Any]]) -> str | None:
             continue
         if not isinstance(body, dict):
             continue
-        has_list = any(isinstance(value, list) for value in body.values())
-        has_continuation = any(CONTINUATION.fullmatch(name) and isinstance(value, str) for name, value in body.items())
-        if has_list and has_continuation:
+        if _has_collection_shape(body):
             targets.add(request["url"])
     return next(iter(targets)) if len(targets) == 1 else None
+
+
+def _has_collection_shape(body: dict[str, object], *, continuation_field_pattern: re.Pattern[str] = CONTINUATION) -> bool:
+    """Check the top-level fields of an observed JSON object for collection evidence.
+
+    Args:
+        body: Decoded JSON object from the response.
+        continuation_field_pattern: Recognized names of continuation fields.
+
+    Returns:
+        True when the object has a list field and a recognized string continuation
+        field. False if either is absent. An empty list or string still qualifies.
+    """
+    has_list = any(isinstance(value, list) for value in body.values())
+    has_continuation = any(continuation_field_pattern.fullmatch(name) and isinstance(value, str) for name, value in body.items())
+    return has_list and has_continuation
 
 
 def next_control(page: Page) -> Locator | None:
@@ -207,10 +277,33 @@ def next_control(page: Page) -> Locator | None:
         None if no control qualifies, several qualify or the initial inventory
         exceeds the control limit.
     """
+    eligible = _eligible_next_controls(page)
+    return eligible[0] if len(eligible) == 1 else None
+
+
+def _eligible_next_controls(
+    page: Page,
+    *,
+    control_limit: int = MAX_CONTROLS,
+    text_timeout_milliseconds: int = ACTION_TIMEOUT_MILLISECONDS,
+    next_label_pattern: re.Pattern[str] = NEXT,
+) -> list[Locator]:
+    """Find eligible Next controls in document order.
+
+    Args:
+        page: Playwright page to inspect for controls.
+        control_limit: Maximum initial count of buttons and links to inspect.
+        text_timeout_milliseconds: Time allowed to read a candidate's visible text.
+        next_label_pattern: Pattern matched against the stripped label or text.
+
+    Returns:
+        Visible, enabled Next locators without a form association. An empty
+        list means none qualified or the initial count was above the limit.
+    """
     controls = page.locator('button, [role="button"], a[href]')
-    if controls.count() > MAX_CONTROLS:
-        return None
-    eligible = []
+    if controls.count() > control_limit:
+        return []
+    eligible: list[Locator] = []
     for index in range(controls.count()):
         control = controls.nth(index)
         if not control.is_visible() or not control.is_enabled() or control.get_attribute("aria-disabled") == "true":
@@ -219,10 +312,10 @@ def next_control(page: Page) -> Locator | None:
             continue
         if control.locator('xpath=ancestor::*[self::form or @role="form"]').count():
             continue
-        text = control.get_attribute("aria-label") or control.inner_text(timeout=ACTION_TIMEOUT_MILLISECONDS)
-        if NEXT.fullmatch(text.strip()):
+        text = control.get_attribute("aria-label") or control.inner_text(timeout=text_timeout_milliseconds)
+        if next_label_pattern.fullmatch(text.strip()):
             eligible.append(control)
-    return eligible[0] if len(eligible) == 1 else None
+    return eligible
 
 
 class PaginationGuard:
@@ -243,12 +336,14 @@ class PaginationGuard:
         """Return whether a request is the single allowed continuation.
 
         Args:
-            request: Playwright request or equivalent fields from a paused Chrome send.
+            request: Playwright request or a Chrome request with the same URL,
+                method, resource type, body, navigation flag and redirect source.
 
         Returns:
             True for the first eligible same-origin GET to the observed collection
             with one recognized, non-empty cursor argument. This consumes the
-            one-request budget. False on rejection, leaving the budget as it was.
+            one-request budget. False when rejected, including redirects, page
+            navigations and subsequent sends. A rejection leaves the budget as it was.
         """
         try:
             parsed = urlsplit(request.url)
@@ -261,24 +356,41 @@ class PaginationGuard:
                 and not request.post_data
                 and origin(request.url) == self.allowed_origin
                 and parsed.path == self.target.path
-                and len(arguments) == 1
-                and bool(CURSOR_ARGUMENT.fullmatch(arguments[0][0]))
-                and bool(arguments[0][1])
+                and self._has_cursor_argument(arguments)
                 and request.redirected_from is None
                 and request_allowed(request, self.allowed_origin) is None
             )
         except (BrowserError, ValueError, TypeError):
-            eligible = False
-        if eligible:
-            self.sent = True
-        return eligible
+            return False
+        if not eligible:
+            return False
+        self.sent = True
+        return True
 
-    def paused(self, connection: Connection, event: dict[str, Any]) -> None:
+    @staticmethod
+    def _has_cursor_argument(arguments: list[tuple[str, str]], *, cursor_argument_pattern: re.Pattern[str] = CURSOR_ARGUMENT) -> bool:
+        """Check the parsed query for exactly one recognized continuation argument.
+
+        Args:
+            arguments: Decoded query names and values in URL order.
+            cursor_argument_pattern: Names accepted for the continuation argument.
+
+        Returns:
+            True for exactly one recognized name with a non-empty string value.
+            False for empty, repeated or unrelated arguments.
+        """
+        if len(arguments) != 1:
+            return False
+        name, value = arguments[0]
+        return bool(cursor_argument_pattern.fullmatch(name)) and bool(value)
+
+    def paused(self, connection: Connection, event: _PausedEvent) -> None:
         """Tell Chrome to send or reject the paused request.
 
         Args:
             connection: Chrome protocol connection serving the selected page.
-            event: Paused request event with its ID, resource type and request fields.
+            event: Chrome event with its request ID, optional resource type,
+                and request URL, method and optional body text.
         """
         raw = event["request"]
         request = SimpleNamespace(
@@ -289,7 +401,7 @@ class PaginationGuard:
             is_navigation_request=lambda: event.get("resourceType") == "Document",
             redirected_from=None,
         )
-        if self.permits(request):
-            connection.call("Fetch.continueRequest", {"requestId": event["requestId"]})
-        else:
+        if not self.permits(request):
             connection.call("Fetch.failRequest", {"requestId": event["requestId"], "errorReason": "BlockedByClient"})
+            return
+        connection.call("Fetch.continueRequest", {"requestId": event["requestId"]})

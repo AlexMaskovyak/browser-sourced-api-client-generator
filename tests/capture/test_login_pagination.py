@@ -1,17 +1,19 @@
 """Automatic Next actions require list evidence and a one-request read-only policy."""
 
 import json
+from collections.abc import Callable
 from copy import deepcopy
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Literal, Never, TypedDict
 from unittest.mock import Mock
 
 import pytest
+from playwright.sync_api import Request
 
-from website_client.login_pagination import PaginationGuard, collection_target, follow_next, next_control
+from website_client.login_pagination import MAX_CONTROLS, CollectionExchange, PaginationGuard, collection_target, follow_next, next_control
 
 
-def collection_exchange(path: str = "/messages", body: dict[str, Any] | None = None) -> dict[str, Any]:
+def collection_exchange(path: str = "/messages", body: dict[str, object] | None = None) -> CollectionExchange:
     """Build one exchange in the shape the recorder passes to pagination.
 
     Args:
@@ -19,8 +21,8 @@ def collection_exchange(path: str = "/messages", body: dict[str, Any] | None = N
         body: JSON object to serialize. Omit to supply a list and redacted cursor.
 
     Returns:
-        An exchange containing the GET request and the successful response,
-        with content type and serialized JSON in the response's content fields.
+        An exchange whose request has a URL and GET method. Its response has
+        HTTP status 200, the application/json media type and serialized JSON text.
     """
     response_body = {"items": [], "next_cursor": "[REDACTED]"} if body is None else body
     return {
@@ -29,9 +31,13 @@ def collection_exchange(path: str = "/messages", body: dict[str, Any] | None = N
     }
 
 
-@pytest.mark.parametrize("body", [{"items": [], "next_cursor": None}, {"items": [], "next_cursor": 1}, {"next_cursor": "[REDACTED]"}, {"items": []}, {}])
-def test_missing_list_or_string_continuation_never_authorizes_a_control(body: dict[str, Any]) -> None:
-    """An ordinary response or terminal page does not authorize automatic pagination.
+@pytest.mark.parametrize(
+    "body",
+    [{"items": [], "next_cursor": None}, {"items": [], "next_cursor": 1}, {"next_cursor": "[REDACTED]"}, {"items": []}, {}],
+    ids=["null-cursor", "numeric-cursor", "cursor-without-list", "list-without-cursor", "empty-object"],
+)
+def test_missing_list_or_string_continuation_yields_no_collection(body: dict[str, object]) -> None:
+    """The selector returns no URL for an ordinary response or terminal page.
 
     Args:
         body: Synthetic JSON response missing a list, a string continuation, or both.
@@ -61,20 +67,32 @@ def test_sanitized_list_and_continuation_select_the_observed_collection() -> Non
     assert selected == "https://example.test/messages"
 
 
-def continuation_request() -> SimpleNamespace:
-    """Return an eligible browser request double with a synthetic cursor.
+def continuation_request() -> Mock:
+    """Return a Playwright request double for an eligible continuation GET.
 
-    The double exposes the request fields read by the guard, including the
-    resource type and flags for navigation or a redirect.
+    The request has exactly one synthetic cursor, resource type fetch, no
+    body, no redirect source and a false navigation flag.
     """
-    return SimpleNamespace(
+    request = Mock(
+        spec=Request,
         url="https://example.test/messages?cursor=private",
         method="GET",
         resource_type="fetch",
         post_data=None,
-        is_navigation_request=lambda: False,
         redirected_from=None,
     )
+    request.is_navigation_request.return_value = False
+    return request
+
+
+class _RequestOverrides(TypedDict, total=False):
+    """Fields a rejected request can override on the eligible request double."""
+
+    method: str
+    post_data: str
+    url: str
+    resource_type: str
+    is_navigation_request: Callable[[], bool]
 
 
 @pytest.mark.parametrize(
@@ -88,17 +106,17 @@ def continuation_request() -> SimpleNamespace:
         {"url": "https://example.test/messages?cursor=private&other=one"},
         {"url": "https://example.test/messages?cursor="},
         {"resource_type": "document", "is_navigation_request": lambda: True},
-        {"redirected_from": object()},
     ],
+    ids=["post", "different-path", "foreign-origin", "action", "duplicate-cursor", "extra-argument", "empty-cursor", "navigation"],
 )
-def test_unexpected_traffic_is_rejected_before_send(changes: dict[str, object]) -> None:
+def test_unexpected_traffic_is_rejected_before_send(changes: _RequestOverrides) -> None:
     """Misleading Next traffic cannot write, navigate, redirect or reach another collection.
 
     Args:
         changes: Request fields that make an otherwise eligible continuation ineligible.
     """
     outgoing = continuation_request()
-    outgoing.__dict__.update(changes)
+    outgoing.configure_mock(**changes)
     connection = Mock()
     guard = PaginationGuard("https://example.test/messages", ("example.test", 443))
 
@@ -108,10 +126,20 @@ def test_unexpected_traffic_is_rejected_before_send(changes: dict[str, object]) 
         "resourceType": outgoing.resource_type.title(),
     }
     continuation_allowed = guard.permits(outgoing)
-    # The paused event adapter does not expose Playwright's redirected_from field.
-    if outgoing.redirected_from is None:
-        guard.paused(connection, event)
-        connection.call.assert_called_once_with("Fetch.failRequest", {"requestId": "blocked", "errorReason": "BlockedByClient"})
+    guard.paused(connection, event)
+
+    assert continuation_allowed is False
+    assert guard.sent is False
+    connection.call.assert_called_once_with("Fetch.failRequest", {"requestId": "blocked", "errorReason": "BlockedByClient"})
+
+
+def test_playwright_redirect_is_rejected_without_using_the_allowance() -> None:
+    """Playwright redirect information makes an otherwise eligible GET ineligible."""
+    outgoing = continuation_request()
+    outgoing.redirected_from = continuation_request()
+    guard = PaginationGuard("https://example.test/messages", ("example.test", 443))
+
+    continuation_allowed = guard.permits(outgoing)
 
     assert continuation_allowed is False
     assert guard.sent is False
@@ -182,6 +210,25 @@ def test_next_selector_accepts_a_unique_ordinary_button() -> None:
     assert selected is next_button
 
 
+@pytest.mark.parametrize("over_limit", [False, True], ids=["at-limit", "above-limit"])
+def test_next_selector_applies_initial_control_limit(over_limit: bool, *, control_limit: int = MAX_CONTROLS) -> None:
+    """A unique Next is eligible at the control limit and excluded above it.
+
+    Args:
+        over_limit: Add one control beyond the existing page inventory limit.
+        control_limit: Number of controls the selector may initially accept.
+    """
+    next_button = control()
+    unrelated_button = control("Dashboard")
+    other_control_count = control_limit - 1 + int(over_limit)
+    page = page_with(next_button, *([unrelated_button] * other_control_count))
+    expected_control = None if over_limit else next_button
+
+    selected = next_control(page)
+
+    assert selected is expected_control
+
+
 def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch: pytest.MonkeyPatch) -> None:
     """A Next handler's POST is aborted and capture retains the original observed page.
 
@@ -199,11 +246,12 @@ def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch
     connection = Mock(on_event=None)
     session = SimpleNamespace(_context=context, _page=page, _connection=connection, _origin=("example.test", 443), _block_service_workers=True)
 
-    def click(**kwargs: object) -> None:
+    def click(*, timeout: float, no_wait_after: bool) -> Never:
         """Emulate a website click handler attempting a write under the installed guard.
 
         Args:
-            **kwargs: Playwright click settings accepted by the double.
+            timeout: Milliseconds allowed by the pagination call.
+            no_wait_after: Whether Playwright should skip waiting for navigation.
         """
         connection.on_event(
             "Fetch.requestPaused",
@@ -269,20 +317,22 @@ def test_socket_observed_during_preparation_prevents_click(event_stage: Literal[
     listener = LoginCapture(session)
     listener.capture = Mock()
     listener.capture.discovery.entries = [collection_exchange()]
+    connection.on_event = listener.event
 
-    def deliver_socket(*args: object) -> None:
-        """Deliver the queued browser event at the selected preparation step.
+    def deliver_socket_during_interception(method: str, params: dict[str, object]) -> None:
+        """Deliver a socket event after installing the paused-request listener.
 
         Args:
-            *args: Protocol command and inputs when called by the connection.
+            method: Protocol command sent by the pagination code.
+            params: Command fields accepted by the connection double.
         """
-        if event_stage == "drain" or args[0] == "Fetch.enable":
-            listener.event("Network.webSocketCreated", {})
+        if method == "Fetch.enable":
+            connection.on_event("Network.webSocketCreated", {})
 
     if event_stage == "drain":
-        listener.capture.drain.side_effect = deliver_socket
+        listener.capture.drain.side_effect = lambda: listener.event("Network.webSocketCreated", {})
     else:
-        connection.call.side_effect = deliver_socket
+        connection.call.side_effect = deliver_socket_during_interception
 
     listener.follow_next()
 
