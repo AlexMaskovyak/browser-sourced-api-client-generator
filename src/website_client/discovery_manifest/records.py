@@ -1,18 +1,34 @@
 """Immutable domain records; version 1 JSON is validated at both boundaries."""
 
+from collections.abc import Mapping
 from dataclasses import MISSING, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from enum import StrEnum
 from functools import cache
 from types import UnionType
-from typing import Any, ClassVar, Self, TypeVar, cast, get_args, get_origin, get_type_hints
+from typing import Any, ClassVar, Generic, Self, TypeVar, cast, get_args, get_origin, get_type_hints
 
 from ..browser import BrowserError
 from .validation import validate_bundle, validate_record
-from .wire_format import FORMAT, MAX_ARTIFACT_BYTES, PRODUCER, VERSION, endpoint_url, sha256
+from .wire_format import (
+    FORMAT,
+    MAX_ARTIFACT_BYTES,
+    PRODUCER,
+    VERSION,
+    ArtifactJSON,
+    ManifestJSON,
+    NormalizationJSON,
+    ProducerJSON,
+    ProvenanceJSON,
+    ServiceJSON,
+    SourceBundleJSON,
+    endpoint_url,
+    sha256,
+)
 
 SERVICE_ID_HEX_CHARACTERS = 16
 EnumValue = TypeVar("EnumValue", bound=StrEnum)
+SerializedRecord = TypeVar("SerializedRecord", bound=Mapping[str, object], covariant=True)
 
 
 class Protocol(StrEnum):
@@ -74,7 +90,7 @@ def json_field(name: str, *, default: object = MISSING, omit_none: bool = False)
 
 
 @cache
-def record_types(cls: type["Record"]) -> dict[str, Any]:
+def record_types(cls: type["Record[Mapping[str, object]]"]) -> Mapping[str, object]:
     """Look up the Python annotations used to check fields on a record class.
 
     Args:
@@ -146,7 +162,7 @@ def decode(value: Any, expected: object) -> object:
     return value
 
 
-class Record:
+class Record(Generic[SerializedRecord]):
     """Read and write dataclass fields according to their names and JSON metadata."""
 
     __slots__ = ()
@@ -190,7 +206,7 @@ class Record:
             BrowserError: The input or a decoded field fails validation.
         """
         cls.validate_json(value)
-        document = cast(dict[str, Any], value)
+        document = cast(Mapping[str, object], value)
         values = {}
         for member in fields(cls):
             name = member.metadata.get("json", member.name)
@@ -198,7 +214,7 @@ class Record:
                 values[member.name] = decode(document[name], record_types(cls)[member.name])
         return cls(**values)
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> SerializedRecord:
         """Serialize this record as a new dictionary keyed by its JSON field names.
 
         Returns:
@@ -211,17 +227,17 @@ class Record:
             For example, a Service includes "schemaArtifact": None when no
             schema is assigned and omits "status" until a readiness status is assigned.
         """
-        result = {}
+        result: dict[str, object] = {}
         for member in fields(self):
             value = getattr(self, member.name)
             if value is None and member.metadata.get("omit_none"):
                 continue
             result[member.metadata.get("json", member.name)] = encode(value)
-        return result
+        return cast(SerializedRecord, result)
 
 
 @dataclass(frozen=True, slots=True)
-class Producer(Record):
+class Producer(Record[ProducerJSON]):
     SCHEMA = "#/$defs/producer"
     name: str
     version: str
@@ -231,7 +247,7 @@ DEFAULT_PRODUCER = Producer(**PRODUCER)
 
 
 @dataclass(frozen=True, slots=True)
-class Provenance(Record):
+class Provenance(Record[ProvenanceJSON]):
     SCHEMA = "#/$defs/artifact/properties/provenance"
     source: Source
     locations: tuple[str, ...]
@@ -240,7 +256,7 @@ class Provenance(Record):
 
 
 @dataclass(frozen=True, slots=True)
-class Artifact(Record):
+class Artifact(Record[ArtifactJSON]):
     SCHEMA = "#/$defs/artifact"
     _MAX_CONTENT_BYTES: ClassVar[int] = MAX_ARTIFACT_BYTES
     id: str
@@ -314,7 +330,7 @@ class Artifact(Record):
 
 
 @dataclass(frozen=True, slots=True)
-class Service(Record):
+class Service(Record[ServiceJSON]):
     SCHEMA = "#/$defs/service"
     _ID_HEX_CHARACTERS: ClassVar[int] = SERVICE_ID_HEX_CHARACTERS
     id: str
@@ -392,7 +408,7 @@ class Service(Record):
 
 
 @dataclass(frozen=True, slots=True)
-class SourceBundle(Record):
+class SourceBundle(Record[SourceBundleJSON]):
     SCHEMA = "#/properties/sourceBundles/items"
     sha256: str
     producer: Producer
@@ -400,7 +416,7 @@ class SourceBundle(Record):
 
 
 @dataclass(frozen=True, slots=True)
-class Normalization(Record):
+class Normalization(Record[NormalizationJSON]):
     SCHEMA = "#/properties/normalization"
     policy_version: int = json_field("policyVersion")
     unassigned_artifacts: tuple[str, ...] = json_field("unassignedArtifacts")
@@ -408,7 +424,7 @@ class Normalization(Record):
 
 
 @dataclass(frozen=True, slots=True)
-class Manifest(Record):
+class Manifest(Record[ManifestJSON]):
     SCHEMA = ""
     _FORMAT_NAME: ClassVar[str] = FORMAT
     _FORMAT_VERSION: ClassVar[int] = VERSION
@@ -444,7 +460,7 @@ class Manifest(Record):
 
         Returns:
             A validated discovery record with the supplied documents and service
-            references. Its JSON includes sourceBundles when source records are supplied.
+            references. Call to_dict() for its version 1 dictionary. The dictionary includes sourceBundles when source records are supplied.
         """
         return cls(
             cls._FORMAT_NAME,

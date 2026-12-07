@@ -17,8 +17,8 @@ import pytest
 from playwright.sync_api import BrowserContext, Page, sync_playwright
 from test_browser_page_reads import APOLLO_CLIENT_NAME, FIXTURES, QUERY, LocalPageRead, assert_client_matches_website, page_read_handler
 
-from website_client.discovery_manifest import new_bundle, write_bundle
-from website_client.discovery_manifest.records import Artifact, Service
+from website_client.discovery_manifest import write_manifest
+from website_client.discovery_manifest.records import Artifact, Manifest, Service
 from website_client.pipeline import generate_bundle
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -56,7 +56,7 @@ def installed_attachment_client(
     document = Artifact.create("read.graphql", "graphql-operations", recorded_query, "external")
     manifest = root / "manifest.json"
     api = Service.create("graphql", "https://example.test/graphql", operations=(document.id,))
-    write_bundle(new_bundle([document], [api]), manifest)
+    write_manifest(Manifest.create((document,), (api,)), manifest)
     project = root / "generated"
     generate_bundle(manifest, project, "page-read-client")
     if docker_chromium.is_file():

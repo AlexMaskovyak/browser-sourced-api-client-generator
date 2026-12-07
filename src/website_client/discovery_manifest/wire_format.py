@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+from typing import NotRequired, TypeAlias, TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
 from ..browser import BrowserError, origin
@@ -13,6 +14,70 @@ MAX_BUNDLE_BYTES = 64 * 1024 * 1024
 MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 PRODUCER = {"name": "website-client", "version": "0.1.0"}
 SCHEMA_PATH = Path(__file__).parent.parent / "schemas" / "discovery-bundle-v1.schema.json"
+
+
+JSONValue: TypeAlias = None | bool | int | float | str | list["JSONValue"] | dict[str, "JSONValue"]
+
+
+class ProducerJSON(TypedDict):
+    name: str
+    version: str
+
+
+class ProvenanceJSON(TypedDict):
+    source: str
+    locations: list[str]
+    derivedFrom: list[str]
+    producers: list[ProducerJSON]
+
+
+class ArtifactJSON(TypedDict):
+    id: str
+    name: str
+    kind: str
+    content: str
+    sha256: str
+    provenance: ProvenanceJSON
+
+
+class ServiceJSON(TypedDict):
+    id: str
+    protocol: str
+    endpoint: str
+    schemaArtifact: str | None
+    operationArtifacts: list[str]
+    confidence: str
+    status: NotRequired[str]
+    issues: NotRequired[list[str]]
+    operationNames: NotRequired[list[str]]
+    sourceSchemaArtifact: NotRequired[str]
+    compiledOperationsArtifact: NotRequired[str]
+
+
+class SourceBundleJSON(TypedDict):
+    sha256: str
+    producer: ProducerJSON
+    createdAt: str
+
+
+class NormalizationJSON(TypedDict):
+    policyVersion: int
+    unassignedArtifacts: list[str]
+    notes: list[str]
+
+
+class ManifestJSON(TypedDict):
+    """The dictionary returned by serializing a validated version 1 manifest."""
+
+    format: str
+    version: int
+    stage: str
+    producer: ProducerJSON
+    createdAt: str
+    artifacts: list[ArtifactJSON]
+    services: list[ServiceJSON]
+    sourceBundles: NotRequired[list[SourceBundleJSON]]
+    normalization: NotRequired[NormalizationJSON]
 
 
 def encoded(value: object) -> str:

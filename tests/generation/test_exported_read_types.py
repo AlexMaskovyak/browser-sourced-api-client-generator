@@ -9,8 +9,8 @@ from typing import get_args, get_origin, get_type_hints
 import httpx
 import pytest
 
-from website_client.discovery_manifest import new_bundle, write_bundle
-from website_client.discovery_manifest.records import Artifact, Service
+from website_client.discovery_manifest import write_manifest
+from website_client.discovery_manifest.records import Artifact, Manifest, Service
 from website_client.generation import generate_openapi_client
 from website_client.pipeline import generate_bundle
 
@@ -96,7 +96,7 @@ def graphql_project(tmp_path_factory: pytest.TempPathFactory, *, api_endpoint: s
     target = Service.create("graphql", api_endpoint, operations=(document.id,))
     workspace = tmp_path_factory.mktemp("operation-document-typing")
     manifest = workspace / "manifest.json"
-    write_bundle(new_bundle([document], [target]), manifest)
+    write_manifest(Manifest.create((document,), (target,)), manifest)
     output = workspace / "generated"
     generate_bundle(manifest, output, "graphql-typing-client")
     return output

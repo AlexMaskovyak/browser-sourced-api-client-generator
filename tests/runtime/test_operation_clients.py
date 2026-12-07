@@ -10,8 +10,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from website_client.discovery_manifest import new_bundle, write_bundle
-from website_client.discovery_manifest.records import Artifact, Service
+from website_client.discovery_manifest import write_manifest
+from website_client.discovery_manifest.records import Artifact, Manifest, Service
 from website_client.pipeline import generate_bundle
 
 DOC = (Path(__file__).resolve().parents[1] / "fixtures/captured-operations.graphql").read_text()
@@ -41,13 +41,8 @@ def manifest(tmp_path: Path, text: str = DOC, *, observed: bool = False) -> Path
         }
         documents.append(Artifact.create("discovery.json", "report", json.dumps(data), "report"))
     path = tmp_path / "manifest.json"
-    write_bundle(
-        new_bundle(
-            documents,
-            [Service.create("graphql", "https://example.test/graphql", operations=(item.id,))],
-        ),
-        path,
-    )
+    target = Service.create("graphql", "https://example.test/graphql", operations=(item.id,))
+    write_manifest(Manifest.create(tuple(documents), (target,)), path)
     return path
 
 

@@ -2,10 +2,10 @@
 
 import json
 from pathlib import Path
-from typing import Any
 
 from website_client.discovery_manifest import encoded
 from website_client.discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Protocol, Service, Source
+from website_client.discovery_manifest.wire_format import JSONValue, ManifestJSON
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -16,7 +16,7 @@ def graphql_bundle(
     schema: bool = True,
     operations: bool = True,
     fixtures: Path = FIXTURES,
-) -> dict[str, Any]:
+) -> ManifestJSON:
     """Return a manifest for one GraphQL service and the requested documents.
 
     Args:
@@ -67,9 +67,9 @@ def graphql_bundle(
 def openapi_bundle(
     *,
     inferred: bool = False,
-    paths: dict[str, Any] | None = None,
+    paths: dict[str, JSONValue] | None = None,
     fixtures: Path = FIXTURES,
-) -> dict[str, Any]:
+) -> ManifestJSON:
     """Return a manifest for one OpenAPI service and its sample definition.
 
     Args:

@@ -7,9 +7,9 @@ import pytest
 
 from tests.support.api_bundles import FIXTURES, graphql_bundle, openapi_bundle
 from website_client.browser import BrowserError
-from website_client.discovery_manifest import digest, encoded, merge_bundles, new_bundle, read_bundle, validate_bundle, write_bundle
-from website_client.discovery_manifest.records import Artifact, Service
-from website_client.normalization import choose_service, normalize_bundle
+from website_client.discovery_manifest import digest, encoded, merge_bundles, read_bundle, validate_bundle, write_bundle
+from website_client.discovery_manifest.records import Artifact, Manifest, Service
+from website_client.normalization import choose_service, normalize_bundle, normalize_manifest, select_service
 
 
 def test_endpoint_identity_normalizes_default_port_and_hostname() -> None:
@@ -280,9 +280,9 @@ def test_form_inventory_is_retained_without_fabricating_a_callable_contract() ->
         json.dumps({"forms": [{"action": "/submit", "method": "POST"}]}),
         "report",
     )
-    normalized = normalize_bundle(new_bundle([item]))
+    normalized = normalize_manifest(Manifest.create((item,)))
 
-    assert not normalized["services"]
-    assert normalized["artifacts"][0]["content"] == item.content
+    assert not normalized.services, "A form inventory must not create an API service"
+    assert normalized.artifacts[0].content == item.content, "Normalization must preserve the form report"
     with pytest.raises(BrowserError):
-        choose_service(normalized)
+        select_service(normalized)

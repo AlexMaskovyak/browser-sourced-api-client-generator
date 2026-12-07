@@ -18,8 +18,8 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import Page
 
-from website_client.discovery_manifest import new_bundle, write_bundle
-from website_client.discovery_manifest.records import Artifact, Service
+from website_client.discovery_manifest import write_manifest
+from website_client.discovery_manifest.records import Artifact, Manifest, Service
 from website_client.pipeline import generate_bundle
 
 if TYPE_CHECKING:
@@ -72,7 +72,7 @@ def installed_page_read_client(
     document = Artifact.create("read.graphql", "graphql-operations", recorded_query, "external")
     manifest = root / "manifest.json"
     api = Service.create("graphql", "https://example.test/graphql", operations=(document.id,))
-    write_bundle(new_bundle([document], [api]), manifest)
+    write_manifest(Manifest.create((document,), (api,)), manifest)
     project = root / "generated"
     generate_bundle(manifest, project, "page-read-client")
     with pytest.MonkeyPatch.context() as patch:

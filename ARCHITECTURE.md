@@ -55,7 +55,7 @@ Construction and replacement check field types and schema rules. Document hashes
 and manifest references are also validated. Nested collections are tuples;
 changes create new records rather than mutating producer data.
 
-The document and service class methods convert string inputs to the enums stored by the records. The factories and record validators share the version 1 constants and encoding rules in `discovery_manifest/wire_format.py`. The format module does not import the record classes, so `model.py` can import them normally and expose types that Python can resolve at runtime.
+The document and service class methods convert string inputs to the enums stored by the records. Use `Manifest.create()` to assemble records and `Manifest.from_dict()` to validate decoded JSON. Each record's `to_dict()` returns the corresponding version 1 dictionary shape declared in `discovery_manifest/wire_format.py`. The JSON schema remains the authority for validation.
 
 ## HTTP discovery and supported API definitions
 

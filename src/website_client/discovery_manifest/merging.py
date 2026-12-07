@@ -3,11 +3,12 @@
 from collections.abc import Collection, Hashable, Iterable
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Any, TypeVar
+from typing import TypeVar
 
 from ..browser import BrowserError
 from .model import MAX_BUNDLE_BYTES, digest, encoded
 from .records import DEFAULT_PRODUCER, Artifact, Confidence, Manifest, Producer, Service, SourceBundle
+from .wire_format import ManifestJSON
 
 MAX_MERGE_BUNDLES = 20
 Item = TypeVar("Item", bound=Hashable)
@@ -173,16 +174,15 @@ def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:
     )
 
 
-def merge_bundles(bundles: Collection[dict[str, Any]]) -> dict[str, Any]:
+def merge_bundles(bundles: Collection[object]) -> ManifestJSON:
     """Validate and merge version 1 discovery manifests supplied as JSON dictionaries.
 
     Args:
-        bundles: Sized collection of decoded version 1 manifest dictionaries.
+        bundles: Sized collection of decoded JSON values to validate as version 1 manifest dictionaries.
             The collection's iteration order is the merge order.
 
     Returns:
-        A dictionary with the manifest keys described by model.new_bundle(),
-        including "format": "website-client-discovery" and "version": 1.
+        A version 1 manifest dictionary with "format": "website-client-discovery" and "version": 1.
         A single input keeps its stage, field values and optional keys. With
         multiple inputs, "stage" is "discovery", "producer" contains the merge
         tool's "name" and "version" strings, and "createdAt" is the latest
