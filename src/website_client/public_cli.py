@@ -24,13 +24,10 @@ def boolean(value: str) -> bool:
     Raises:
         argparse.ArgumentTypeError: Any other text makes argparse reject the flag value.
     """
-    match value.lower():
-        case "true" | "t":
-            return True
-        case "false" | "f":
-            return False
-        case _:
-            raise argparse.ArgumentTypeError("Use true, false, t, or f.")
+    normalized_value = value.lower()
+    if normalized_value not in {"true", "false", "t", "f"}:
+        raise argparse.ArgumentTypeError("Use true, false, t, or f.")
+    return normalized_value[:1] == "t"
 
 
 SCALAR_TYPES = {"string": str, "integer": int, "number": float, "boolean": boolean}

@@ -76,7 +76,7 @@ def test_saved_rest_cli_rejects_invalid_booleans_and_shows_choices(boolean_recor
         capsys: Captures argparse's error output and command help.
     """
     cli, read = boolean_record_cli
-    for value in ["yes", "0", " true", ""]:
+    for value in ["tru", "foo", "yes", "0", " true", ""]:
         with pytest.raises(SystemExit) as rejected:
             cli.main(["get-record", "--include-archived", value])
 
