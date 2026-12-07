@@ -2,7 +2,7 @@
 
 Only input and token hashes survive observation. They remain in memory and are
 never exported. A redacted HAR cannot re-establish the transfer; preserve the
-original capture bundle for normalization and client generation.
+original capture manifest for normalization and client generation.
 """
 
 import hashlib

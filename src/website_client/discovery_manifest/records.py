@@ -9,7 +9,7 @@ from types import UnionType
 from typing import Any, ClassVar, Generic, Self, TypeVar, cast, get_args, get_origin, get_type_hints
 
 from ..browser import BrowserError
-from .validation import validate_bundle, validate_record
+from .validation import validate_manifest_json, validate_record
 from .wire_format import (
     FORMAT,
     MAX_ARTIFACT_BYTES,
@@ -21,7 +21,7 @@ from .wire_format import (
     ProducerJSON,
     ProvenanceJSON,
     ServiceJSON,
-    SourceBundleJSON,
+    SourceManifestJSON,
     endpoint_url,
     sha256,
 )
@@ -186,7 +186,7 @@ class Record(Generic[SerializedRecord]):
             BrowserError: The data fails the applicable schema or checks.
         """
         if cls.SCHEMA == "":
-            validate_bundle(value)
+            validate_manifest_json(value)
         else:
             validate_record(cls.SCHEMA, value)
 
@@ -408,7 +408,7 @@ class Service(Record[ServiceJSON]):
 
 
 @dataclass(frozen=True, slots=True)
-class SourceBundle(Record[SourceBundleJSON]):
+class SourceManifest(Record[SourceManifestJSON]):
     SCHEMA = "#/properties/sourceBundles/items"
     sha256: str
     producer: Producer
@@ -435,7 +435,7 @@ class Manifest(Record[ManifestJSON]):
     created_at: str = json_field("createdAt")
     artifacts: tuple[Artifact, ...]
     services: tuple[Service, ...]
-    source_bundles: tuple[SourceBundle, ...] | None = json_field("sourceBundles", default=None, omit_none=True)
+    source_manifests: tuple[SourceManifest, ...] | None = json_field("sourceBundles", default=None, omit_none=True)
     normalization: Normalization | None = json_field("normalization", default=None, omit_none=True)
 
     @classmethod
@@ -446,7 +446,7 @@ class Manifest(Record[ManifestJSON]):
         producer: Producer | None = None,
         *,
         created_at: str | None = None,
-        source_bundles: tuple[SourceBundle, ...] | None = None,
+        source_manifests: tuple[SourceManifest, ...] | None = None,
     ) -> Self:
         """Build a discovery-stage manifest with the current format name and version.
 
@@ -455,12 +455,13 @@ class Manifest(Record[ManifestJSON]):
             services: API endpoints and the document IDs assigned to them.
             producer: Tool that supplied the manifest. Omit to record the generator.
             created_at: Creation time with timezone. Omit to use the current UTC time.
-            source_bundles: Source manifest digests, tools and creation times.
+            source_manifests: Source manifest digests, tools and creation times.
                 Omit when there are no input manifests to reference.
 
         Returns:
             A validated discovery record with the supplied documents and service
-            references. Call to_dict() for its version 1 dictionary. The dictionary includes sourceBundles when source records are supplied.
+            references. Call to_dict() for its version 1 dictionary, including any
+            supplied source manifests.
         """
         return cls(
             cls._FORMAT_NAME,
@@ -470,7 +471,7 @@ class Manifest(Record[ManifestJSON]):
             created_at if created_at is not None else datetime.now(timezone.utc).isoformat(),
             artifacts,
             services,
-            source_bundles=source_bundles,
+            source_manifests=source_manifests,
         )
 
 

@@ -8,10 +8,11 @@ from typing import Any
 import pytest
 
 from website_client.browser import BrowserError
-from website_client.discovery_manifest import read_bundle, read_text, validate_bundle
+from website_client.discovery_manifest import read_manifest, read_text
+from website_client.discovery_manifest.records import Manifest
 
 
-def independent_bundle() -> dict[str, Any]:
+def independent_manifest_json() -> dict[str, Any]:
     """Build a producer example using only the standard library.
 
     Returns:
@@ -46,27 +47,27 @@ def independent_bundle() -> dict[str, Any]:
 
 
 def test_independent_producer_document_is_accepted(tmp_path: Path) -> None:
-    """A separately serialized producer bundle reads back without changes.
+    """A separately serialized producer manifest reads back without changes.
 
     Args:
         tmp_path: Directory for the manifest written by the independent producer.
     """
-    bundle = independent_bundle()
+    manifest = independent_manifest_json()
     path = tmp_path / "input.json"
-    path.write_text(json.dumps(bundle))
+    path.write_text(json.dumps(manifest))
 
-    restored = read_bundle(path)
+    restored = read_manifest(path)
 
-    assert restored == bundle
+    assert restored.to_dict() == manifest
 
 
 def test_tampering_is_detected() -> None:
     """Changing artifact bytes without their hash makes validation fail."""
-    bundle = independent_bundle()
-    bundle["artifacts"][0]["content"] = "changed"
+    manifest = independent_manifest_json()
+    manifest["artifacts"][0]["content"] = "changed"
 
     with pytest.raises(BrowserError, match="hash"):
-        validate_bundle(bundle)
+        Manifest.from_dict(manifest)
 
 
 def test_duplicate_json_keys_are_rejected(tmp_path: Path) -> None:
@@ -75,16 +76,16 @@ def test_duplicate_json_keys_are_rejected(tmp_path: Path) -> None:
     Args:
         tmp_path: Directory for the valid manifest and its duplicate-key variant.
     """
-    valid_manifest = independent_bundle()
+    valid_manifest = independent_manifest_json()
     valid_json = json.dumps(valid_manifest)
     valid_path = tmp_path / "manifest.json"
     valid_path.write_text(valid_json)
     duplicate_key_path = tmp_path / "duplicate.json"
     duplicate_key_path.write_text('{"version":0,' + valid_json[1:])
 
-    assert read_bundle(valid_path) == valid_manifest
-    with pytest.raises(BrowserError, match="valid JSON discovery bundle"):
-        read_bundle(duplicate_key_path)
+    assert read_manifest(valid_path).to_dict() == valid_manifest
+    with pytest.raises(BrowserError, match="valid JSON discovery manifest"):
+        read_manifest(duplicate_key_path)
 
 
 def test_read_limit_counts_bytes(tmp_path: Path) -> None:

@@ -10,10 +10,10 @@ from ..browser import BrowserError, origin
 
 FORMAT = "website-client-discovery"
 VERSION = 1
-MAX_BUNDLE_BYTES = 64 * 1024 * 1024
+MAX_MANIFEST_BYTES = 64 * 1024 * 1024
 MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 PRODUCER = {"name": "website-client", "version": "0.1.0"}
-SCHEMA_PATH = Path(__file__).parent.parent / "schemas" / "discovery-bundle-v1.schema.json"
+SCHEMA_PATH = Path(__file__).parent.parent / "schemas" / "discovery-manifest-v1.schema.json"
 
 
 JSONValue: TypeAlias = None | bool | int | float | str | list["JSONValue"] | dict[str, "JSONValue"]
@@ -54,7 +54,7 @@ class ServiceJSON(TypedDict):
     compiledOperationsArtifact: NotRequired[str]
 
 
-class SourceBundleJSON(TypedDict):
+class SourceManifestJSON(TypedDict):
     sha256: str
     producer: ProducerJSON
     createdAt: str
@@ -76,7 +76,7 @@ class ManifestJSON(TypedDict):
     createdAt: str
     artifacts: list[ArtifactJSON]
     services: list[ServiceJSON]
-    sourceBundles: NotRequired[list[SourceBundleJSON]]
+    sourceBundles: NotRequired[list[SourceManifestJSON]]
     normalization: NotRequired[NormalizationJSON]
 
 

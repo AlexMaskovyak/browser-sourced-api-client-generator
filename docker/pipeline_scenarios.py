@@ -7,7 +7,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
+from pathlib import Path
 
+from fixture_site import Site
 from terminal_command import Command, eventually
 
 # Include process startup and both installed pipeline consumers in this budget.
@@ -19,8 +22,13 @@ def pipeline(commands):
     return " | ".join(shlex.join(command) for command in commands)
 
 
-def verify_external_pipeline(root):
-    """Prove an independent stdlib producer feeds normalization and installed generation."""
+def verify_external_pipeline(root: Path, *, timeout_seconds: int = EXTERNAL_PIPELINE_TIMEOUT_SECONDS) -> None:
+    """Run an independent producer through the installed CLI and check its generated client.
+
+    Args:
+        root: Working directory for the generated project.
+        timeout_seconds: Maximum time for the producer and both CLI commands.
+    """
     executable = shutil.which("website-client")
     output = root / "external-client"
     script = pipeline(
@@ -55,7 +63,7 @@ def verify_external_pipeline(root):
         ["/bin/bash", "-o", "pipefail", "-c", script],
         capture_output=True,
         text=True,
-        timeout=EXTERNAL_PIPELINE_TIMEOUT_SECONDS,
+        timeout=timeout_seconds,
     )
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
@@ -64,13 +72,25 @@ def verify_external_pipeline(root):
     assert report["operationsSha256"]
     assert (output / "pyproject.toml").exists()
     print(
-        "PASS portable pipeline: independent stdlib producer to normalized bundle to client",
+        "PASS portable pipeline: independent stdlib producer to normalized manifest to client",
         flush=True,
     )
 
 
-def verify_browser_pipeline(site, root, complete_login, assert_no_credentials):
-    """Exercise login-to-generation across actual stdin/stdout command boundaries."""
+def verify_browser_pipeline(
+    site: Site,
+    root: Path,
+    complete_login: Callable[[Command, Site], None],
+    assert_no_credentials: Callable[[str, Site], None],
+) -> None:
+    """Pipe a browser capture into normalization and generation without API writes.
+
+    Args:
+        site: Disposable website used for capture.
+        root: Working directory for the capture and generated project.
+        complete_login: Signs in to the fixture site in the capture browser.
+        assert_no_credentials: Checks command output for leaked fixture credentials.
+    """
     executable = shutil.which("website-client")
     output, capture = root / "browser-pipe-client", root / "browser-pipe-capture"
     endpoint = site.url.rsplit("/", 1)[0] + "/graphql"
@@ -130,7 +150,7 @@ def verify_browser_pipeline(site, root, complete_login, assert_no_credentials):
         assert report["generationMode"] == "operation-documents"
         assert report["schemaValidated"] is False
         assert report["lineage"]["service"]["id"] == identifier
-        assert report["lineage"]["sourceBundles"]
+        assert report["lineage"]["sourceManifests"], "The piped capture must appear in the generation report."
         assert site.api_writes == writes_before
         assert (capture / "manifest.json").exists()
         print(

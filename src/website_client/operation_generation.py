@@ -12,10 +12,10 @@ from graphql import parse_type
 from graphql.language.ast import TypeNode
 
 from .browser import BrowserError
-from .bundle_capture import captured_website
 from .discovery_manifest.model import encoded
 from .discovery_manifest.records import Kind, Manifest, Service
 from .generation import GeneratedProject, package_name_for, publish_tree, render_template, write_json, write_project_readme, write_runtime_files
+from .manifest_capture import captured_website
 from .operation_contracts import Operation, Variable, compile_operations
 from .operation_requests import RequestMethod, RequestStyle, request_styles
 
@@ -130,7 +130,7 @@ def generate_operation_client(manifest: Manifest, target: Service, output: str |
         target: Selected API service from the normalized manifest.
         output: New directory where the finished package is published.
         name: Distribution and installed command name.
-        lineage: Evidence linking the output to its source bundle.
+        lineage: Evidence linking the output to its source manifest.
     """
     artifacts = {item.id: item for item in manifest.artifacts}
     documents = tuple(artifacts[ref] for ref in target.operation_artifacts)

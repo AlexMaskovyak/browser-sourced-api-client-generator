@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from website_client.pipeline import generate_bundle
+from website_client.pipeline import generate_from_manifest
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 COMMAND_TIMEOUT_SECONDS = 90
@@ -233,7 +233,7 @@ def installed_captured_graphql(captured_browser_graphql: GraphqlCapture, *, fixt
     """
     root = captured_browser_graphql.directory.parent
     project = root / "generated"
-    generate_bundle(captured_browser_graphql.directory / "manifest.json", project, "fidelity-client")
+    generate_from_manifest(captured_browser_graphql.directory / "manifest.json", project, "fidelity-client")
     run_checked([sys.executable, "-m", "pip", "wheel", "--no-deps", "--wheel-dir", str(project / "dist"), str(project)], root)
     environment = root / "installed"
     run_checked([sys.executable, "-m", "venv", str(environment)], root)

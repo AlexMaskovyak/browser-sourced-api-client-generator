@@ -7,8 +7,7 @@ handles files and streams; merging reconciles independently produced inputs.
 from . import merging, model, records, transport, validation
 from .merging import merge_manifests
 from .model import digest, encoded, endpoint_url, observed_endpoint, sha256
-from .transport import read_bundle, read_manifest, read_text, write_bundle, write_manifest
-from .validation import validate_bundle
+from .transport import read_manifest, read_text, write_manifest
 
 __all__ = [
     "digest",
@@ -18,14 +17,11 @@ __all__ = [
     "merging",
     "model",
     "observed_endpoint",
-    "read_bundle",
     "read_manifest",
     "read_text",
     "records",
     "sha256",
     "transport",
-    "validate_bundle",
     "validation",
-    "write_bundle",
     "write_manifest",
 ]

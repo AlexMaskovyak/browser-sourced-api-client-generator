@@ -21,8 +21,12 @@ def digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def main():
-    """Read local API definitions and print a portable manifest with a validated HTTPS endpoint."""
+def main(*, service_id_hex_characters: int = SERVICE_ID_HEX_CHARACTERS) -> None:
+    """Read local definitions and print a portable discovery manifest to stdout.
+
+    Args:
+        service_id_hex_characters: Length of the service ID's digest suffix.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--protocol", choices=["openapi", "graphql"], required=True)
     parser.add_argument("--schema", type=Path, required=True)
@@ -68,7 +72,7 @@ def main():
         item = artifact("producer-operations.graphql", "graphql-operations", options.operations)
         artifacts.append(item)
         operations.append(item["id"])
-    bundle = {
+    manifest = {
         "format": "website-client-discovery",
         "version": 1,
         "stage": "discovery",
@@ -77,7 +81,7 @@ def main():
         "artifacts": artifacts,
         "services": [
             {
-                "id": "service-" + digest(options.protocol + "\0" + endpoint)[:SERVICE_ID_HEX_CHARACTERS],
+                "id": "service-" + digest(options.protocol + "\0" + endpoint)[:service_id_hex_characters],
                 "protocol": options.protocol,
                 "endpoint": endpoint,
                 "schemaArtifact": schema["id"],
@@ -86,7 +90,7 @@ def main():
             }
         ],
     }
-    print(json.dumps(bundle, sort_keys=True, indent=2, ensure_ascii=False))
+    print(json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":

@@ -163,7 +163,7 @@ poetry run website-client normalize --input ./captures/piped-walk \
   --output ./captures/piped-walk/normalized.json
 ```
 
-Follow [the selection steps](#inspect-and-select-an-api) with that manifest path. Browser discovery needs terminal input. For piped HAR input, use `--har -`. `--bundle` and `--emit-bundle` remain aliases for the manifest flags.
+Follow [the selection steps](#inspect-and-select-an-api) with that manifest path. Browser discovery needs terminal input. For piped HAR input, use `--har -`.
 
 ## Connect a different producer
 

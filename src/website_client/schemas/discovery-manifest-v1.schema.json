@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Website Client discovery bundle, version 1",
+  "title": "Website Client discovery manifest, version 1",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "version", "stage", "producer", "createdAt", "artifacts", "services"],

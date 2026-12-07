@@ -20,10 +20,10 @@ import pytest
 from playwright.sync_api import BrowserContext, Page, sync_playwright
 from test_existing_browser_attachment import CHROME, DOCKER_CHROMIUM, REPOSITORY, next_output_line, read_lines
 
-from website_client.bundle_capture import capture_bundle
 from website_client.discovery import Discovery
-from website_client.discovery_manifest import write_bundle
-from website_client.pipeline import generate_bundle
+from website_client.discovery_manifest import write_manifest
+from website_client.manifest_capture import capture_manifest
+from website_client.pipeline import generate_from_manifest
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 QUERY = "query ListRecords { records { id } }\n"
@@ -226,9 +226,9 @@ def install_captured_client(
     for observation in additional_observations:
         discovery.add(observation)
     manifest = root / "manifest.json"
-    write_bundle(capture_bundle(discovery, discovery.files("browser")), manifest)
+    write_manifest(capture_manifest(discovery, discovery.files("browser")), manifest)
     project = root / "generated"
-    generate_bundle(manifest, project, "native-profile-client")
+    generate_from_manifest(manifest, project, "native-profile-client")
     if docker_chromium.is_file():
         command = ["poetry", "--directory", str(project), "build", "--format", "wheel"]
     else:

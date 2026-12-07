@@ -189,7 +189,7 @@ def test_document_parser_checks_content_hash_after_structural_validation():
         Artifact.from_dict(raw)
 
 
-def test_typed_normalization_round_trips_all_metadata_and_is_idempotent():
+def test_typed_normalization_round_trips_all_metadata_and_is_idempotent() -> None:
     """Normalization preserves metadata, round-trips, and leaves discovery input unchanged."""
     original = Manifest.from_dict(example_manifest())
 
@@ -197,7 +197,7 @@ def test_typed_normalization_round_trips_all_metadata_and_is_idempotent():
 
     assert normalized.services[0].status is Status.READY
     assert normalized.normalization.policy_version == 1
-    assert normalized.source_bundles[0].producer == original.producer
+    assert normalized.source_manifests[0].producer == original.producer
     assert Manifest.from_dict(normalized.to_dict()) == normalized
     assert normalize_manifest(normalized) == normalized
     assert original.stage is Stage.DISCOVERY
@@ -300,11 +300,15 @@ def test_merge_clears_computed_schema_selection_on_records():
     assert normalize_manifest(merged).services[0].status is Status.READY
 
 
-def test_capture_transport_and_api_selection_exchange_records(tmp_path):
-    """Captured records survive file transport and select a ready typed OpenAPI service."""
-    from website_client.bundle_capture import capture_manifest
+def test_capture_transport_and_api_selection_exchange_records(tmp_path: Path) -> None:
+    """Captured records survive file transport and select a ready typed OpenAPI service.
+
+    Args:
+        tmp_path: Directory in which to save the captured manifest.
+    """
     from website_client.discovery import Discovery
     from website_client.discovery_manifest.transport import read_manifest, write_manifest
+    from website_client.manifest_capture import capture_manifest
     from website_client.normalization import select_service
 
     spec = json.loads((Path(__file__).resolve().parents[1] / "fixtures/openapi.json").read_text())

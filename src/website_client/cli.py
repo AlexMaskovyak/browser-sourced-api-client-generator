@@ -128,10 +128,8 @@ def main(
     )
     discover.add_argument(
         "--emit-manifest",
-        "--emit-bundle",
-        dest="emit_bundle",
         action="store_true",
-        help="Write the complete discovery manifest JSON to stdout for command chaining. Also saves manifest.json in --output. --emit-bundle is an alias.",
+        help="Write the complete discovery manifest JSON to stdout for command chaining. Also saves manifest.json in --output.",
     )
     generate_command = commands.add_parser(
         "generate",
@@ -161,7 +159,7 @@ def main(
         default="service-client",
         help="Generated package and CLI name, lowercase with hyphens (default service-client).",
     )
-    from .pipeline import add_commands, generate_bundle, run_offline
+    from .pipeline import add_commands, generate_from_manifest, run_offline
 
     add_commands(commands, generate_command, definition)
     options = parser.parse_args(args)
@@ -170,11 +168,11 @@ def main(
             run_offline(options)
             return 0
         if options.command == "generate":
-            if options.bundle:
+            if options.manifest:
                 if options.operations:
-                    raise BrowserError("--operations is not used with --bundle; bind operations during normalization.")
-                report = generate_bundle(
-                    options.bundle,
+                    raise BrowserError("--operations is not used with --manifest; bind operations during normalization.")
+                report = generate_from_manifest(
+                    options.manifest,
                     options.output,
                     options.name,
                     options.service,
@@ -183,7 +181,7 @@ def main(
                 print(json.dumps(report))
                 return 0
             if options.service or options.allow_inferred:
-                raise BrowserError("--service and --allow-inferred require --bundle.")
+                raise BrowserError("--service and --allow-inferred require --manifest.")
             from .generation import generate
 
             if options.openapi and options.operations:
@@ -284,13 +282,13 @@ def main(
                 files["self-discovery.json"] = json.dumps(automatic_report, indent=2) + "\n"
             if automatic_report is not None and "exploration" in automatic_report:
                 files["exploration.json"] = json.dumps(automatic_report["exploration"], indent=2) + "\n"
-            from .bundle_capture import capture_manifest
             from .discovery_manifest import encoded
+            from .manifest_capture import capture_manifest
 
             manifest = capture_manifest(result, files)
             files["manifest.json"] = encoded(manifest.to_dict())
             publish(output, files)
-            if options.emit_bundle:
+            if options.emit_manifest:
                 sys.stdout.write(files["manifest.json"])
                 return 0
             print(
@@ -303,7 +301,7 @@ def main(
                         "liveVerified": False,
                         "clientGenerated": False,
                         "manifest": str(output / "manifest.json"),
-                        "bundleVersion": manifest.version,
+                        "manifestVersion": manifest.version,
                     }
                 )
             )

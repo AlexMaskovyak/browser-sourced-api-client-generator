@@ -6,12 +6,12 @@ from pathlib import Path
 import pytest
 from graphql import strip_ignored_characters
 
-from tests.support.api_bundles import FIXTURES, openapi_bundle
-from website_client.bundle_capture import capture_manifest
+from tests.support.api_manifests import FIXTURES, openapi_manifest
 from website_client.cli import main
 from website_client.discovery import import_har
 from website_client.discovery_manifest import merge_manifests, read_manifest, write_manifest
 from website_client.discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Protocol, Service, Source
+from website_client.manifest_capture import capture_manifest
 
 GRAPHQL_ARCHIVE = FIXTURES / "manifest_recovery" / "graphql-query-without-response.har.json"
 INVALID_REST_DEFINITION = FIXTURES / "manifest_recovery" / "rest-missing-path-parameter.json"
@@ -101,7 +101,7 @@ def test_generate_publishes_rest_when_graphql_is_blocked(
         capsys: Captures the generation report and diagnostics.
         blocked_graphql: Manifest with a query that selects a field absent from its schema.
     """
-    rest_manifest = Manifest.from_dict(openapi_bundle())
+    rest_manifest = openapi_manifest()
     rest_service = rest_manifest.services[0]
     graphql_service = blocked_graphql.services[0]
     manifest_path = tmp_path / "mixed-manifest.json"

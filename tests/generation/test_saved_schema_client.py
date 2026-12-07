@@ -17,11 +17,11 @@ from unittest.mock import MagicMock, Mock
 import pytest
 from graphql import GraphQLResolveInfo, build_schema, graphql_sync
 
-from website_client.bundle_capture import capture_manifest
 from website_client.definitions import graphql_schema
 from website_client.discovery import Discovery
 from website_client.discovery_manifest import write_manifest
-from website_client.pipeline import generate_bundle
+from website_client.manifest_capture import capture_manifest
+from website_client.pipeline import generate_from_manifest
 
 WEBSITE = "https://portal.example.test/dashboard"
 API_PATH = "/api/graphql"
@@ -87,7 +87,7 @@ def generate_record_client(
     write_manifest(capture_manifest(discovery, discovery.files("browser", sign_in_url=website)), manifest)
     output = tmp_path / "generated"
 
-    report = generate_bundle(manifest, output, distribution_name)
+    report = generate_from_manifest(manifest, output, distribution_name)
 
     assert report["generator"] == "ariadne-codegen", "Generation must use Ariadne when the capture includes a GraphQL schema."
     assert report["lineage"]["service"]["endpoint"] == endpoint, "Generation must keep the captured API endpoint."

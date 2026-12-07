@@ -19,7 +19,7 @@ from test_browser_page_reads import APOLLO_CLIENT_NAME, FIXTURES, QUERY, LocalPa
 
 from website_client.discovery_manifest import write_manifest
 from website_client.discovery_manifest.records import Artifact, Manifest, Service
-from website_client.pipeline import generate_bundle
+from website_client.pipeline import generate_from_manifest
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 DOCKER_CHROMIUM = Path("/work/docker/test-chromium.sh")
@@ -58,7 +58,7 @@ def installed_attachment_client(
     api = Service.create("graphql", "https://example.test/graphql", operations=(document.id,))
     write_manifest(Manifest.create((document,), (api,)), manifest)
     project = root / "generated"
-    generate_bundle(manifest, project, "page-read-client")
+    generate_from_manifest(manifest, project, "page-read-client")
     if docker_chromium.is_file():
         build_command = ["poetry", "--directory", str(project), "build", "--format", "wheel"]
     else:
