@@ -1,4 +1,4 @@
-"""Verify CLI generation from manifests that include invalid REST definitions."""
+"""Verify CLI generation when a saved REST or GraphQL service is blocked."""
 
 import json
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from graphql import strip_ignored_characters
 
-from tests.support.api_bundles import FIXTURES
+from tests.support.api_bundles import FIXTURES, openapi_bundle
 from website_client.bundle_capture import capture_manifest
 from website_client.cli import main
 from website_client.discovery import import_har
@@ -15,22 +15,69 @@ from website_client.discovery_manifest.records import Artifact, Confidence, Kind
 
 GRAPHQL_ARCHIVE = FIXTURES / "manifest_recovery" / "graphql-query-without-response.har.json"
 INVALID_REST_DEFINITION = FIXTURES / "manifest_recovery" / "rest-missing-path-parameter.json"
+GRAPHQL_SCHEMA = FIXTURES / "schema.graphql"
+INVALID_GRAPHQL_QUERY = FIXTURES / "manifest_recovery" / "graphql-unknown-query-field.graphql"
+
+
+def test_generate_publishes_rest_when_graphql_is_blocked(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    blocked_graphql: Manifest,
+) -> None:
+    """A GraphQL query that fails schema validation leaves the published REST service usable.
+
+    Args:
+        tmp_path: Directory for the saved manifest and generated package.
+        capsys: Captures the generation report and diagnostics.
+        blocked_graphql: Manifest with a query that selects a field absent from its schema.
+    """
+    rest_manifest = Manifest.from_dict(openapi_bundle())
+    rest_service = rest_manifest.services[0]
+    graphql_service = blocked_graphql.services[0]
+    manifest_path = tmp_path / "mixed-manifest.json"
+    write_manifest(merge_manifests((blocked_graphql, rest_manifest)), manifest_path)
+    package_path = tmp_path / "client"
+
+    exit_code = main(["generate", "--manifest", str(manifest_path), "--output", str(package_path)])
+
+    cli = capsys.readouterr()
+    assert exit_code == 0, f"Expected REST generation to succeed. CLI diagnostics: {cli.err}"
+    report = json.loads(cli.out)
+    saved_report = json.loads((package_path / "generation.json").read_text(encoding="utf-8"))
+    assert saved_report == report, "The saved generation report must match stdout"
+    selected_service = report["lineage"]["service"]
+    assert selected_service["id"] == rest_service.id, f"Expected REST service {rest_service.id}, got {selected_service!r}"
+    assert selected_service["protocol"] == "openapi", f"Expected OpenAPI generation, got {selected_service!r}"
+    assert selected_service["endpoint"] == rest_service.endpoint, f"Expected the published REST endpoint, got {selected_service!r}"
+    expected_other_services = [{"id": graphql_service.id, "status": "blocked"}]
+    observed_other_services = report["lineage"]["otherServices"]
+    assert observed_other_services == expected_other_services, f"Expected GraphQL to be blocked, got {observed_other_services!r}"
+    expected_operations = ["create_item", "get_item"]
+    assert report["operations"] == expected_operations, f"Expected the REST operations {expected_operations!r}, got {report['operations']!r}"
+
+    rest_definition = json.loads((package_path / "openapi.json").read_text(encoding="utf-8"))
+    item_read = rest_definition["paths"]["/items/{item_id}"]["get"]
+    assert item_read["operationId"] == "get_item", f"Expected a GET for one item in the published definition, got {item_read!r}"
+    operation_directory = package_path / "service_client" / "api" / "default"
+    for operation in expected_operations:
+        operation_path = operation_directory / f"{operation}.py"
+        assert operation_path.is_file(), f"Missing generated REST operation {operation} at {operation_path}"
 
 
 def test_generate_publishes_captured_graphql_when_rest_is_blocked(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    rest_manifest: Manifest,
+    blocked_rest: Manifest,
 ) -> None:
     """Publish one captured GraphQL read without a response sample or a usable REST definition.
 
     Args:
         tmp_path: Directory for the saved manifest and generated package.
         capsys: Capture the generation command's report and diagnostics.
-        rest_manifest: Saved-evidence input containing one invalid inferred REST definition.
+        blocked_rest: Manifest containing one invalid inferred REST definition.
     """
     graphql_manifest = _capture_graphql_query()
-    mixed_manifest = merge_manifests((rest_manifest, graphql_manifest))
+    mixed_manifest = merge_manifests((blocked_rest, graphql_manifest))
     manifest_path = tmp_path / "mixed-manifest.json"
     write_manifest(mixed_manifest, manifest_path)
     package_path = tmp_path / "client"
@@ -42,7 +89,7 @@ def test_generate_publishes_captured_graphql_when_rest_is_blocked(
     report = json.loads(cli.out)
     persisted_report = json.loads((package_path / "generation.json").read_text(encoding="utf-8"))
     assert persisted_report == report, "The saved generation report must match the report on stdout"
-    _assert_generated_graphql_report(report, rest_manifest.services[0])
+    _assert_generated_graphql_report(report, blocked_rest.services[0])
 
     readme_path = package_path / "README.md"
     client_path = package_path / "service_client" / "client.py"
@@ -57,23 +104,29 @@ def test_generate_publishes_captured_graphql_when_rest_is_blocked(
     assert observed_document == expected_document, f"Expected the captured GraphQL query {expected_query!r}, got {observed_query!r}"
 
 
-def test_generate_with_only_blocked_rest_reports_failure_without_package(
+@pytest.mark.parametrize("protocol", [Protocol.OPENAPI, Protocol.GRAPHQL], ids=["rest", "graphql"])
+def test_generate_with_only_a_blocked_service_reports_failure_without_package(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    rest_manifest: Manifest,
+    blocked_rest: Manifest,
+    blocked_graphql: Manifest,
+    protocol: Protocol,
 ) -> None:
-    """Refuse generation when only an invalid REST definition is available.
+    """Refuse generation when the only service fails definition validation.
 
     Args:
         tmp_path: Directory for the saved manifest and requested package path.
         capsys: Capture CLI diagnostics and any stdout report.
-        rest_manifest: Saved-evidence input containing one invalid inferred REST definition.
+        blocked_rest: Manifest containing one invalid inferred REST definition.
+        blocked_graphql: Manifest with a query that selects a field absent from its schema.
+        protocol: Protocol of the only available service.
     """
-    manifest_path = tmp_path / "rest-only-manifest.json"
-    write_manifest(rest_manifest, manifest_path)
+    manifest = blocked_rest if protocol is Protocol.OPENAPI else blocked_graphql
+    manifest_path = tmp_path / "blocked-manifest.json"
+    write_manifest(manifest, manifest_path)
     original_manifest = manifest_path.read_bytes()
     package_path = tmp_path / "client"
-    expected_diagnostic = f"{rest_manifest.services[0].id}:blocked"
+    expected_diagnostic = f"{manifest.services[0].id}:blocked"
 
     exit_code = main(["generate", "--manifest", str(manifest_path), "--output", str(package_path)])
 
@@ -124,7 +177,7 @@ def _assert_generated_graphql_report(report: dict[str, object], rest_service: Se
 
 
 @pytest.fixture
-def rest_manifest(*, definition_path: Path = INVALID_REST_DEFINITION) -> Manifest:
+def blocked_rest(*, definition_path: Path = INVALID_REST_DEFINITION) -> Manifest:
     """Create the manifest used to test an inferred REST definition with a missing parameter.
 
     Args:
@@ -142,3 +195,20 @@ def rest_manifest(*, definition_path: Path = INVALID_REST_DEFINITION) -> Manifes
         confidence=Confidence.INFERRED,
     )
     return Manifest.create((definition,), (service,))
+
+
+@pytest.fixture
+def blocked_graphql(*, schema_path: Path = GRAPHQL_SCHEMA, query_path: Path = INVALID_GRAPHQL_QUERY) -> Manifest:
+    """Build a GraphQL manifest whose operation fails validation against its schema.
+
+    Args:
+        schema_path: Existing inventory schema that defines item and createItem.
+        query_path: Query fixture that selects the undefined missingCollection field.
+
+    Returns:
+        A discovery manifest with one GraphQL service that refers to the schema and query documents by ID.
+    """
+    schema = Artifact.create(schema_path.name, Kind.GRAPHQL_SCHEMA, schema_path.read_text(encoding="utf-8"), Source.EXTERNAL)
+    query = Artifact.create(query_path.name, Kind.GRAPHQL_OPERATIONS, query_path.read_text(encoding="utf-8"), Source.EXTERNAL)
+    service = Service.create(Protocol.GRAPHQL, "https://api.example.test/graphql", schema.id, (query.id,))
+    return Manifest.create((schema, query), (service,))
