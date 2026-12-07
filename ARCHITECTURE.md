@@ -55,6 +55,8 @@ Construction and replacement check field types and schema rules. Document hashes
 and manifest references are also validated. Nested collections are tuples;
 changes create new records rather than mutating producer data.
 
+The document and service class methods convert string inputs to the enums stored by the records. The factories and record validators share the version 1 constants and encoding rules in `discovery_manifest/wire_format.py`. The format module does not import the record classes, so `model.py` can import them normally and expose types that Python can resolve at runtime.
+
 ## HTTP discovery and supported API definitions
 
 | API | Generation input | Upstream generator |

@@ -7,17 +7,18 @@ import pytest
 
 from tests.support.api_bundles import FIXTURES, graphql_bundle, openapi_bundle
 from website_client.browser import BrowserError
-from website_client.discovery_manifest import artifact, digest, encoded, merge_bundles, new_bundle, read_bundle, service, validate_bundle, write_bundle
+from website_client.discovery_manifest import digest, encoded, merge_bundles, new_bundle, read_bundle, validate_bundle, write_bundle
+from website_client.discovery_manifest.records import Artifact, Service
 from website_client.normalization import choose_service, normalize_bundle
 
 
-def test_endpoint_identity_normalizes_default_port_and_hostname():
+def test_endpoint_identity_normalizes_default_port_and_hostname() -> None:
     """Equivalent hostnames and default ports produce the same canonical service."""
-    first = service("graphql", "https://EXAMPLE.test:443/graphql")
-    second = service("graphql", "https://example.test/graphql")
+    first = Service.create("graphql", "https://EXAMPLE.test:443/graphql")
+    second = Service.create("graphql", "https://example.test/graphql")
 
     assert first == second
-    assert service("openapi", "https://example.test")["endpoint"].endswith("/")
+    assert Service.create("openapi", "https://example.test").endpoint.endswith("/")
 
 
 def test_provenance_cycles_are_rejected():
@@ -185,7 +186,7 @@ def test_conflicting_inferred_schemas_do_not_depend_on_input_order() -> None:
     first, second = openapi_bundle(inferred=True), openapi_bundle(inferred=True)
     spec = json.loads(second["artifacts"][0]["content"])
     spec["info"]["title"] = "A different sample"
-    replacement = artifact("other.json", "openapi", encoded(spec), "inferred")
+    replacement = Artifact.create("other.json", "openapi", encoded(spec), "inferred")
     second["artifacts"] = [replacement.to_dict()]
     second["services"][0]["schemaArtifact"] = replacement.id
     for inputs in ([first, second], [second, first]):
@@ -234,7 +235,7 @@ def test_inferred_contract_requires_explicit_acceptance():
 def test_conflicting_operations_block_one_service_without_discarding_evidence() -> None:
     """Conflicting operations block their service while preserving the conflicting artifact."""
     bundle = graphql_bundle()
-    conflict = artifact(
+    conflict = Artifact.create(
         "conflict.graphql",
         "graphql-operations",
         "query GetItem($id: ID!) { item(id: $id) { id } }",
@@ -253,7 +254,7 @@ def test_conflicting_operations_block_one_service_without_discarding_evidence() 
 def test_unbound_frontend_write_can_be_explicitly_associated() -> None:
     """Explicitly associating an unassigned frontend document makes its service ready."""
     bundle = graphql_bundle(operations=False)
-    document = artifact(
+    document = Artifact.create(
         "declared.graphql",
         "graphql-operations",
         (FIXTURES / "operations.graphql").read_text(),
@@ -273,7 +274,7 @@ def test_unbound_frontend_write_can_be_explicitly_associated() -> None:
 
 def test_form_inventory_is_retained_without_fabricating_a_callable_contract() -> None:
     """Form reports retain their content without creating a selectable service."""
-    item = artifact(
+    item = Artifact.create(
         "exploration.json",
         "report",
         json.dumps({"forms": [{"action": "/submit", "method": "POST"}]}),

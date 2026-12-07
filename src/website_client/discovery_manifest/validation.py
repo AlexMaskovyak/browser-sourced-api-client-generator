@@ -6,7 +6,7 @@ from functools import cache
 from jsonschema import Draft202012Validator, FormatChecker
 
 from ..browser import BrowserError
-from .model import MAX_ARTIFACT_BYTES, MAX_BUNDLE_BYTES, SCHEMA_PATH, VERSION, encoded, endpoint_url, sha256
+from .wire_format import MAX_ARTIFACT_BYTES, MAX_BUNDLE_BYTES, SCHEMA_PATH, VERSION, encoded, endpoint_url, sha256
 
 
 @cache

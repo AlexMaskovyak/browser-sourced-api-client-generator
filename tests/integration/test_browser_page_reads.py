@@ -18,7 +18,8 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import Page
 
-from website_client.discovery_manifest import artifact, new_bundle, service, write_bundle
+from website_client.discovery_manifest import new_bundle, write_bundle
+from website_client.discovery_manifest.records import Artifact, Service
 from website_client.pipeline import generate_bundle
 
 if TYPE_CHECKING:
@@ -68,9 +69,9 @@ def installed_page_read_client(
         recorded_query: Query document used by the synthetic application.
     """
     root = tmp_path_factory.mktemp("installed-page-read")
-    document = artifact("read.graphql", "graphql-operations", recorded_query, "external")
+    document = Artifact.create("read.graphql", "graphql-operations", recorded_query, "external")
     manifest = root / "manifest.json"
-    api = service("graphql", "https://example.test/graphql", operations=[document.id])
+    api = Service.create("graphql", "https://example.test/graphql", operations=(document.id,))
     write_bundle(new_bundle([document], [api]), manifest)
     project = root / "generated"
     generate_bundle(manifest, project, "page-read-client")

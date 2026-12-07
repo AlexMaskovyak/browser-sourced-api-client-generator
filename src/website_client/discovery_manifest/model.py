@@ -1,41 +1,26 @@
 """Construct manifest entries and canonical content identities."""
 
-import hashlib
-import json
 from collections.abc import Iterable
-from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from ..browser import BrowserError, origin
+from .records import Artifact, Manifest, Producer, Service
+from .wire_format import FORMAT, MAX_ARTIFACT_BYTES, MAX_BUNDLE_BYTES, PRODUCER, SCHEMA_PATH, VERSION, encoded, endpoint_url, sha256
 
-if TYPE_CHECKING:
-    from .records import Artifact
-
-FORMAT = "website-client-discovery"
-VERSION = 1
-MAX_BUNDLE_BYTES = 64 * 1024 * 1024
-MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
-PRODUCER = {"name": "website-client", "version": "0.1.0"}
-SCHEMA_PATH = Path(__file__).parent.parent / "schemas" / "discovery-bundle-v1.schema.json"
-
-
-def encoded(value: object) -> str:
-    """Return canonical JSON with stable key order and one trailing newline.
-
-    Args:
-        value: JSON-compatible data to serialize. Numeric values must be finite.
-    """
-    return json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
-
-
-def sha256(text: str) -> str:
-    """Return the lowercase hexadecimal SHA-256 digest of UTF-8 text.
-
-    Args:
-        text: Exact document content or identity text to hash.
-    """
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+__all__ = [
+    "FORMAT",
+    "MAX_ARTIFACT_BYTES",
+    "MAX_BUNDLE_BYTES",
+    "PRODUCER",
+    "SCHEMA_PATH",
+    "VERSION",
+    "digest",
+    "encoded",
+    "endpoint_url",
+    "new_bundle",
+    "observed_endpoint",
+    "sha256",
+]
 
 
 def digest(bundle: dict[str, Any]) -> str:
@@ -45,27 +30,6 @@ def digest(bundle: dict[str, Any]) -> str:
         bundle: A decoded manifest object, such as the dictionary returned by new_bundle().
     """
     return sha256(encoded(bundle))
-
-
-def endpoint_url(url: str) -> str:
-    """Return an HTTPS endpoint with a lowercase host and '/' for an empty path.
-
-    Args:
-        url: API address. The default HTTPS port is omitted from the result.
-
-    Raises:
-        BrowserError: The URL is invalid or contains query values.
-    """
-    origin(url)
-    parsed = urlsplit(url)
-    if parsed.query:
-        raise BrowserError("Service endpoints cannot include query values.")
-    authority = parsed.hostname.lower()
-    if ":" in authority:
-        authority = "[" + authority + "]"
-    if parsed.port and parsed.port != 443:
-        authority += ":" + str(parsed.port)
-    return urlunsplit(("https", authority, parsed.path or "/", "", ""))
 
 
 def observed_endpoint(url: str) -> str:
@@ -93,113 +57,18 @@ def observed_endpoint(url: str) -> str:
     return endpoint_url(base + path)
 
 
-def artifact(
-    name: str,
-    kind: str,
-    content: str,
-    source: str,
-    *,
-    locations: Iterable[str] = (),
-    derived_from: Iterable[str] = (),
-    producer: dict[str, Any] | None = None,
-) -> "Artifact":
-    """Create a validated document record with its ID, content hash and sources.
-
-    Args:
-        name: Filename to use for the document within the manifest.
-        kind: Manifest document kind, such as openapi or graphql-schema.
-        content: Exact UTF-8 text of the document.
-        source: Keyword describing how the document was obtained, such as external.
-        locations: URLs associated with the document.
-        derived_from: IDs of existing documents used to create this document.
-        producer: Dictionary with string "name" and "version" values. Omit to use the generator.
-
-    Returns:
-        An immutable Artifact. Its id derives from the kind, filename and text. Its sha256 hashes the exact UTF-8 text. Its provenance holds
-        the source, sorted and deduplicated locations and source document IDs, and the producer. Call to_dict() to serialize it as version 1 JSON.
-
-    Raises:
-        BrowserError: The document or its source details fail manifest validation.
-    """
-    from .records import Artifact, Kind, Producer, Source
-
-    try:
-        document_kind = Kind(kind)
-        document_source = Source(source)
-    except (ValueError, TypeError):
-        raise BrowserError("Unknown artifact kind or source.") from None
-    return Artifact.create(
-        name,
-        document_kind,
-        content,
-        document_source,
-        locations=tuple(locations),
-        derived_from=tuple(derived_from),
-        producer=Producer.from_dict(producer) if producer is not None else None,
-    )
-
-
-def service(
-    protocol: str,
-    endpoint: str,
-    schema: str | None = None,
-    operations: Iterable[str] = (),
-    confidence: str = "external",
-    identifier: str | None = None,
-) -> dict[str, Any]:
-    """Build a service's JSON mapping with its endpoint and document references.
-
-    Args:
-        protocol: Service protocol, openapi or graphql.
-        endpoint: HTTPS address of the API.
-        schema: ID of the schema document, if one is available.
-        operations: IDs of the service's operation documents.
-        confidence: How the definition was obtained. One of "published",
-            "inferred", "external", "observed" or "declared".
-        identifier: Service ID override. Omit to derive it from protocol and endpoint.
-
-    Returns:
-        A dictionary with string keys:
-
-        - "id": The service ID string.
-        - "protocol": "openapi" or "graphql".
-        - "endpoint": The canonical HTTPS URL string.
-        - "schemaArtifact": The schema document ID string, or None if no schema is assigned.
-        - "operationArtifacts": A list of operation document ID strings, deduplicated
-          in first-seen order. An empty list means there are no assigned operation documents.
-        - "confidence": The string describing how the API definition was obtained.
-
-        This factory omits normalization fields such as "status" and "issues".
-    """
-    from .records import Confidence, Protocol, Service
-
-    try:
-        service_protocol = Protocol(protocol)
-        evidence_confidence = Confidence(confidence)
-    except (ValueError, TypeError):
-        raise BrowserError("Unknown service protocol or confidence.") from None
-    return Service.create(
-        service_protocol,
-        endpoint,
-        schema,
-        tuple(operations),
-        evidence_confidence,
-        identifier,
-    ).to_dict()
-
-
 def new_bundle(
-    artifacts: Iterable["Artifact | dict[str, Any]"] = (),
-    services: Iterable[dict[str, Any]] = (),
+    artifacts: Iterable[Artifact | dict[str, Any]] = (),
+    services: Iterable[Service | dict[str, Any]] = (),
     producer: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a version 1 discovery manifest from documents and API services.
 
-    To associate an OpenAPI definition with a service, include the Artifact from artifact() and pass its id as the schema argument to service().
+    To associate an OpenAPI definition with a service, include the record from Artifact.create() and pass its id as the schema argument to Service.create().
 
     Args:
-        artifacts: Document records returned by artifact() or decoded version 1 document dictionaries.
-        services: An iterable of service dictionaries in the shape returned by service().
+        artifacts: Artifact records or decoded version 1 document dictionaries.
+        services: Service records or decoded version 1 service dictionaries.
             Each schema or operation document ID must identify a document in artifacts.
         producer: Dictionary with string keys and values for "name" and "version".
             Omit to record the generator as the producer.
@@ -217,7 +86,7 @@ def new_bundle(
           A supplied "provenance" can contain zero or more producer dictionaries
           in its "producers" list, within the schema's limits.
         - "services": A list of service dictionaries with "id", "protocol", "endpoint",
-          "schemaArtifact", "operationArtifacts" and "confidence" as described by service().
+          "schemaArtifact", "operationArtifacts" and "confidence". The schema reference can be null and the operation list can be empty.
 
         Lists keep input order. "artifacts" and "services" are empty when no
         records are supplied for that list. This factory omits the top-level "sourceBundles"
@@ -234,9 +103,7 @@ def new_bundle(
     Raises:
         BrowserError: A document or service is invalid or a document reference is missing.
     """
-    from .records import Artifact, Manifest, Producer, Service
-
     document_records = tuple(item if type(item) is Artifact else Artifact.from_dict(item) for item in artifacts)
-    service_records = tuple(Service.from_dict(item) for item in services)
+    service_records = tuple(item if type(item) is Service else Service.from_dict(item) for item in services)
     producer_record = Producer.from_dict(producer) if producer is not None else None
     return Manifest.create(document_records, service_records, producer_record).to_dict()

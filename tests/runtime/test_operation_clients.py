@@ -10,7 +10,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from website_client.discovery_manifest import artifact, new_bundle, service, write_bundle
+from website_client.discovery_manifest import new_bundle, write_bundle
+from website_client.discovery_manifest.records import Artifact, Service
 from website_client.pipeline import generate_bundle
 
 DOC = (Path(__file__).resolve().parents[1] / "fixtures/captured-operations.graphql").read_text()
@@ -24,7 +25,7 @@ def manifest(tmp_path: Path, text: str = DOC, *, observed: bool = False) -> Path
         text: GraphQL operation document to put in the manifest.
         observed: Include a report of the captured Find request.
     """
-    item = artifact("operations.graphql", "graphql-operations", text, "external")
+    item = Artifact.create("operations.graphql", "graphql-operations", text, "external")
     documents = [item]
     if observed:
         data = {
@@ -38,12 +39,12 @@ def manifest(tmp_path: Path, text: str = DOC, *, observed: bool = False) -> Path
                 }
             ]
         }
-        documents.append(artifact("discovery.json", "report", json.dumps(data), "report"))
+        documents.append(Artifact.create("discovery.json", "report", json.dumps(data), "report"))
     path = tmp_path / "manifest.json"
     write_bundle(
         new_bundle(
             documents,
-            [service("graphql", "https://example.test/graphql", operations=[item.id])],
+            [Service.create("graphql", "https://example.test/graphql", operations=(item.id,))],
         ),
         path,
     )
@@ -219,7 +220,7 @@ def test_get_requests_preserve_variables_and_do_not_follow_redirects(tmp_path: P
     report = next(item for item in data["artifacts"] if item["name"] == "discovery.json")
     evidence = json.loads(report["content"])
     evidence["endpoints"][0]["method"] = "GET"
-    replacement = artifact("discovery.json", "report", json.dumps(evidence), "report")
+    replacement = Artifact.create("discovery.json", "report", json.dumps(evidence), "report")
     replacement_document = replacement.to_dict()
     data["artifacts"] = [replacement_document if item["id"] == report["id"] else item for item in data["artifacts"]]
     source.write_text(json.dumps(data))

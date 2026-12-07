@@ -5,13 +5,14 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from functools import cache
 from types import UnionType
-from typing import Any, ClassVar, Self, cast, get_args, get_origin, get_type_hints
+from typing import Any, ClassVar, Self, TypeVar, cast, get_args, get_origin, get_type_hints
 
 from ..browser import BrowserError
-from .model import FORMAT, MAX_ARTIFACT_BYTES, PRODUCER, VERSION, endpoint_url, sha256
 from .validation import validate_bundle, validate_record
+from .wire_format import FORMAT, MAX_ARTIFACT_BYTES, PRODUCER, VERSION, endpoint_url, sha256
 
 SERVICE_ID_HEX_CHARACTERS = 16
+EnumValue = TypeVar("EnumValue", bound=StrEnum)
 
 
 class Protocol(StrEnum):
@@ -253,9 +254,9 @@ class Artifact(Record):
     def create(
         cls,
         name: str,
-        kind: Kind,
+        kind: Kind | str,
         content: str,
-        source: Source,
+        source: Source | str,
         *,
         locations: tuple[str, ...] = (),
         derived_from: tuple[str, ...] = (),
@@ -265,9 +266,9 @@ class Artifact(Record):
 
         Args:
             name: Filename to use for the stored document.
-            kind: Category of the document, such as a schema or report.
+            kind: Document category as a Kind member or string such as "openapi".
             content: Exact text of the document.
-            source: How the document was obtained.
+            source: How the document was obtained, as a Source member or string such as "external".
             locations: URLs associated with the document.
             derived_from: IDs of other manifest documents that supplied its contents.
             producer: Tool that supplied the document. Omit to record the generator.
@@ -275,13 +276,16 @@ class Artifact(Record):
         Returns:
             An immutable document record with its content-derived ID, SHA-256
             content hash, and sorted, deduplicated source URLs and document IDs.
+
+        Raises:
+            BrowserError: A document field or its source details fail validation.
         """
-        if type(kind) is not Kind:
-            raise BrowserError("Artifact kind must be a Kind value.")
+        document_kind = _record_enum(kind, Kind)
         if type(name) is not str or type(content) is not str:
             raise BrowserError("Artifact name and content must be strings.")
+        document_source = _record_enum(source, Source)
         provenance = Provenance(
-            source,
+            document_source,
             locations,
             derived_from,
             (_producer_or_default(producer),),
@@ -292,9 +296,9 @@ class Artifact(Record):
             derived_from=tuple(sorted(set(provenance.derived_from))),
         )
         return cls(
-            "artifact-" + sha256(kind.value + "\0" + name + "\0" + content),
+            "artifact-" + sha256(document_kind.value + "\0" + name + "\0" + content),
             name,
-            kind,
+            document_kind,
             content,
             sha256(content),
             provenance,
@@ -328,36 +332,43 @@ class Service(Record):
     @classmethod
     def create(
         cls,
-        protocol: Protocol,
+        protocol: Protocol | str,
         endpoint: str,
         schema: str | None = None,
         operations: tuple[str, ...] = (),
-        confidence: Confidence = Confidence.EXTERNAL,
+        confidence: Confidence | str = Confidence.EXTERNAL,
         identifier: str | None = None,
     ) -> Self:
         """Build a canonical service record with operation references in first-seen order.
 
         Args:
-            protocol: API protocol that owns the endpoint.
+            protocol: API protocol as a Protocol member or string such as "graphql".
             endpoint: HTTPS API address to canonicalize.
             schema: ID of the schema document, if available.
             operations: IDs of operation documents assigned to this endpoint.
-            confidence: Source of the observed or declared API definition.
+            confidence: How the API definition was obtained, as a Confidence member or string such as "external".
             identifier: Explicit service ID. Omit to derive one from the endpoint and protocol.
+
+        Returns:
+            An immutable Service with a canonical HTTPS endpoint, an optional schema ID, and unique operation IDs in first-seen order.
+            The operation tuple is empty if no operations were supplied. Normalization fields are unset.
+
+        Raises:
+            BrowserError: An input fails service validation.
         """
-        if type(protocol) is not Protocol:
-            raise BrowserError("Service protocol must be a Protocol value.")
+        service_protocol = _record_enum(protocol, Protocol)
+        evidence_confidence = _record_enum(confidence, Confidence)
         endpoint = endpoint_url(endpoint)
         if identifier is None:
-            service_hash = sha256(protocol.value + "\0" + endpoint)
+            service_hash = sha256(service_protocol.value + "\0" + endpoint)
             identifier = "service-" + service_hash[: cls._ID_HEX_CHARACTERS]
         target = cls(
             identifier,
-            protocol,
+            service_protocol,
             endpoint,
             schema,
             operations,
-            confidence,
+            evidence_confidence,
         )
         return replace(target, operation_artifacts=tuple(dict.fromkeys(operations)))
 
@@ -455,3 +466,24 @@ def _producer_or_default(producer: Producer | None, *, default_producer: Produce
         default_producer: Generator tool record used when producer is None.
     """
     return producer if producer is not None else default_producer
+
+
+def _record_enum(value: str, enum_type: type[EnumValue]) -> EnumValue:
+    """Resolve a string field value to a member of the enum declared for that field.
+
+    Args:
+        value: Exact string or a member of enum_type.
+        enum_type: Enum that defines the allowed values for this field.
+
+    Returns:
+        The enum member with the supplied value.
+
+    Raises:
+        BrowserError: The value does not belong to the requested enum.
+    """
+    if type(value) not in (str, enum_type):
+        raise BrowserError(f"Expected a {enum_type.__name__} member or its string value.")
+    try:
+        return enum_type(value)
+    except ValueError:
+        raise BrowserError(f"Unknown {enum_type.__name__} value.") from None
