@@ -32,12 +32,10 @@ does not supply a supported contract. See [coverage and request policy](../ARCHI
 
 ## Prepare the environment
 
-Run from the repository root, where `pyproject.toml` is located. Use the existing
-Poetry installation and a supported Python version as described in the
-[installation instructions](../README.md#installation-and-prerequisites).
+Run from the repository root, where `pyproject.toml` is located. Use the existing Poetry installation and a supported Python version from the [installation instructions](../README.md#installation-and-prerequisites). The sync command installs the locked runtime dependencies and the development tools used by the repository tests.
 
 ```sh
-poetry sync --only main
+poetry sync --with dev
 mkdir -p captures generated
 ```
 
