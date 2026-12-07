@@ -125,3 +125,10 @@ Explain REST and GraphQL through the same manifest fields. Check Python line len
    standards checker and full relevant Docker suite, and report live service
    evidence separately from fixture results. Include tested commits and
    remaining limits in the review or handoff.
+
+## Verify generation when a saved API definition is invalid
+
+1. Import a synthetic HTTP archive that records a named GraphQL query on an API host but has no response. Discovery supplies the operation document and its endpoint. The archive uses a reserved `.test` address.
+2. Save a manifest that combines this discovery evidence with an inferred OpenAPI definition that omits a required path parameter. Normalization checks each service independently. Generation selects a usable service and publishes a package with a report that identifies the selected service and blocked services.
+3. Check that the GraphQL package includes the recorded query and that the report names its endpoint and the blocked REST service. With only the invalid REST definition, check that generation exits with status 1, leaves the manifest intact, and creates no package.
+4. Combine a published OpenAPI definition with a GraphQL query that selects a field absent from its schema. Check that generation selects the REST service, publishes its operations and definition, and reports the GraphQL service as blocked. Run both blocked-only cases and verify exit status 1, an unchanged input, and no published package. Run the manifest recovery tests, contributor standards check, and complete Docker suite before handoff.
