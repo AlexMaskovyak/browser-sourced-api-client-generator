@@ -26,6 +26,8 @@ Read every inline review against its original diff. Follow the same question thr
 
 Explain REST and GraphQL through the same manifest fields. Check Python line length with the contributor checker. Keep Markdown paragraphs on a single source line so the viewer handles wrapping. Run the affected tests and contributor checks before each commit. Ask an independent reviewer to trace the workflow, check test assertions and follow the instructions from a clean environment. Run the complete synthetic suite at the proposed head and record the result in the draft before reporting review readiness.
 
+For the saved-session CLI, preserve explicit boolean values and optional arguments. Use argparse to accept true, false, t, and f in any letter case, reject other values before sending a request, and show the accepted spellings in installed help. Verify those cases in a generated client and check that the documented generation report fields match the OpenAPI and both GraphQL backends.
+
 ## Workflows to support
 
 - **Prepare a client during login.** The generator creates a login-capable package before opening Chrome. A supported dashboard JSON read produces an inferred OpenAPI operation, a Python method and a CLI command. Keep the starter package if login is interrupted or discovery finds no supported operation. [Quick start](README.md#quick-start).
