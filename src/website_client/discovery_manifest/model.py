@@ -100,7 +100,11 @@ def artifact(
     derived_from: Iterable[str] = (),
     producer: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a serialized manifest document with content hashes and source details.
+    """Return the version 1 JSON representation of a validated Artifact.
+
+    Use Artifact.create() when working with the document in Python. This
+    compatibility helper accepts strings and returns the JSON fields specified
+    in discovery-bundle-v1.schema.json.
 
     Args:
         name: Filename to use for the document within the manifest.
@@ -109,23 +113,18 @@ def artifact(
         source: Keyword describing how the document was obtained, such as external.
         locations: URLs associated with the document.
         derived_from: IDs of existing documents used to create this document.
-        producer: Dictionary with string keys and values for "name" and "version".
-            Omit to record the generator as the producer.
+        producer: Dictionary with string "name" and "version" values. Omit to use the generator.
 
     Returns:
-        A dictionary with string keys:
+        A dictionary with string fields "id" (content-derived document ID), "name"
+        (filename), "kind" (document category), "content" (document text) and "sha256"
+        (hexadecimal content digest). The "provenance" field serializes the
+        Provenance dataclass. It contains the "source" string, sorted and deduplicated
+        "locations" and "derivedFrom" string lists, and one producer dictionary
+        with "name" and "version" strings. The location and document ID lists can be empty.
 
-        - "id": The document ID string, derived from its kind, name and content.
-        - "name": The document filename as a string.
-        - "kind": The document kind as a string, such as "openapi" or "graphql-schema".
-        - "content": The exact document text as a string.
-        - "sha256": The lowercase hexadecimal SHA-256 of the UTF-8 content bytes.
-        - "provenance": A dictionary describing where the document came from.
-          "source" is the source category string. "locations" is a list of
-          location strings, such as URLs, and "derivedFrom" is a list of
-          source document ID strings.
-          Both lists are sorted and deduplicated and can be empty. "producers"
-          is a one-item list containing a dictionary with string "name" and "version".
+    Raises:
+        BrowserError: The document or its source details fail manifest validation.
     """
     from .records import Artifact, Kind, Producer, Source
 

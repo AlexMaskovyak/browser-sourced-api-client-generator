@@ -4,7 +4,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from website_client.discovery_manifest import artifact, encoded, new_bundle, service
+from website_client.discovery_manifest import encoded
+from website_client.discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Protocol, Service, Source
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -25,7 +26,7 @@ def graphql_bundle(
         fixtures: Directory containing the schema and operation files.
 
     Returns:
-        The discovery dictionary described by new_bundle(). "services" contains
+        A serialized discovery manifest. "services" contains
         one service dictionary with "protocol": "graphql", the canonical
         "endpoint" URL and "confidence": "external". "artifacts" is a list
         containing the selected "graphql-schema" and "graphql-operations"
@@ -37,39 +38,30 @@ def graphql_bundle(
         are excluded, "artifacts" is empty and the service is still present.
     """
     schema_document = (
-        artifact(
+        Artifact.create(
             "schema.graphql",
-            "graphql-schema",
+            Kind.GRAPHQL_SCHEMA,
             (fixtures / "schema.graphql").read_text(),
-            "external",
+            Source.EXTERNAL,
         )
         if schema
         else None
     )
     operations_document = (
-        artifact(
+        Artifact.create(
             "operations.graphql",
-            "graphql-operations",
+            Kind.GRAPHQL_OPERATIONS,
             (fixtures / "operations.graphql").read_text(),
-            "external",
+            Source.EXTERNAL,
         )
         if operations
         else None
     )
-    artifacts = [document for document in (schema_document, operations_document) if document is not None]
-    schema_id = schema_document["id"] if schema_document is not None else None
-    operation_ids = [operations_document["id"]] if operations_document is not None else []
-    return new_bundle(
-        artifacts,
-        [
-            service(
-                "graphql",
-                endpoint,
-                schema=schema_id,
-                operations=operation_ids,
-            )
-        ],
-    )
+    artifacts = tuple(document for document in (schema_document, operations_document) if document is not None)
+    schema_id = schema_document.id if schema_document is not None else None
+    operation_ids = (operations_document.id,) if operations_document is not None else ()
+    service = Service.create(Protocol.GRAPHQL, endpoint, schema=schema_id, operations=operation_ids)
+    return Manifest.create(artifacts, (service,)).to_dict()
 
 
 def openapi_bundle(
@@ -87,7 +79,7 @@ def openapi_bundle(
         fixtures: Directory containing the OpenAPI definition.
 
     Returns:
-        The discovery dictionary described by new_bundle(). "artifacts" contains
+        A serialized discovery manifest. "artifacts" contains
         one "openapi" document dictionary whose "content" is the definition's
         JSON text, with the supplied paths if any. "services" contains one
         service with "protocol": "openapi", "endpoint": "https://example.test/",
@@ -101,16 +93,16 @@ def openapi_bundle(
         spec["paths"] = paths
     if inferred:
         spec["x-discovery-inferred"] = True
-    schema_document = artifact("openapi.json", "openapi", encoded(spec), "inferred" if inferred else "external")
-    schema_id = schema_document["id"]
-    return new_bundle(
-        [schema_document],
-        [
-            service(
-                "openapi",
-                "https://example.test",
-                schema=schema_id,
-                confidence="inferred" if inferred else "external",
-            )
-        ],
+    schema_document = Artifact.create(
+        "openapi.json",
+        Kind.OPENAPI,
+        encoded(spec),
+        Source.INFERRED if inferred else Source.EXTERNAL,
     )
+    service = Service.create(
+        Protocol.OPENAPI,
+        "https://example.test",
+        schema=schema_document.id,
+        confidence=Confidence.INFERRED if inferred else Confidence.EXTERNAL,
+    )
+    return Manifest.create((schema_document,), (service,)).to_dict()
