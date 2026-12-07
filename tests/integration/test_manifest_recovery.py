@@ -10,13 +10,83 @@ from tests.support.api_bundles import FIXTURES, openapi_bundle
 from website_client.bundle_capture import capture_manifest
 from website_client.cli import main
 from website_client.discovery import import_har
-from website_client.discovery_manifest import merge_manifests, write_manifest
+from website_client.discovery_manifest import merge_manifests, read_manifest, write_manifest
 from website_client.discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Protocol, Service, Source
 
 GRAPHQL_ARCHIVE = FIXTURES / "manifest_recovery" / "graphql-query-without-response.har.json"
 INVALID_REST_DEFINITION = FIXTURES / "manifest_recovery" / "rest-missing-path-parameter.json"
 GRAPHQL_SCHEMA = FIXTURES / "schema.graphql"
 INVALID_GRAPHQL_QUERY = FIXTURES / "manifest_recovery" / "graphql-unknown-query-field.graphql"
+MIXED_BROWSER_ARCHIVE = FIXTURES / "manifest_recovery" / "rest-with-conflicting-graphql.har.json"
+
+
+def test_generate_publishes_captured_rest_when_graphql_queries_conflict(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    archive_path: Path = MIXED_BROWSER_ARCHIVE,
+) -> None:
+    """Infer a REST client from one browser capture even when its GraphQL queries conflict.
+
+    Args:
+        tmp_path: Directory for discovery output and the generated package.
+        capsys: Captures command status reports and diagnostics.
+        archive_path: Synthetic browser archive containing a REST read and two versions of one GraphQL query.
+    """
+    discovery_path = tmp_path / "discovery"
+    discovery_status = main(["discover", "--har", str(archive_path), "--output", str(discovery_path)])
+    discovery_cli = capsys.readouterr()
+    assert discovery_status == 0, f"Expected discovery to import the mixed capture. Diagnostics: {discovery_cli.err}"
+
+    manifest_path = discovery_path / "manifest.json"
+    manifest = read_manifest(manifest_path)
+    services = {service.protocol: service for service in manifest.services}
+    assert len(manifest.services) == 2 and set(services) == {Protocol.OPENAPI, Protocol.GRAPHQL}, services
+    rest_service = services[Protocol.OPENAPI]
+    graphql_service = services[Protocol.GRAPHQL]
+    assert rest_service.confidence is Confidence.INFERRED, rest_service
+    documents = {artifact.id: artifact for artifact in manifest.artifacts}
+    rest_document = documents.get(rest_service.schema_artifact)
+    assert rest_document is not None and rest_document.provenance.source is Source.INFERRED, "Expected an OpenAPI document inferred from the capture"
+    captured_path = "/inventory/items"
+    inferred_definition = json.loads(rest_document.content)
+    inferred_read = inferred_definition["paths"][captured_path]["get"]
+    assert len(graphql_service.operation_artifacts) == 2, "Expected both captured GraphQL definitions in the saved manifest"
+    observed_queries = {strip_ignored_characters(documents[ref].content) for ref in graphql_service.operation_artifacts}
+    expected_queries = {
+        strip_ignored_characters("query ListItems { items { id } }"),
+        strip_ignored_characters("query ListItems { items { state } }"),
+    }
+    assert observed_queries == expected_queries, f"Expected both versions of the captured query, got {observed_queries!r}"
+    discovery_report = json.loads((discovery_path / "discovery.json").read_text(encoding="utf-8"))
+    assert discovery_report["graphqlDefinitionConflicts"] == ["ListItems"], "Expected discovery to flag the two captured queries named ListItems"
+    package_path = tmp_path / "client"
+
+    exit_code = main(["generate", "--manifest", str(manifest_path), "--allow-inferred", "--output", str(package_path)])
+
+    generation_cli = capsys.readouterr()
+    assert exit_code == 0, f"Expected the inferred REST client to generate. Diagnostics: {generation_cli.err}"
+    report = json.loads(generation_cli.out)
+    saved_report = json.loads((package_path / "generation.json").read_text(encoding="utf-8"))
+    assert saved_report == report, "Expected the saved generation report to match stdout"
+    selected_service = report["lineage"]["service"]
+    expected_endpoint = "https://inventory.example.test/"
+    assert selected_service["id"] == rest_service.id and selected_service["protocol"] == "openapi", selected_service
+    assert selected_service["endpoint"] == expected_endpoint, f"Expected the captured REST endpoint, got {selected_service!r}"
+    observed_other_services = report["lineage"]["otherServices"]
+    expected_other_services = [{"id": graphql_service.id, "status": "blocked"}]
+    assert observed_other_services == expected_other_services, f"Expected only GraphQL to be blocked, got {observed_other_services!r}"
+
+    definition = json.loads((package_path / "openapi.json").read_text(encoding="utf-8"))
+    assert set(definition["paths"]) == {captured_path}, f"Expected only the captured REST path, got {definition['paths']!r}"
+    captured_methods = definition["paths"][captured_path]
+    assert set(captured_methods) == {"get"}, f"Expected only the captured GET, got {captured_methods!r}"
+    rest_read = captured_methods["get"]
+    operation_name = rest_read["operationId"]
+    assert operation_name == inferred_read["operationId"], f"Expected generation to preserve the inferred REST operation, got {operation_name!r}"
+    assert report["operations"] == [operation_name], f"Expected one generated REST operation, got {report['operations']!r}"
+    operation_path = package_path / "service_client" / "api" / "default" / f"{operation_name}.py"
+    assert operation_path.is_file(), f"Missing the generated REST operation at {operation_path}"
 
 
 def test_generate_publishes_rest_when_graphql_is_blocked(
