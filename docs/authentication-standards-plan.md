@@ -21,8 +21,11 @@ after a temporary launch failure starts a fresh session.
 ## Milestones and tests
 
 1. Trace how the CLI and generated clients open and close browser sessions.
-   Check the types and docstrings for the browser helpers and event handlers.
-   Preserve runtime defaults, exception behavior and session ownership.
+   Check the types and docstrings for each changed function, including changes
+   limited to annotations or documentation. Compare return values with the
+   browser's actual results and the caller's use. Document the order and meaning
+   of returned items, empty results, and boolean decisions. Preserve return
+   shapes, runtime defaults, exception behavior and session ownership.
 2. Read the authentication tests against those entry points. Give fixtures and
    helpers accurate types, and separate the action from assertions where it
    clarifies the failed expectation. Run `poetry run pytest tests/authentication`

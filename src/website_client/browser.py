@@ -72,16 +72,21 @@ def origin(
     max_url_characters: int = MAX_ORIGIN_URL_CHARACTERS,
     ascii_space_codepoint: int = ASCII_SPACE_CODEPOINT,
 ) -> tuple[str, int]:
-    """Validate an HTTPS URL and return its lowercase host and effective port.
+    """Validate an HTTPS address and identify its origin.
 
     Args:
         value: Candidate website or API address.
         max_url_characters: Maximum length of the supplied address in characters.
-        ascii_space_codepoint: Highest disallowed character code, including ASCII space.
+        ascii_space_codepoint: Highest disallowed character code. The default includes ASCII space.
+
+    Returns:
+        A pair containing the lowercase hostname first and the numeric TCP port
+        second. An omitted or zero port is reported as 443.
 
     Raises:
-        BrowserError: The address is malformed or contains credentials, a
-            fragment, or an ASCII character from NUL through space.
+        BrowserError: The address exceeds the length limit, is malformed, or
+            contains credentials, a fragment, or a character at or below the
+            disallowed character code.
     """
     try:
         if not isinstance(value, str) or len(value) > max_url_characters or any(ord(character) <= ascii_space_codepoint for character in value):
@@ -143,8 +148,12 @@ class Connection:
             params: Command-specific fields. Omit these for a command without inputs.
 
         Returns:
-            Response fields supplied by Chrome for the selected command. A
-            command with no result returns an empty mapping.
+            The dictionary of result fields Chrome supplies for the selected
+            command. Commands such as `Network.enable` return an empty dictionary.
+
+        Raises:
+            BrowserControlError: Chrome or Playwright could not complete the command.
+            KeyboardInterrupt: The caller cancelled the command.
         """
         try:
             return self.session.send(method, params or {})
@@ -167,17 +176,26 @@ class Connection:
         self.session.detach()
 
     def __repr__(self) -> str:
-        """Return a fixed description that exposes no page or protocol session details."""
+        """Describe the connection for display or logs.
+
+        Returns:
+            The fixed string `<BrowserConnection private>`, which contains no
+            page address or protocol session details.
+        """
         return "<BrowserConnection private>"
 
 
 def find_browser(name: str, explicit: str | os.PathLike[str] | None = None) -> str:
-    """Return the path to the requested browser executable.
+    """Locate a browser executable for Playwright to launch.
 
     Args:
         name: Browser to search for, either chrome or chromium.
-        explicit: Optional absolute executable path. When provided, use it in
-            place of searching for the named browser.
+        explicit: Executable path to use instead of searching. A nonempty path
+            must be absolute after expanding a leading home-directory marker.
+
+    Returns:
+        The executable path as a string suitable for Playwright's
+        `executable_path` argument.
 
     Raises:
         BrowserError: The browser name is unsupported or the executable cannot
@@ -254,7 +272,12 @@ class BrowserSession:
         self._on_request = on_request
 
     def __repr__(self) -> str:
-        """Return a fixed session description without URLs or authentication state."""
+        """Describe the temporary session for display or logs.
+
+        Returns:
+            The fixed string `<BrowserSession temporary; credentials not exported>`,
+            which contains no website address or authentication state.
+        """
         return "<BrowserSession temporary; credentials not exported>"
 
     def __enter__(
@@ -328,11 +351,24 @@ class BrowserSession:
 
         Args:
             page: Page in this session's open browser context.
+
+        Returns:
+            A new connection attached to that page. Its event listener starts
+            unset. Closing the connection detaches it from the page.
         """
         return Connection(page, self._context.new_cdp_session(page))
 
     def current_url(self) -> str:
-        """Check liveness and read the current frame URL directly from Chrome."""
+        """Read the main frame through Chrome's control connection.
+
+        Returns:
+            The URL string in the main frame's `url` field, such as the current
+            HTTPS address or `about:blank` before navigation.
+
+        Raises:
+            BrowserError: The page has closed or Chrome could not read its frame.
+            KeyboardInterrupt: The user cancelled.
+        """
         self._check()
         # Enter can arrive between event dispatches. Read Chrome's current frame
         # rather than treating Playwright's cached URL as the login result.
@@ -345,10 +381,15 @@ class BrowserSession:
         if self._page is None or self._page.is_closed():
             raise BrowserError("The login browser closed. Start a fresh command to retry.")
 
-    def dashboard_links(self) -> list[str | list[str]]:
-        """Return the current document URL followed by a list of resolved links.
+    def dashboard_links(self) -> list[str | list[object]]:
+        """Read the document address and anchor values in one page snapshot.
 
-        The link list follows document order, omits download links and may be empty.
+        Returns:
+            A two-item list. The first item is the document URL as a string.
+            The second is a list of `href` values in document order, excluding
+            anchors with a `download` attribute. That list is empty when no
+            anchor matches. HTML anchors supply resolved URL strings. SVG
+            anchors can supply objects that Playwright serializes as dictionaries.
         """
         snapshot_script = Path(__file__).with_name("dashboard_links.js").read_text(encoding="utf-8")
         return self._page.evaluate(snapshot_script)
@@ -399,6 +440,10 @@ class BrowserSession:
                 Playwright wait.
             terminal_poll_seconds: Maximum time to wait for readable terminal
                 input in each selector call on platforms other than Windows.
+
+        Returns:
+            None after Enter on Windows or after reading a nonempty terminal
+            line on other platforms.
 
         Raises:
             BrowserError: Interactive input or the browser session is unavailable.
@@ -466,8 +511,10 @@ class BrowserSession:
             prompt: Optional replacement for the default sign-in instructions.
 
         Returns:
-            A confirmation with sessionReady true, authentication set to
-            user-confirmed and apiVerified false.
+            A dictionary with three fields. `sessionReady` is always True after
+            accepting confirmation on the requested site. `authentication` is
+            `"user-confirmed"` to record how sign-in was acknowledged.
+            `apiVerified` is always False because confirmation sends no API request.
 
         Raises:
             BrowserError: The terminal or browser is unavailable, or the current
@@ -497,7 +544,12 @@ class BrowserSession:
         }
 
     def _password_visible(self) -> bool:
-        """Detect visible password inputs without reading their values."""
+        """Check for visible password inputs without reading their values.
+
+        Returns:
+            True when Playwright finds at least one visible password input,
+            False when it finds none.
+        """
         return self._page.locator('input[type="password"]:visible').count() > 0
 
     def close(self) -> None:

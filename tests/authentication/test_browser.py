@@ -126,7 +126,11 @@ class Terminal(io.StringIO):
     """An in-memory stream that reports itself as interactive."""
 
     def isatty(self) -> bool:
-        """Report an interactive terminal so confirmation can consume the supplied input."""
+        """Allow confirmation to consume the test's in-memory input.
+
+        Returns:
+            True for every call, so the browser session treats this stream as interactive.
+        """
         return True
 
 
@@ -136,6 +140,10 @@ def readable_terminal(monkeypatch: pytest.MonkeyPatch) -> Mock:
 
     Args:
         monkeypatch: Installs a selector that always reports terminal input ready.
+
+    Returns:
+        The selector mock installed by the fixture. Entering it returns the same
+        mock, and `select()` returns one stand-in event so the wait reads input.
     """
     terminal_selector = Mock()
     terminal_selector.__enter__ = Mock(return_value=terminal_selector)
@@ -150,11 +158,17 @@ def readable_terminal(monkeypatch: pytest.MonkeyPatch) -> Mock:
 
 @pytest.fixture
 def session(monkeypatch: pytest.MonkeyPatch, readable_terminal: Mock) -> BrowserSession:
-    """Provide a live same-origin page, protocol adapter and readable terminal for confirmation.
+    """Set up a temporary browser session for simulated terminal confirmation.
 
     Args:
         monkeypatch: Replaces executable lookup and hides the synthetic password field.
-        readable_terminal: Selector fixture installed before the browser session is supplied.
+        readable_terminal: Selector mock whose readiness event lets the session
+            read terminal input on platforms that use selectors.
+
+    Returns:
+        A session with a mock page, context, driver and control connection.
+        The frame reports the requested site's dashboard and there is no visible
+        password field. The fixture launches no browser.
     """
     monkeypatch.setattr("website_client.browser.find_browser", lambda *_a: "/browser")
     browser_session = BrowserSession("https://example.test/app")
