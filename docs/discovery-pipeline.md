@@ -46,16 +46,11 @@ in and complete verification codes in a temporary browser. Normalization and
 generation use local inputs and send no service API requests. Dependency
 installation may need network access.
 
-The commands below write manifests under `captures/` and packages under
-`generated/`. The repository ignores both directories. Choose a new name for
-each output file or package directory and create its parent first. Replace the
-example website address with the site you want to capture.
+The commands below write manifests under `captures/` and packages under `generated/`. The repository ignores both directories. Choose a new name for each output file or package directory and create its parent first. Replace the example website address with the site you want to capture.
 
 ## Discover, inspect and generate
 
-1. Choose how to browse. The [browser capture options](../README.md#discovery-workflows)
-   cover manual recording, scanning one page and exploring linked pages. This
-   example explores linked pages.
+1. Choose how to browse. The [browser capture options](../README.md#discovery-workflows) cover manual recording, scanning one page and exploring linked pages. This example explores linked pages.
 
    ```sh
    poetry run website-client discover --url https://app.example.com --explore --output ./captures/walk
@@ -71,17 +66,11 @@ example website address with the site you want to capture.
    poetry run website-client normalize --input ./captures/walk --output ./captures/walk/normalized.json
    ```
 
-   The terminal lists API IDs and status. In `normalized.json`, `services` contains
-   each API's `endpoint`, `status` and `issues`. Use the status to decide what to do.
+   The terminal lists API IDs and status. In `normalized.json`, `services` contains each API's `endpoint`, `status` and `issues`. Use the status to decide what to do.
 
-   - **`ready`**. Generate the client. If multiple services are ready, select the
-     one you need by ID.
-   - **`review_required`**. Review the inferred OpenAPI and explicitly select it
-     before generating. This can be the only service in a REST capture without
-     a published definition.
-   - **`blocked`**. Read the service's issues. Capture a missing operation or
-     supply a corrected definition, then normalize again. GraphQL can use
-     associated operation documents without a complete schema.
+   - **`ready`**. Generate the client. If multiple services are ready, select the one you need by ID.
+   - **`review_required`**. Review the inferred OpenAPI and explicitly select it before generating. This can be the only service in a REST capture without a published definition.
+   - **`blocked`**. Read the service's issues. Capture a missing operation or supply a corrected definition, then normalize again. GraphQL can use associated operation documents without a complete schema.
 
 3. If there is one ready service and it is the one you need, generate its client.
 
@@ -90,18 +79,13 @@ example website address with the site you want to capture.
      --name site-client --output ./generated/site-client
    ```
 
-   For any other selection, follow [Inspect and select an API](#inspect-and-select-an-api).
-   Generation creates a Python project and `generation.json` with the selected
-   API, input hashes and producer history. Then [install the client](#install-the-generated-client).
+   For any other selection, follow [Inspect and select an API](#inspect-and-select-an-api). Generation creates a Python project and `generation.json` with the selected API, input hashes and producer history. Then [install the client](#install-the-generated-client).
 
-You can also pass the original saved manifest to `generate`. It normalizes
-before selecting a service. The manifest contains the definitions it needs.
-For older captures without a manifest, [import the definition files](#connect-a-different-producer).
+You can also pass the original saved manifest to `generate`. It normalizes before selecting a service. The manifest contains the definitions it needs. For older captures without a manifest, [import the definition files](#connect-a-different-producer).
 
 ## Inspect and select an API
 
-After normalization, run this read-only command from the generator repository
-root. It prints the IDs, protocols, addresses, statuses and issues.
+After normalization, run this read-only command from the generator repository root. It prints the IDs, protocols, addresses, statuses and issues.
 
 ```sh
 poetry run python - <<'PYTHON'
@@ -116,8 +100,7 @@ for api in manifest["services"]:
 PYTHON
 ```
 
-Copy the ID of the service you want. Choose one of the following commands.
-Both write the same package name and directory as the single-service example.
+Copy the ID of the service you want. Choose one of the following commands. Both write the same package name and directory as the single-service example.
 
 **Ready service.** Enter the ID from the output above.
 
@@ -128,12 +111,7 @@ poetry run website-client generate --manifest ./captures/walk/normalized.json \
   --service "$api_id" --name site-client --output ./generated/site-client
 ```
 
-**Inferred REST service.** Open the `openapi-inferred-*.json` file in
-`captures/walk/` whose `servers` address matches the selected service. Compare
-its methods, paths, inputs and response shapes with the captured exchanges.
-Decide whether the observed coverage is enough for your operation. If you
-accept the inferred definition, enter
-its service ID and pass `--allow-inferred`.
+**Inferred REST service.** Open the `openapi-inferred-*.json` file in `captures/walk/` whose `servers` address matches the selected service. Compare its methods, paths, inputs and response shapes with the captured exchanges. Decide whether the observed coverage is enough for your operation. If you accept the inferred definition, enter its service ID and pass `--allow-inferred`.
 
 ```sh
 printf 'API ID for the reviewed inferred service: '
@@ -142,15 +120,11 @@ poetry run website-client generate --manifest ./captures/walk/normalized.json \
   --service "$api_id" --allow-inferred --name site-client --output ./generated/site-client
 ```
 
-**Blocked service.** Use the reported issues to identify missing or invalid
-definitions. [Import or combine corrected inputs](#connect-a-different-producer),
-then normalize to a new output file. A form inventory alone cannot fill those
-gaps.
+**Blocked service.** Use the reported issues to identify missing or invalid definitions. [Import or combine corrected inputs](#connect-a-different-producer), then normalize to a new output file. A form inventory alone cannot fill those gaps.
 
 ## Install the generated client
 
-From the generator repository root, enter the client directory and install
-the package. Installation may download the package's dependencies.
+From the generator repository root, enter the client directory and install the package. Installation may download the package's dependencies.
 
 ```sh
 cd generated/site-client
@@ -158,8 +132,7 @@ poetry install
 poetry run site-client --help
 ```
 
-Help lists the available commands. Choose an operation marked as a read and
-enter its exact command name to see the required inputs. Help runs locally.
+Help lists the available commands. Choose an operation marked as a read and enter its exact command name to see the required inputs. Help runs locally.
 
 ```sh
 printf 'Read command from help: '
@@ -167,28 +140,14 @@ read -r operation
 poetry run site-client "$operation" --help
 ```
 
-- **Saved-session read.** When top-level help offers `login` to renew the
-  private profile and the read takes only operation arguments, run
-  `poetry run site-client login`. Complete sign-in and any verification in
-  Chrome, return to the signed-in site, and press **Enter** in the terminal.
-  The client saves its private profile and closes Chrome. Run the read with
-  its operation arguments. If it reports `authentication_required`, run
-  `login` again. [Use a saved session for a captured read](../README.md#use-a-saved-session-for-a-captured-read).
-- **Explicit API address.** When the operation requires `--url`, supply the
-  API address and the operation inputs shown in help. For an authenticated
-  operation that offers `--login`, follow
-  [Sign in for one operation](../README.md#sign-in-for-one-operation). That
-  option uses a temporary browser for each invocation. Public endpoints can
-  use the CLI without authentication options.
+- **Saved-session read.** When top-level help offers `login` to renew the private profile and the read takes only operation arguments, run `poetry run site-client login`. Complete sign-in and any verification in Chrome, return to the signed-in site, and press **Enter** in the terminal. The client saves its private profile and closes Chrome. Run the read with its operation arguments. If it reports `authentication_required`, run `login` again. [Use a saved session for a captured read](../README.md#use-a-saved-session-for-a-captured-read).
+- **Explicit API address.** When the operation requires `--url`, supply the API address and the operation inputs shown in help. For an authenticated operation that offers `--login`, follow [Sign in for one operation](../README.md#sign-in-for-one-operation). That option uses a temporary browser for each invocation. Public endpoints can use the CLI without authentication options.
 
-Use the generated README for Python methods and arguments. Return to the
-generator repository root before running the commands below.
+Use the generated README for Python methods and arguments. Return to the generator repository root before running the commands below.
 
 ## Chain commands through stdin and stdout
 
-Use this example when you expect one ready API. The pipe passes the normalized
-manifest directly to generation and discovery still saves the original
-manifest to disk.
+Use this example when you expect one ready API. The pipe passes the normalized manifest directly to generation and discovery still saves the original manifest to disk.
 
 ```bash
 set -o pipefail
@@ -197,10 +156,7 @@ poetry run website-client discover --url https://app.example.com --explore --out
   poetry run website-client generate --manifest - --name piped-client --output ./generated/piped-client
 ```
 
-Sign in and press **Enter** in the terminal running the pipeline. Discovery
-reads your input. The other commands read one complete JSON document per pipe.
-Progress goes to stderr. Generation prints its report to stdout and writes the
-client under `generated/piped-client`.
+Sign in and press **Enter** in the terminal running the pipeline. Discovery reads your input. The other commands read one complete JSON document per pipe. Progress goes to stderr. Generation prints its report to stdout and writes the client under `generated/piped-client`.
 
 If generation cannot choose a ready service, normalize the saved capture.
 
@@ -209,9 +165,7 @@ poetry run website-client normalize --input ./captures/piped-walk \
   --output ./captures/piped-walk/normalized.json
 ```
 
-Follow [the selection steps](#inspect-and-select-an-api) with that manifest path.
-Browser discovery needs terminal input. For piped HAR input, use `--har -`.
-`--bundle` and `--emit-bundle` remain aliases for the manifest flags.
+Follow [the selection steps](#inspect-and-select-an-api) with that manifest path. Browser discovery needs terminal input. For piped HAR input, use `--har -`. `--bundle` and `--emit-bundle` remain aliases for the manifest flags.
 
 ## Connect a different producer
 
@@ -238,21 +192,9 @@ poetry run website-client import --operations ./tests/fixtures/operations.graphq
   poetry run website-client generate --manifest - --name captured-client --output ./generated/captured-client
 ```
 
-The generated client has Python methods `get_item()` and `create_item()`. Its CLI
-commands are `GetItem` and `CreateItem`. Operation help lists the input options.
-Requests retain GET/POST and the `operationName` URL parameter when those were
-recorded in the capture; operation-only imports default to standard GraphQL POST.
-Each method sends its own operation and reachable fragments. Schema-free output
-reports `generationMode: operation-documents` and `schemaValidated: false`.
-Standard scalar, nullability and list constraints are checked, including the
-difference between omitting a variable and explicitly passing null. Unknown custom
-input types and response fields remain JSON, without invented validation rules.
-A complete schema added through import/merge uses the existing schema backend.
+The generated client has Python methods `get_item()` and `create_item()`. Its CLI commands are `GetItem` and `CreateItem`. Operation help lists the input options. Requests retain GET/POST and the `operationName` URL parameter when those were recorded in the capture; operation-only imports default to standard GraphQL POST. Each method sends its own operation and reachable fragments. Schema-free output reports `generationMode: operation-documents` and `schemaValidated: false`. Standard scalar, nullability and list constraints are checked, including the difference between omitting a variable and explicitly passing null. Unknown custom input types and response fields remain JSON, without invented validation rules. A complete schema added through import/merge uses the existing schema backend.
 
-Another tool can emit the manifest format directly. The independent
-[create_discovery_manifest.py](../examples/create_discovery_manifest.py) example
-uses only Python's standard library. The later commands use the generator
-installed by Poetry.
+Another tool can emit the manifest format directly. The independent [create_discovery_manifest.py](../examples/create_discovery_manifest.py) example uses only Python's standard library. The later commands use the generator installed by Poetry.
 
 ```bash
 set -o pipefail
@@ -263,10 +205,7 @@ python3 -S examples/create_discovery_manifest.py --protocol graphql \
   poetry run website-client generate --manifest - --name independent-client --output ./generated/independent-client
 ```
 
-Expect a project in `generated/independent-client/`. Its Python methods are
-`get_item()` and `create_item()`. Its CLI commands are `GetItem` and
-`CreateItem`. To implement another producer, use the
-[manifest format reference](discovery-manifest-format.md).
+Expect a project in `generated/independent-client/`. Its Python methods are `get_item()` and `create_item()`. Its CLI commands are `GetItem` and `CreateItem`. To implement another producer, use the [manifest format reference](discovery-manifest-format.md).
 
 To combine separate captures or add a schema obtained elsewhere, repeat
 `normalize --input` with their manifest paths. A schema-only GraphQL import can
