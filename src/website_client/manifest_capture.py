@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlsplit
@@ -16,8 +16,13 @@ if TYPE_CHECKING:
     from .discovery import Discovery
 
 
-def locations(values):
-    """Return sorted unique valid endpoint locations, dropping unusable observations."""
+def locations(values: Iterable[str]) -> list[str]:
+    """Return sorted, unique endpoint locations, dropping unusable observations.
+
+    Args:
+        values: Observed request or definition URLs. An empty input returns an
+            empty list.
+    """
     result = []
     for value in values:
         try:
@@ -36,6 +41,10 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
     Args:
         discovery: Observed endpoints and source locations for the exported evidence.
         files: Sanitized capture documents keyed by their exported filenames.
+
+    Returns:
+        A validated discovery manifest. Stored documents keep their source
+        details and may be referenced by a service or left unassigned.
     """
     artifacts: dict[str, Artifact] = {}
     targets: dict[str, Service] = {}
@@ -76,7 +85,7 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
         if kind is Kind.OPENAPI:
             # Published server URLs own the API address; relative URLs require
             # the observed specification location. Unresolved definitions stay
-            # in the bundle for explicit binding instead of guessed endpoints.
+            # in the manifest for explicit binding instead of guessed endpoints.
             bases = sources or [""]
             for server in spec.get("servers", [{"url": "/"}]):
                 for base in bases:
@@ -128,11 +137,6 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
                 provenance=replace(item.provenance, derived_from=individual_ids),
             )
     return Manifest.create(tuple(artifacts.values()), tuple(targets.values()))
-
-
-def capture_bundle(discovery, files):
-    """JSON compatibility adapter for older capture consumers."""
-    return capture_manifest(discovery, files).to_dict()
 
 
 def captured_website(manifest: Manifest, service: Service, *, openapi_paths: Mapping[str, Collection[str]] | tuple[()] = ()) -> str | None:

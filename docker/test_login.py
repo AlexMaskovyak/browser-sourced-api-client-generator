@@ -189,13 +189,22 @@ def verify_capture(site, root):
         command.stop()
 
 
-def generate_and_install_client(kind, capture_output, root):
-    """Build a wheel, then install only its declared runtime dependencies."""
+def generate_and_install_client(kind: str, capture_output: Path, root: Path) -> GeneratedClient:
+    """Generate and install a wheel with only its declared runtime dependencies.
+
+    Args:
+        kind: Client variant, one of openapi, graphql or operations.
+        capture_output: Directory containing the original discovery manifest.
+        root: Directory for the normalized manifest, project and installation.
+
+    Returns:
+        The client variant and its installed executable path.
+    """
+    from website_client.discovery_manifest import read_manifest, write_manifest
+    from website_client.discovery_manifest.records import Kind, Protocol, Status
+
     project = root / (kind + "-client")
     if kind == "operations":
-        from website_client.discovery_manifest import read_manifest, write_manifest
-        from website_client.discovery_manifest.records import Kind, Protocol
-
         captured = read_manifest(capture_output)
         operations_only = replace(
             captured,
@@ -224,17 +233,18 @@ def generate_and_install_client(kind, capture_output, root):
             str(normalized),
         ]
     )
-    bundle = json.loads(normalized.read_text())
-    target = next(item for item in bundle["services"] if item["protocol"] == ("graphql" if kind == "operations" else kind) and item["status"] == "ready")
-    arguments += ["--bundle", str(normalized), "--service", target["id"]]
+    manifest = read_manifest(normalized)
+    protocol = Protocol.OPENAPI if kind == "openapi" else Protocol.GRAPHQL
+    target = next(item for item in manifest.services if item.protocol is protocol and item.status is Status.READY)
+    arguments += ["--manifest", str(normalized), "--service", target.id]
     run_program(arguments)
-    lineage = json.loads((project / "generation.json").read_text())["lineage"]
+    report = json.loads((project / "generation.json").read_text())
+    lineage = report["lineage"]
     if kind == "operations":
-        report = json.loads((project / "generation.json").read_text())
         assert report["generationMode"] == "operation-documents"
         assert report["schemaValidated"] is False
-    assert lineage["service"]["id"] == target["id"]
-    assert lineage["sourceBundles"]
+    assert lineage["service"]["id"] == target.id, "The generation report must identify the selected service."
+    assert lineage["sourceManifests"], "The generation report must identify the source manifests."
     environment = root / (kind + "-installed")
     install_generated_wheel(project, environment)
     executable = environment / "bin" / name

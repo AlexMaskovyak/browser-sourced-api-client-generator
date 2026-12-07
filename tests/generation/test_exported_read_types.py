@@ -12,7 +12,7 @@ import pytest
 from website_client.discovery_manifest import write_manifest
 from website_client.discovery_manifest.records import Artifact, Manifest, Service
 from website_client.generation import generate_openapi_client
-from website_client.pipeline import generate_bundle
+from website_client.pipeline import generate_from_manifest
 
 WEBSITE = "https://portal.example.test/dashboard"
 ENDPOINT = "https://records.example.test/graphql"
@@ -98,7 +98,7 @@ def graphql_project(tmp_path_factory: pytest.TempPathFactory, *, api_endpoint: s
     manifest = workspace / "manifest.json"
     write_manifest(Manifest.create((document,), (target,)), manifest)
     output = workspace / "generated"
-    generate_bundle(manifest, output, "graphql-typing-client")
+    generate_from_manifest(manifest, output, "graphql-typing-client")
     return output
 
 

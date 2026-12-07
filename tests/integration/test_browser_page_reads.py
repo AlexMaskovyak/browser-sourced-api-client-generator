@@ -20,7 +20,7 @@ from playwright.sync_api import Page
 
 from website_client.discovery_manifest import write_manifest
 from website_client.discovery_manifest.records import Artifact, Manifest, Service
-from website_client.pipeline import generate_bundle
+from website_client.pipeline import generate_from_manifest
 
 if TYPE_CHECKING:
     from docker.terminal_command import Command
@@ -74,7 +74,7 @@ def installed_page_read_client(
     api = Service.create("graphql", "https://example.test/graphql", operations=(document.id,))
     write_manifest(Manifest.create((document,), (api,)), manifest)
     project = root / "generated"
-    generate_bundle(manifest, project, "page-read-client")
+    generate_from_manifest(manifest, project, "page-read-client")
     with pytest.MonkeyPatch.context() as patch:
         patch.syspath_prepend("/work/docker")
         patch.delenv("PYTHONPATH", raising=False)

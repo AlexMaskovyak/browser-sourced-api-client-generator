@@ -11,14 +11,15 @@ from pathlib import Path
 import pytest
 from graphql import build_schema, get_introspection_query, graphql_sync
 
-from tests.support.api_bundles import FIXTURES, graphql_bundle, openapi_bundle
+from tests.support.api_manifests import FIXTURES, graphql_manifest, openapi_manifest
 from website_client import pipeline
 from website_client.browser import BrowserError
-from website_client.bundle_capture import capture_bundle
 from website_client.discovery import Discovery
-from website_client.discovery_manifest import digest, encoded, sha256, write_bundle
-from website_client.normalization import normalize_bundle
-from website_client.pipeline import generate_bundle
+from website_client.discovery_manifest import digest, encoded, sha256, write_manifest
+from website_client.discovery_manifest.records import Kind, Status
+from website_client.manifest_capture import capture_manifest
+from website_client.normalization import normalize_manifest
+from website_client.pipeline import generate_from_manifest
 
 # Allow installed generators to start, but fail a stalled subprocess or pipe.
 PIPELINE_TIMEOUT_SECONDS = 40
@@ -94,10 +95,10 @@ def test_generate_from_manifest_preserves_an_api_with_zero_endpoints(tmp_path: P
         tmp_path: Directory for the source manifest and generated package.
     """
     manifest = tmp_path / "manifest.json"
-    write_bundle(openapi_bundle(paths={}), manifest)
+    write_manifest(openapi_manifest(paths={}), manifest)
     output = tmp_path / "empty-client"
 
-    report = generate_bundle(manifest, output, "empty-client")
+    report = generate_from_manifest(manifest, output, "empty-client")
 
     assert report["generator"] == "openapi-python-client"
     assert report["operations"] == []
@@ -111,39 +112,39 @@ def test_generation_from_only_a_manifest_is_offline_and_records_hashes(tmp_path:
     Args:
         tmp_path: Directory for the source manifest and generated package.
     """
-    source_bundle = graphql_bundle()
+    source_manifest = graphql_manifest()
     manifest = tmp_path / "manifest.json"
-    write_bundle(source_bundle, manifest)
+    write_manifest(source_manifest, manifest)
     output = tmp_path / "client"
 
-    report = generate_bundle(manifest, output, "bundle-client")
+    report = generate_from_manifest(manifest, output, "manifest-client")
 
     generation_report = json.loads((output / "generation.json").read_text())
     delivered_operations = (output / "operations.graphql").read_text()
-    source_schema_id = source_bundle["services"][0]["schemaArtifact"]
-    source_schema = next(item for item in source_bundle["artifacts"] if item["id"] == source_schema_id)
+    source_schema_id = source_manifest.services[0].schema_artifact
+    source_schema = next(item for item in source_manifest.artifacts if item.id == source_schema_id)
     assert generation_report == report
     assert report["operations"] == ["CreateItem", "GetItem"]
-    assert report["lineage"]["inputBundleSha256"] == digest(source_bundle)
+    assert report["lineage"]["inputManifestSha256"] == digest(source_manifest.to_dict())
     assert report["operationsSha256"] == sha256(delivered_operations)
     assert report["lineage"]["sourceSchemaArtifact"]["id"] == source_schema_id
-    assert report["lineage"]["sourceSchemaArtifact"]["sha256"] == source_schema["sha256"]
+    assert report["lineage"]["sourceSchemaArtifact"]["sha256"] == source_schema.sha256
     assert not (output / "exploration.json").exists()
 
 
-def test_generate_cli_reads_normalized_bundle_from_stdin(tmp_path: Path) -> None:
-    """The generate command accepts a normalized bundle on stdin and publishes both REST operations.
+def test_generate_cli_reads_normalized_manifest_from_stdin(tmp_path: Path) -> None:
+    """The generate command accepts a normalized manifest on stdin and publishes both REST operations.
 
     Args:
         tmp_path: Directory for the generated package.
     """
-    normalized_manifest = encoded(normalize_bundle(openapi_bundle()))
+    normalized_manifest = encoded(normalize_manifest(openapi_manifest()).to_dict())
     output = tmp_path / "client"
 
     generate_process = run_generator_cli(
         [
             "generate",
-            "--bundle",
+            "--manifest",
             "-",
             "--name",
             "pipe-client",
@@ -159,19 +160,19 @@ def test_generate_cli_reads_normalized_bundle_from_stdin(tmp_path: Path) -> None
     assert (output / "generation.json").exists()
 
 
-def test_tampered_bundle_does_not_publish_a_client(tmp_path: Path) -> None:
+def test_tampered_manifest_does_not_publish_a_client(tmp_path: Path) -> None:
     """Content that no longer matches its hash prevents generation.
 
     Args:
         tmp_path: Parent of the output directory, which must stay absent.
     """
-    bundle = openapi_bundle()
-    bundle["artifacts"][0]["content"] += "tampered"
+    manifest_json = openapi_manifest().to_dict()
+    manifest_json["artifacts"][0]["content"] += "tampered"
     output = tmp_path / "client"
 
     generate_process = run_generator_cli(
-        ["generate", "--bundle", "-", "--output", str(output)],
-        encoded(bundle),
+        ["generate", "--manifest", "-", "--output", str(output)],
+        encoded(manifest_json),
     )
     assert generate_process.returncode != 0, "Generation accepted a manifest with a mismatched content hash."
     assert not output.exists()
@@ -242,7 +243,7 @@ def test_truncated_producer_output_stops_generation(tmp_path: Path, *, producer_
         producer_exit_code: Nonzero status returned by the interrupted producer.
     """
     # Drop the closing JSON structure to simulate a producer interrupted mid-write.
-    truncated_payload = encoded(openapi_bundle())[:-20]
+    truncated_payload = encoded(openapi_manifest().to_dict())[:-20]
 
     result = run_producer_pipeline(tmp_path, truncated_payload, producer_exit_code)
 
@@ -258,7 +259,7 @@ def test_pipefail_reports_late_producer_failure_but_cannot_undo_generation(tmp_p
         tmp_path: Directory for the valid manifest and generated package.
         producer_exit_code: Nonzero status returned after the producer writes valid JSON.
     """
-    payload = encoded(openapi_bundle())
+    payload = encoded(openapi_manifest().to_dict())
 
     result = run_producer_pipeline(tmp_path, payload, producer_exit_code)
 
@@ -272,7 +273,7 @@ def test_normalize_success_reports_blocked_apis_without_claiming_generation(tmp_
     Args:
         tmp_path: Empty directory used as the command's working directory.
     """
-    manifest = encoded(graphql_bundle(schema=False, operations=False))
+    manifest = encoded(graphql_manifest(schema=False, operations=False).to_dict())
 
     normalize_process = run_generator_cli(["normalize"], manifest, working_directory=tmp_path)
 
@@ -288,11 +289,11 @@ def test_cli_combines_piped_operations_with_a_file_schema(tmp_path: Path) -> Non
         tmp_path: Directory for the manifest containing only the schema.
     """
     source = tmp_path / "registry.json"
-    write_bundle(graphql_bundle(operations=False), source)
+    write_manifest(graphql_manifest(operations=False), source)
 
     normalize_process = run_generator_cli(
         ["normalize", "--input", "-", "--input", str(source)],
-        encoded(graphql_bundle(schema=False)),
+        encoded(graphql_manifest(schema=False).to_dict()),
     )
 
     assert normalize_process.returncode == 0, normalize_process.stderr
@@ -301,23 +302,21 @@ def test_cli_combines_piped_operations_with_a_file_schema(tmp_path: Path) -> Non
     assert service["operationNames"] == ["CreateItem", "GetItem"]
 
 
-def test_normalize_charges_canonical_bytes_before_opening_the_next_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_normalize_charges_canonical_bytes_before_opening_the_next_manifest(tmp_path: Path) -> None:
     """Reject the second input when canonical JSON uses more bytes than the files on disk.
 
     Args:
         tmp_path: Directory for both inputs and the prospective merged manifest.
-        monkeypatch: Sets a small input budget instead of writing large fixture files.
     """
-    manifest = graphql_bundle()
-    compact_json = json.dumps(manifest, separators=(",", ":")).encode("utf-8")
-    canonical_size_bytes = len(encoded(manifest).encode("utf-8"))
+    manifest_json = graphql_manifest().to_dict()
+    compact_json = json.dumps(manifest_json, separators=(",", ":")).encode("utf-8")
+    canonical_size_bytes = len(encoded(manifest_json).encode("utf-8"))
     first_manifest_path, second_manifest_path = tmp_path / "first.json", tmp_path / "second.json"
     first_manifest_path.write_bytes(compact_json)
     second_manifest_path.write_bytes(compact_json)
     # Both files would fit if normalization charged only the compact bytes on disk.
     shared_byte_limit = canonical_size_bytes + len(compact_json) - 1
     assert len(compact_json) * 2 <= shared_byte_limit, "The compact fixtures must fit before canonical formatting."
-    monkeypatch.setattr(pipeline, "MAX_BUNDLE_BYTES", shared_byte_limit)
     output = tmp_path / "merged.json"
     options = argparse.Namespace(
         command="normalize",
@@ -328,7 +327,7 @@ def test_normalize_charges_canonical_bytes_before_opening_the_next_manifest(tmp_
     )
 
     with pytest.raises(BrowserError, match="size limit"):
-        pipeline.run_offline(options)
+        pipeline.run_offline(options, max_manifest_bytes=shared_byte_limit)
 
     assert not output.exists()
 
@@ -356,19 +355,20 @@ def test_discovery_manifest_preserves_schemas_and_frontend_documents_beyond_har(
     discovery.documents[sha256(operations_text)] = operations_text
     discovery.document_declarations[sha256(operations_text)] = {"https://example.test/app.js"}
     files = discovery.files("browser")
-    bundle = capture_bundle(discovery, files)
-    assert {item["name"] for item in bundle["artifacts"]} == set(files)
-    assert any(item["kind"] == "graphql-schema" for item in bundle["artifacts"])
-    service = bundle["services"][0]
-    assert normalize_bundle(bundle)["services"][0]["status"] == "blocked"
-    normalized = normalize_bundle(bundle, bind_operations=[service["id"] + "=operations-0001.graphql"])
-    assert normalized["services"][0]["status"] == "ready"
+    manifest = capture_manifest(discovery, files)
+    assert {item.name for item in manifest.artifacts} == set(files), "Every exported capture file must appear in the manifest."
+    assert any(item.kind is Kind.GRAPHQL_SCHEMA for item in manifest.artifacts), "The GraphQL schema must survive capture."
+    service = manifest.services[0]
+    unassigned = normalize_manifest(manifest)
+    assert unassigned.services[0].status is Status.BLOCKED, "An unassigned operation must leave the service blocked."
+    normalized = normalize_manifest(manifest, bind_operations=[service.id + "=operations-0001.graphql"])
+    assert normalized.services[0].status is Status.READY, "Assigning the operation must make the service ready."
 
 
 def test_browser_sign_in_is_tied_to_an_observed_operation() -> None:
     """A same-origin health request does not associate an unrelated API with a browser session."""
-    from website_client.bundle_capture import capture_manifest, captured_website
     from website_client.discovery_manifest.records import Protocol, Service
+    from website_client.manifest_capture import capture_manifest, captured_website
 
     website = "https://portal.example.test/dashboard"
     service = Service.create(Protocol.OPENAPI, "https://api.example.test")

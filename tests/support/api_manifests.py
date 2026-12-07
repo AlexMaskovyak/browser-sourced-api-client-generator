@@ -5,18 +5,18 @@ from pathlib import Path
 
 from website_client.discovery_manifest import encoded
 from website_client.discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Protocol, Service, Source
-from website_client.discovery_manifest.wire_format import JSONValue, ManifestJSON
+from website_client.discovery_manifest.wire_format import JSONValue
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 
-def graphql_bundle(
+def graphql_manifest(
     endpoint: str = "https://example.test/graphql",
     *,
     schema: bool = True,
     operations: bool = True,
     fixtures: Path = FIXTURES,
-) -> ManifestJSON:
+) -> Manifest:
     """Return a manifest for one GraphQL service and the requested documents.
 
     Args:
@@ -26,16 +26,9 @@ def graphql_bundle(
         fixtures: Directory containing the schema and operation files.
 
     Returns:
-        A serialized discovery manifest. "services" contains
-        one service dictionary with "protocol": "graphql", the canonical
-        "endpoint" URL and "confidence": "external". "artifacts" is a list
-        containing the selected "graphql-schema" and "graphql-operations"
-        document dictionaries in that order.
-
-        The service's "schemaArtifact" is the schema document's ID string
-        or None. "operationArtifacts" is a one-item list of operation document
-        IDs when operations are included, or an empty list. When both documents
-        are excluded, "artifacts" is empty and the service is still present.
+        A discovery manifest with one external GraphQL service. The service
+        references the schema and operation documents by ID when included.
+        When both documents are excluded, the service is still present.
     """
     schema_document = (
         Artifact.create(
@@ -61,15 +54,15 @@ def graphql_bundle(
     schema_id = schema_document.id if schema_document is not None else None
     operation_ids = (operations_document.id,) if operations_document is not None else ()
     service = Service.create(Protocol.GRAPHQL, endpoint, schema=schema_id, operations=operation_ids)
-    return Manifest.create(artifacts, (service,)).to_dict()
+    return Manifest.create(artifacts, (service,))
 
 
-def openapi_bundle(
+def openapi_manifest(
     *,
     inferred: bool = False,
     paths: dict[str, JSONValue] | None = None,
     fixtures: Path = FIXTURES,
-) -> ManifestJSON:
+) -> Manifest:
     """Return a manifest for one OpenAPI service and its sample definition.
 
     Args:
@@ -79,14 +72,9 @@ def openapi_bundle(
         fixtures: Directory containing the OpenAPI definition.
 
     Returns:
-        A serialized discovery manifest. "artifacts" contains
-        one "openapi" document dictionary whose "content" is the definition's
-        JSON text, with the supplied paths if any. "services" contains one
-        service with "protocol": "openapi", "endpoint": "https://example.test/",
-        "schemaArtifact" set to the document's ID string, and an empty
-        "operationArtifacts" list. The service's "confidence" and the document's
-        "provenance" field's "source" are "inferred" when inferred is true and
-        "external" otherwise.
+        A discovery manifest with one OpenAPI service and its definition.
+        When inferred is true, the service confidence and definition source
+        are both inferred. Otherwise, both are external.
     """
     spec = json.loads((fixtures / "openapi.json").read_text())
     if paths is not None:
@@ -105,4 +93,4 @@ def openapi_bundle(
         schema=schema_document.id,
         confidence=Confidence.INFERRED if inferred else Confidence.EXTERNAL,
     )
-    return Manifest.create((schema_document,), (service,)).to_dict()
+    return Manifest.create((schema_document,), (service,))

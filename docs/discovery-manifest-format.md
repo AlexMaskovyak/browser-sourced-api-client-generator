@@ -17,7 +17,7 @@ Run either offline import example to see how its definitions become a client. [I
 ## Version 1 fields
 
 The normative structural schema ships with the package at
-[`discovery-bundle-v1.schema.json`](../src/website_client/schemas/discovery-bundle-v1.schema.json).
+[`discovery-manifest-v1.schema.json`](../src/website_client/schemas/discovery-manifest-v1.schema.json).
 Consumers also check hashes, references, dependency cycles, byte limits and API
 definition validity. Unknown versions and additional fields are rejected.
 
@@ -30,7 +30,7 @@ definition validity. Unknown versions and additional fields are rejected.
 | `createdAt` | ISO 8601 timestamp including timezone. |
 | `artifacts` | Complete UTF-8 content, kind, identity, hash and provenance. |
 | `services` | API endpoint, protocol and explicitly associated artifact IDs. |
-| `sourceBundles` | Parent manifest digests, producer identities and capture times. |
+| `sourceBundles` | Source manifests, with each input's SHA-256 digest, producer and creation time. |
 | `normalization` | Policy version, unassigned contract artifacts and limitations. |
 
 Each stored document is called an `artifact` in the exchange format. It has

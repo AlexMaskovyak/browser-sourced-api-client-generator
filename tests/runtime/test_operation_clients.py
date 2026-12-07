@@ -12,13 +12,13 @@ import pytest
 
 from website_client.discovery_manifest import write_manifest
 from website_client.discovery_manifest.records import Artifact, Manifest, Service
-from website_client.pipeline import generate_bundle
+from website_client.pipeline import generate_from_manifest
 
 DOC = (Path(__file__).resolve().parents[1] / "fixtures/captured-operations.graphql").read_text()
 
 
 def manifest(tmp_path: Path, text: str = DOC, *, observed: bool = False) -> Path:
-    """Write an operation-only bundle and return the path to its manifest JSON.
+    """Write an operation-only manifest and return the path to its manifest JSON.
 
     Args:
         tmp_path: Temporary directory in which to save the manifest.
@@ -107,10 +107,15 @@ def assert_read_variables_and_write_guards(client, captured_requests):
     assert len(captured_requests) == 2
 
 
-def test_generated_methods_send_exact_requests_and_guard_mutations(tmp_path, monkeypatch):
-    """Generated methods preserve variables, require write opt-in, and expose matching CLI help and confirmation."""
+def test_generated_methods_send_exact_requests_and_guard_mutations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Generated methods preserve variables and require write confirmation.
+
+    Args:
+        tmp_path: Temporary directory for the manifest and generated projects.
+        monkeypatch: Adds the generated package to the Python import path.
+    """
     output = tmp_path / "client"
-    report = generate_bundle(manifest(tmp_path, observed=True), output, "captured-client")
+    report = generate_from_manifest(manifest(tmp_path, observed=True), output, "captured-client")
 
     assert report["generationMode"] == "operation-documents"
     assert report["schemaValidated"] is False
@@ -145,7 +150,7 @@ def test_generated_clients_reject_the_live_tab_override(tmp_path: Path, monkeypa
     """
     output = tmp_path / "client"
     source = manifest(tmp_path, "query ListRecords { records { id } }")
-    generate_bundle(source, output, "record-client")
+    generate_from_manifest(source, output, "record-client")
     monkeypatch.syspath_prepend(str(output))
     module = importlib.import_module("record_client.client")
 
@@ -220,7 +225,7 @@ def test_get_requests_preserve_variables_and_do_not_follow_redirects(tmp_path: P
     data["artifacts"] = [replacement_document if item["id"] == report["id"] else item for item in data["artifacts"]]
     source.write_text(json.dumps(data))
     output = tmp_path / "get-client"
-    generate_bundle(source, output, "observed-get")
+    generate_from_manifest(source, output, "observed-get")
     monkeypatch.syspath_prepend(str(output))
     Client = importlib.import_module("observed_get.client").Client
     captured_requests = []
@@ -241,10 +246,15 @@ def test_get_requests_preserve_variables_and_do_not_follow_redirects(tmp_path: P
     assert captured_requests[0].url.params["operationName"] == "Find"
 
 
-def test_partial_graphql_errors_fail_without_retry_or_server_message_leaks(tmp_path, monkeypatch):
-    """Partial GraphQL errors fail once without leaking server text, and CLI null inputs fail validation."""
+def test_partial_graphql_errors_fail_without_retry_or_server_message_leaks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Partial GraphQL errors fail once without leaking server text. The CLI rejects null inputs.
+
+    Args:
+        tmp_path: Temporary directory for the manifest and generated projects.
+        monkeypatch: Adds the generated package to the Python import path.
+    """
     output = tmp_path / "error-client"
-    generate_bundle(manifest(tmp_path), output, "failed-operation")
+    generate_from_manifest(manifest(tmp_path), output, "failed-operation")
     monkeypatch.syspath_prepend(str(output))
     Client = importlib.import_module("failed_operation.client").Client
     captured_requests = []
@@ -312,16 +322,20 @@ def test_cli_failure_reports_safe_http_status_and_browser_reason(capsys):
     assert "redirects are blocked" in browser_failure_output
 
 
-def test_generation_documents_public_methods_and_repeats_exactly(tmp_path):
-    """Repeated generation yields identical files with documented client methods, inputs, and write behavior."""
+def test_generation_documents_public_methods_and_repeats_exactly(tmp_path: Path) -> None:
+    """Repeated generation produces identical files and documents the client methods.
+
+    Args:
+        tmp_path: Temporary directory for the manifest and generated projects.
+    """
     import ast
 
     source = manifest(tmp_path)
     first_output = tmp_path / "first"
     second_output = tmp_path / "second"
 
-    generate_bundle(source, first_output, "documented-client")
-    generate_bundle(source, second_output, "documented-client")
+    generate_from_manifest(source, first_output, "documented-client")
+    generate_from_manifest(source, second_output, "documented-client")
 
     assert generated_files(first_output) == generated_files(second_output)
 

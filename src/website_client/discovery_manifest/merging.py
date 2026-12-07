@@ -6,10 +6,10 @@ from datetime import datetime, timezone
 from typing import TypeVar
 
 from ..browser import BrowserError
-from .model import MAX_BUNDLE_BYTES, digest, encoded
-from .records import DEFAULT_PRODUCER, Artifact, Confidence, Manifest, Producer, Service, SourceBundle
+from .model import MAX_MANIFEST_BYTES, digest, encoded
+from .records import DEFAULT_PRODUCER, Artifact, Confidence, Manifest, Producer, Service, SourceManifest
 
-MAX_MERGE_BUNDLES = 20
+MAX_MERGE_MANIFESTS = 20
 Item = TypeVar("Item", bound=Hashable)
 
 
@@ -152,10 +152,10 @@ def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:
 
     artifacts: dict[str, Artifact] = {}
     services: dict[str, Service] = {}
-    sources: tuple[SourceBundle, ...] = ()
+    sources: tuple[SourceManifest, ...] = ()
     for manifest in manifests:
-        parent = SourceBundle(digest(manifest.to_dict()), manifest.producer, manifest.created_at)
-        sources = unique(sources + (manifest.source_bundles or ()) + (parent,))
+        parent = SourceManifest(digest(manifest.to_dict()), manifest.producer, manifest.created_at)
+        sources = unique(sources + (manifest.source_manifests or ()) + (parent,))
         for item in manifest.artifacts:
             prior = artifacts.get(item.id)
             artifacts[item.id] = merge_artifact(prior, item) if prior is not None else item
@@ -170,32 +170,32 @@ def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:
         tuple(services.values()),
         _merge_producer(),
         created_at=latest,
-        source_bundles=sources,
+        source_manifests=sources,
     )
 
 
 def _validate_merge_budget(
-    bundles: Collection[object],
+    manifests: Collection[object],
     *,
     combined_input_bytes: int = 0,
-    max_bundle_count: int = MAX_MERGE_BUNDLES,
-    max_bundle_bytes: int = MAX_BUNDLE_BYTES,
+    max_manifest_count: int = MAX_MERGE_MANIFESTS,
+    max_manifest_bytes: int = MAX_MANIFEST_BYTES,
 ) -> None:
     """Reject empty merges and keep input count and size within their limits.
 
     Args:
-        bundles: Input manifests. Only their count is inspected.
+        manifests: Input manifests. Only their count is inspected.
         combined_input_bytes: Total UTF-8 bytes of the canonical input JSON.
             Omit to check the count before encoding the input.
-        max_bundle_count: Maximum number of input manifests.
-        max_bundle_bytes: Maximum combined bytes in canonical input JSON.
+        max_manifest_count: Maximum number of input manifests.
+        max_manifest_bytes: Maximum combined bytes in canonical input JSON.
 
     Raises:
         BrowserError: No manifests were supplied or a merge limit was exceeded.
     """
-    if not bundles or len(bundles) > max_bundle_count or combined_input_bytes > max_bundle_bytes:
-        max_bundle_mebibytes = max_bundle_bytes // (1024 * 1024)
-        raise BrowserError(f"Merge at most {max_bundle_count} bundles totaling at most {max_bundle_mebibytes} MiB.")
+    if not manifests or len(manifests) > max_manifest_count or combined_input_bytes > max_manifest_bytes:
+        max_manifest_mebibytes = max_manifest_bytes // (1024 * 1024)
+        raise BrowserError(f"Merge at most {max_manifest_count} manifests totaling at most {max_manifest_mebibytes} MiB.")
 
 
 def _merge_producer(*, version: str = DEFAULT_PRODUCER.version) -> Producer:

@@ -325,13 +325,13 @@ definitions. The sanitized `capture.har` is not a lossless backup of the input.
 | `--max-actions` | Exploratory | Cap attempted control actions | 60 | 1–500. |
 | `--max-depth` | Exploratory | Cap link depth from the starting page | 3 | 0–10. |
 | `--explore-seconds` | Exploratory | Cap the walk before schema probing | 120 seconds | 1–1,800 seconds. |
-| `--emit-manifest` | All | Emit one complete manifest on stdout for piping | Off | Still saves `manifest.json` to disk. `--emit-bundle` is an alias. |
+| `--emit-manifest` | All | Emit one complete manifest on stdout for piping | Off | Still saves `manifest.json` to disk. |
 
 ### Discovery outputs
 
 | File | When it appears | What it contains and how to use it |
 | --- | --- | --- |
-| `manifest.json` | Successful discovery | Self-contained bundle with definitions, reports, API associations and content hashes. Use it for normalization and generation. |
+| `manifest.json` | Successful discovery | Self-contained discovery manifest with definitions, reports, API associations and content hashes. Use it for normalization and generation. |
 | `discovery.json` | Successful discovery | Observed routes, methods, named GraphQL operations, files, conflicts and coverage gaps. Check it before relying on a definition. |
 | `capture.har` | Successful discovery | Sanitized traffic for inspection. Credentials, headers, cookies, payload and query values are removed or redacted. |
 | `openapi-inferred-*.json` | Eligible HTTP routes observed | OpenAPI 3.1 inferred from routes and sample shapes. Review paths, parameters and body/response shapes before generating. |

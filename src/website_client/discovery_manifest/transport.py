@@ -8,11 +8,11 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from ..browser import BrowserError
-from .model import MAX_BUNDLE_BYTES, encoded
+from .model import MAX_MANIFEST_BYTES, encoded
 from .records import Manifest
 
 
-def read_text(source: str | PathLike[str], limit: int = MAX_BUNDLE_BYTES) -> str:
+def read_text(source: str | PathLike[str], limit: int = MAX_MANIFEST_BYTES) -> str:
     """Read a bounded UTF-8 input.
 
     Args:
@@ -46,7 +46,7 @@ def read_text(source: str | PathLike[str], limit: int = MAX_BUNDLE_BYTES) -> str
         raise BrowserError("Input could not be read. Supply a UTF-8 file, a manifest directory, or '-'.") from None
 
 
-def read_manifest(source: str | PathLike[str], limit: int = MAX_BUNDLE_BYTES) -> Manifest:
+def read_manifest(source: str | PathLike[str], limit: int = MAX_MANIFEST_BYTES) -> Manifest:
     """Parse and validate a discovery manifest from JSON.
 
     Args:
@@ -70,23 +70,8 @@ def read_manifest(source: str | PathLike[str], limit: int = MAX_BUNDLE_BYTES) ->
     except BrowserError:
         raise
     except Exception:
-        raise BrowserError("Supply a valid JSON discovery bundle.") from None
+        raise BrowserError("Supply a valid JSON discovery manifest.") from None
     return Manifest.from_dict(value)
-
-
-def read_bundle(source: str | PathLike[str], limit: int = MAX_BUNDLE_BYTES) -> dict[str, Any]:
-    """Return a validated manifest as a JSON-compatible dictionary for legacy callers.
-
-    Args:
-        source: Input path, directory containing `manifest.json`, or `-` for stdin.
-        limit: Maximum encoded size of the input in bytes.
-
-    Returns:
-        The validated manifest as a dictionary using the public JSON fields.
-        `services` lists API records, and `artifacts` lists stored documents such
-        as definitions and reports. Either list can be empty.
-    """
-    return read_manifest(source, limit).to_dict()
 
 
 def reject_constant(_value: str) -> NoReturn:
@@ -120,16 +105,6 @@ def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def write_bundle(value: object, output: str | PathLike[str] = "-") -> None:
-    """Validate manifest data from a legacy caller, then write canonical JSON.
-
-    Args:
-        value: JSON-compatible data to validate as a versioned manifest.
-        output: New private file path or `-` for stdout.
-    """
-    write_manifest(Manifest.from_dict(value), output)
-
-
 def write_manifest(manifest: Manifest, output: str | PathLike[str] = "-") -> None:
     """Write canonical JSON to stdout or create a new private file.
 
@@ -151,4 +126,4 @@ def write_manifest(manifest: Manifest, output: str | PathLike[str] = "-") -> Non
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             stream.write(text)
     except Exception:
-        raise BrowserError("Bundle output must be a new file in an existing directory.") from None
+        raise BrowserError("Manifest output must be a new file in an existing directory.") from None

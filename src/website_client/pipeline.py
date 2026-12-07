@@ -12,8 +12,8 @@ from typing import Any
 from .browser import BrowserError
 from .definitions import MAX_API_DOCUMENT_BYTES, graphql_schema, openapi_document
 from .discovery_manifest import digest, encoded, endpoint_url, merge_manifests, read_manifest, read_text, write_manifest
-from .discovery_manifest.merging import MAX_MERGE_BUNDLES
-from .discovery_manifest.model import MAX_BUNDLE_BYTES
+from .discovery_manifest.merging import MAX_MERGE_MANIFESTS
+from .discovery_manifest.model import MAX_MANIFEST_BYTES
 from .discovery_manifest.records import Artifact, Kind, Manifest, Producer, Protocol, Service, Source
 from .normalization import normalize_manifest, select_service
 
@@ -28,13 +28,11 @@ def add_commands(
     Args:
         commands: Top-level subcommands to add `import` and `normalize` to.
         generate_command: Existing `generate` parser to add service selection to.
-        definition: Mutually exclusive generation inputs, including the new `--manifest`.
+        definition: Mutually exclusive generation inputs, including `--manifest`.
     """
     definition.add_argument(
         "--manifest",
-        "--bundle",
-        dest="bundle",
-        help="Discovery manifest JSON file, directory containing manifest.json, or '-' for stdin. --bundle is an alias.",
+        help="Discovery manifest JSON file, directory containing manifest.json, or '-' for stdin.",
     )
     generate_command.add_argument("--service", help="Service ID when more than one API is generation-ready.")
     generate_command.add_argument(
@@ -206,12 +204,19 @@ def import_definition(options: argparse.Namespace) -> Manifest:
     )
 
 
-def run_offline(options: argparse.Namespace) -> None:
+def run_offline(
+    options: argparse.Namespace,
+    *,
+    max_manifest_count: int = MAX_MERGE_MANIFESTS,
+    max_manifest_bytes: int = MAX_MANIFEST_BYTES,
+) -> None:
     """Run `import` or `normalize` and write one manifest to the requested destination.
 
     Args:
         options: Parsed command, inputs and destination. A destination of `-`
             writes JSON to stdout. Normalization prints service statuses to stderr.
+        max_manifest_count: Maximum number of inputs to normalize at once.
+        max_manifest_bytes: Maximum combined bytes in canonical manifest JSON.
 
     Raises:
         BrowserError: An input is invalid, exceeds a limit or cannot be combined.
@@ -222,13 +227,13 @@ def run_offline(options: argparse.Namespace) -> None:
         return
 
     manifest_paths = options.input or ["-"]
-    if len(manifest_paths) > MAX_MERGE_BUNDLES:
-        raise BrowserError("Merge at most 20 bundles totaling at most 64 MiB.")
+    if len(manifest_paths) > max_manifest_count:
+        raise BrowserError(f"Merge at most {max_manifest_count} manifests.")
     if manifest_paths.count("-") > 1:
-        raise BrowserError("Only one bundle input can use stdin.")
+        raise BrowserError("Only one manifest input can use stdin.")
 
     manifests = []
-    remaining_input_bytes = MAX_BUNDLE_BYTES
+    remaining_input_bytes = max_manifest_bytes
     for path in manifest_paths:
         manifest = read_manifest(path, limit=remaining_input_bytes)
         # The merger counts the canonical UTF-8 form. Debit that size before
@@ -269,7 +274,7 @@ def artifact_reference(document: Artifact) -> dict[str, object]:
     }
 
 
-def generate_bundle(source: str | Path, output: str | Path, name: str, identifier: str | None = None, allow_inferred: bool = False) -> dict[str, Any]:
+def generate_from_manifest(source: str | Path, output: str | Path, name: str, identifier: str | None = None, allow_inferred: bool = False) -> dict[str, Any]:
     """Normalize saved inputs, select one service and dispatch its SDK backend.
 
     Without a GraphQL schema, compile captured operation documents directly. With
@@ -277,7 +282,7 @@ def generate_bundle(source: str | Path, output: str | Path, name: str, identifie
     generation report; refuse unusable or ambiguous services before publication.
 
     Args:
-        source: Manifest file or standard input when set to '-'.
+        source: Manifest file, directory containing manifest.json, or '-' for stdin.
         output: New directory where the generated package is published.
         name: Distribution and installed command name.
         identifier: Service ID when the manifest contains multiple APIs.
@@ -294,11 +299,11 @@ def generate_bundle(source: str | Path, output: str | Path, name: str, identifie
           as strings and can be empty. `liveVerified` is False because generation
           does not test the live service.
         - `lineage`: Dictionary identifying the manifest evidence. The strings
-          `inputBundleSha256` and `normalizedBundleSha256` are hexadecimal hashes of
+          `inputManifestSha256` and `normalizedManifestSha256` are hexadecimal hashes of
           the manifest's canonical JSON before and after normalization.
-          `bundleHashFormat` is the string `website-client-canonical-json-v1`.
+          `manifestHashFormat` is the string `website-client-canonical-json-v1`.
           `producer` has the original manifest's producer `name` and `version`
-          strings. `sourceBundles` lists upstream manifests recorded by
+          strings. `sourceManifests` lists source manifests recorded by
           normalization, each with a `sha256` string, a `producer` dictionary
           and a `createdAt` timestamp string.
 
@@ -334,11 +339,11 @@ def generate_bundle(source: str | Path, output: str | Path, name: str, identifie
     if normalized.normalization is None:
         raise BrowserError("Selected manifest has no normalization result.")
     lineage = {
-        "inputBundleSha256": digest(original.to_dict()),
-        "normalizedBundleSha256": digest(normalized.to_dict()),
+        "inputManifestSha256": digest(original.to_dict()),
+        "normalizedManifestSha256": digest(normalized.to_dict()),
         "producer": original.producer.to_dict(),
-        "sourceBundles": [item.to_dict() for item in normalized.source_bundles or ()],
-        "bundleHashFormat": "website-client-canonical-json-v1",
+        "sourceManifests": [item.to_dict() for item in normalized.source_manifests or ()],
+        "manifestHashFormat": "website-client-canonical-json-v1",
         "service": {
             "id": target.id,
             "protocol": target.protocol.value,
@@ -362,7 +367,7 @@ def generate_bundle(source: str | Path, output: str | Path, name: str, identifie
         return generate_operation_client(original, target, output, name, lineage)
     if schema is None:
         raise BrowserError("Selected API has no usable HTTP definition.")
-    from .bundle_capture import captured_website
+    from .manifest_capture import captured_website
 
     if target.protocol is Protocol.OPENAPI:
         from .generation import generate_openapi_client

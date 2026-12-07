@@ -4,11 +4,11 @@ import json
 import re
 from pathlib import Path
 
-from tests.support.api_bundles import graphql_bundle
-from website_client.bundle_capture import capture_bundle
+from tests.support.api_manifests import graphql_manifest
 from website_client.discovery import Discovery
-from website_client.discovery_manifest import write_bundle
-from website_client.pipeline import generate_bundle
+from website_client.discovery_manifest import write_manifest
+from website_client.manifest_capture import capture_manifest
+from website_client.pipeline import generate_from_manifest
 
 
 def test_captured_graphql_readme_starts_with_saved_session(tmp_path: Path) -> None:
@@ -31,10 +31,10 @@ def test_captured_graphql_readme_starts_with_saved_session(tmp_path: Path) -> No
         }
     )
     manifest = tmp_path / "manifest.json"
-    write_bundle(capture_bundle(discovery, discovery.files("browser", sign_in_url=website)), manifest)
+    write_manifest(capture_manifest(discovery, discovery.files("browser", sign_in_url=website)), manifest)
     output = tmp_path / "generated"
 
-    generate_bundle(manifest, output, "records-client")
+    generate_from_manifest(manifest, output, "records-client")
 
     readme = (output / "README.md").read_text()
     _, first_workflow, *other_sections = re.split(r"(?m)(?=^## )", readme)
@@ -55,10 +55,10 @@ def test_imported_graphql_readme_requires_an_explicit_endpoint(tmp_path: Path) -
         tmp_path: Temporary directory for the API manifest and generated project.
     """
     manifest = tmp_path / "manifest.json"
-    write_bundle(graphql_bundle(schema=False), manifest)
+    write_manifest(graphql_manifest(schema=False), manifest)
     output = tmp_path / "generated"
 
-    generate_bundle(manifest, output, "imported-client")
+    generate_from_manifest(manifest, output, "imported-client")
 
     readme = (output / "README.md").read_text()
     assert "`--url`" in readme
@@ -88,9 +88,9 @@ def test_single_word_capture_command_defaults_to_saved_session(tmp_path: Path) -
     manifest = tmp_path / "manifest.json"
     report = discovery.files("browser", sign_in_url="https://portal.example.test/dashboard?ticket=transient")
     assert json.loads(report["discovery.json"])["website"] == "https://portal.example.test/dashboard"
-    write_bundle(capture_bundle(discovery, report), manifest)
+    write_manifest(capture_manifest(discovery, report), manifest)
     output = tmp_path / "generated"
-    generate_bundle(manifest, output, "single-word")
+    generate_from_manifest(manifest, output, "single-word")
     command = [sys.executable, "-c", "from single_word.public_cli import entrypoint; entrypoint()"]
     environment = {**os.environ, "WEBSITE_CLIENT_PROFILE": str(tmp_path / "absent")}
     help_result = subprocess.run(command + ["--help"], cwd=output, capture_output=True, text=True, env=environment, timeout=15)

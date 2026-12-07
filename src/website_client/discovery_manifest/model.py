@@ -2,12 +2,12 @@
 
 from urllib.parse import urlsplit, urlunsplit
 
-from .wire_format import FORMAT, MAX_ARTIFACT_BYTES, MAX_BUNDLE_BYTES, PRODUCER, SCHEMA_PATH, VERSION, ManifestJSON, encoded, endpoint_url, sha256
+from .wire_format import FORMAT, MAX_ARTIFACT_BYTES, MAX_MANIFEST_BYTES, PRODUCER, SCHEMA_PATH, VERSION, ManifestJSON, encoded, endpoint_url, sha256
 
 __all__ = [
     "FORMAT",
     "MAX_ARTIFACT_BYTES",
-    "MAX_BUNDLE_BYTES",
+    "MAX_MANIFEST_BYTES",
     "PRODUCER",
     "SCHEMA_PATH",
     "VERSION",
@@ -19,13 +19,13 @@ __all__ = [
 ]
 
 
-def digest(bundle: ManifestJSON) -> str:
+def digest(manifest: ManifestJSON) -> str:
     """Return the SHA-256 digest of a source manifest's canonical JSON.
 
     Args:
-        bundle: A version 1 manifest dictionary, such as the result of Manifest.to_dict().
+        manifest: A version 1 manifest dictionary, such as the result of Manifest.to_dict().
     """
-    return sha256(encoded(bundle))
+    return sha256(encoded(manifest))
 
 
 def observed_endpoint(url: str) -> str:

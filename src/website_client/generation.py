@@ -291,7 +291,7 @@ def generate_openapi_client(
         source: Validated OpenAPI document text.
         website: Recorded page that opens for sign-in.
         api_base_url: Recorded API base address used for reads.
-        lineage: Evidence linking this output to its source bundle.
+        lineage: Evidence linking this output to its source manifest.
         linked_page: Optional path for the separate linked-page reader.
     """
     output = new_output(output)
@@ -597,7 +597,7 @@ def generate(
 
     Read local OpenAPI or GraphQL definitions, invoke the selected backend in private
     staging and add shared runtime files. Existing output is never overwritten.
-    Operation-only generation is dispatched separately by pipeline.generate_bundle.
+    Operation-only generation is dispatched separately by pipeline.generate_from_manifest.
 
     Args:
         output: New directory where the finished package is published.
@@ -605,7 +605,7 @@ def generate(
         openapi: File containing an OpenAPI specification.
         schema: File containing a GraphQL schema.
         operations: File containing the selected GraphQL operations.
-        lineage: Evidence linking the output to its source bundle.
+        lineage: Evidence linking the output to its source manifest.
         website: Recorded sign-in page, if available.
         api_endpoint: Recorded API address used after sign-in.
         observed_request_styles: HTTP conventions observed for named operations.

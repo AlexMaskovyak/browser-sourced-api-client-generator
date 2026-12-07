@@ -1,5 +1,6 @@
 """Normalize validated records, retaining the version 1 JSON command interface."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from graphql import GraphQLError, build_schema, parse, print_ast, validate
@@ -7,7 +8,7 @@ from graphql import GraphQLError, build_schema, parse, print_ast, validate
 from .browser import BrowserError
 from .definitions import MAX_API_DOCUMENT_BYTES, graphql_schema, openapi_document, openapi_operations
 from .discovery_manifest import digest, encoded
-from .discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Normalization, Protocol, Service, Source, SourceBundle, Stage, Status
+from .discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Normalization, Protocol, Service, Source, SourceManifest, Stage, Status
 from .operation_contracts import MAX_DOCUMENT_TOKENS, compile_operations
 
 
@@ -220,17 +221,26 @@ def unassigned_documents(artifacts: ArtifactIndex, services: tuple[Service, ...]
     )
 
 
-def normalize_manifest(manifest: Manifest, *, bind_schema=(), bind_operations=()) -> Manifest:
+def normalize_manifest(manifest: Manifest, *, bind_schema: Iterable[str] = (), bind_operations: Iterable[str] = ()) -> Manifest:
     """Return a validated, normalized manifest without contacting the website.
 
     Preserve original source hashes, apply explicit assignments, normalize each
     service independently and report unused contracts. Readiness permits generation;
-    it does not establish live compatibility or complete website coverage."""
+    it does not establish live compatibility or complete website coverage.
+
+    Args:
+        manifest: Previously validated discovery or normalized manifest.
+        bind_schema: Explicit schema assignments as SERVICE_ID=ARTIFACT_ID_OR_NAME strings.
+        bind_operations: Explicit GraphQL operation assignments in the same format.
+
+    Returns:
+        A normalized manifest with per-service statuses, source manifests and
+        the IDs of unassigned documents. The input is unchanged."""
     if type(manifest) is not Manifest:
         raise BrowserError("Normalize requires a validated Manifest record.")
-    sources = manifest.source_bundles
+    sources = manifest.source_manifests
     if manifest.stage is Stage.DISCOVERY:
-        source = SourceBundle(digest(manifest.to_dict()), manifest.producer, manifest.created_at)
+        source = SourceManifest(digest(manifest.to_dict()), manifest.producer, manifest.created_at)
         sources = sources or ()
         if source not in sources:
             sources += (source,)
@@ -242,7 +252,7 @@ def normalize_manifest(manifest: Manifest, *, bind_schema=(), bind_operations=()
     return replace(
         manifest,
         stage=Stage.NORMALIZED,
-        source_bundles=sources,
+        source_manifests=sources,
         artifacts=tuple(artifacts.items.values()),
         services=services,
         normalization=Normalization(
@@ -254,15 +264,6 @@ def normalize_manifest(manifest: Manifest, *, bind_schema=(), bind_operations=()
             ),
         ),
     )
-
-
-def normalize_bundle(value, *, bind_schema=(), bind_operations=()):
-    """JSON compatibility boundary for existing producers and command pipelines."""
-    return normalize_manifest(
-        Manifest.from_dict(value),
-        bind_schema=bind_schema,
-        bind_operations=bind_operations,
-    ).to_dict()
 
 
 def select_service(manifest: Manifest, identifier=None, *, allow_inferred=False) -> Service:
@@ -288,12 +289,3 @@ def select_service(manifest: Manifest, identifier=None, *, allow_inferred=False)
     if target.status is Status.REVIEW_REQUIRED and not allow_inferred:
         raise BrowserError("Review inferred definitions, then use --allow-inferred to generate them.")
     return target
-
-
-def choose_service(bundle, identifier=None, *, allow_inferred=False):
-    """Compatibility adapter for callers supplying manifest JSON."""
-    return select_service(
-        Manifest.from_dict(bundle),
-        identifier,
-        allow_inferred=allow_inferred,
-    ).to_dict()
