@@ -47,6 +47,12 @@ for browser-captured REST and GraphQL operations. Follow
   checking the server before any retry. A documented download may make a
   separate request for the selected file.
 
+## Keep schema discovery working when header storage fills
+
+1. Replay synthetic browser request events to reproduce two failures. A late GraphQL request should be found after headerless requests from many origins and after the observer has stored headers for the maximum number of origins.
+2. Keep candidate recognition independent of the in-memory session-header store in the discovery observer. Store allowed headers only for their own origin, and preserve the request filters, candidate limits and probe limits. If the store is full, a new origin can still supply a candidate. A probe may be rejected if the origin requires headers the observer could not retain.
+3. Verify both regressions, existing observer and probe behavior, contributor standards and the full Docker suite before submitting for review. The change is complete when both late requests supply a candidate, headerless requests consume no slots, and headers remain bounded and origin-scoped. Keep each observer test focused on one action, with separate setup and assertions that identify whether discovery or header storage failed.
+
 ## Lessons that affect implementation
 
 - The login page and API can have different origins. An origin is a URL's
@@ -106,3 +112,10 @@ for browser-captured REST and GraphQL operations. Follow
    standards checker and full relevant Docker suite, and report live service
    evidence separately from fixture results. Include tested commits and
    remaining limits in the review or handoff.
+
+## Verify generation when a saved API definition is invalid
+
+1. Import a synthetic HTTP archive that records a named GraphQL query on an API host but has no response. Discovery supplies the operation document and its endpoint. The archive uses a reserved `.test` address.
+2. Save a manifest that combines this discovery evidence with an inferred OpenAPI definition that omits a required path parameter. Normalization checks each service independently. Generation selects a usable service and publishes a package with a report that identifies the selected service and blocked services.
+3. Check that the GraphQL package includes the recorded query and that the report names its endpoint and the blocked REST service. With only the invalid REST definition, check that generation exits with status 1, leaves the manifest intact, and creates no package.
+4. Combine a published OpenAPI definition with a GraphQL query that selects a field absent from its schema. Check that generation selects the REST service, publishes its operations and definition, and reports the GraphQL service as blocked. Run both blocked-only cases and verify exit status 1, an unchanged input, and no published package. Run the manifest recovery tests, contributor standards check, and complete Docker suite before handoff.
