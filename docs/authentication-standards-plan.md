@@ -25,7 +25,9 @@ after a temporary launch failure starts a fresh session.
    limited to annotations or documentation. Compare return values with the
    browser's actual results and the caller's use. Document the order and meaning
    of returned items, empty results, and boolean decisions. Preserve return
-   shapes, runtime defaults, exception behavior and session ownership.
+   shapes, runtime defaults, exception behavior and session ownership. Check
+   that the CLI reads the document URL and anchor list in order and passes
+   URL strings to the existing page-link selector.
 2. Read the authentication tests against those entry points. Give fixtures and
    helpers accurate types, and separate the action from assertions where it
    clarifies the failed expectation. Run `poetry run pytest tests/authentication`

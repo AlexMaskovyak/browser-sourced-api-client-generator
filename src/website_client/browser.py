@@ -198,8 +198,8 @@ def find_browser(name: str, explicit: str | os.PathLike[str] | None = None) -> s
         `executable_path` argument.
 
     Raises:
-        BrowserError: The browser name is unsupported or the executable cannot
-            be used.
+        BrowserError: Automatic lookup does not support the browser name, finds
+            no executable, or the explicit executable path cannot be used.
     """
     if explicit:
         path = Path(explicit).expanduser()
