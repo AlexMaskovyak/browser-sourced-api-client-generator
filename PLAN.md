@@ -109,15 +109,6 @@ for browser-captured REST and GraphQL operations. Follow
 
 ## Verify generation when a saved REST definition is invalid
 
-1. Import a synthetic HTTP archive that records a named GraphQL query on an API
-   host but has no response. Discovery supplies the operation document and its
-   endpoint. The archive uses a reserved `.test` address.
-2. Save a manifest that combines this discovery evidence with an inferred OpenAPI
-   definition that omits a required path parameter. Normalization checks each
-   service independently. Generation selects a usable service and publishes a
-   package with a report that identifies the selected service and blocked services.
-3. Check that the GraphQL package includes the recorded query and that the report
-   names its endpoint and the blocked REST service. With only the invalid REST
-   definition, check that generation exits with status 1, leaves the manifest
-   intact, and creates no package. Run the manifest recovery tests, contributor
-   standards check, and complete Docker suite before handoff.
+1. Import a synthetic HTTP archive that records a named GraphQL query on an API host but has no response. Discovery supplies the operation document and its endpoint. The archive uses a reserved `.test` address.
+2. Save a manifest that combines this discovery evidence with an inferred OpenAPI definition that omits a required path parameter. Normalization checks each service independently. Generation selects a usable service and publishes a package with a report that identifies the selected service and blocked services.
+3. Check that the GraphQL package includes the recorded query and that the report names its endpoint and the blocked REST service. With only the invalid REST definition, check that generation exits with status 1, leaves the manifest intact, and creates no package. Run the manifest recovery tests, contributor standards check, and complete Docker suite before handoff.
