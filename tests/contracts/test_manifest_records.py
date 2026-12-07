@@ -10,7 +10,7 @@ import pytest
 
 from website_client import discovery_manifest
 from website_client.browser import BrowserError
-from website_client.discovery_manifest import merge_bundles, merge_manifests
+from website_client.discovery_manifest import merge_manifests
 from website_client.discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Protocol, Service, Source, Stage, Status
 from website_client.discovery_manifest.wire_format import ManifestJSON
 from website_client.normalization import normalize_manifest
@@ -87,13 +87,14 @@ def test_manifest_construction_uses_the_record_class() -> None:
     assert not hasattr(discovery_manifest, "new_bundle"), "Use Manifest.create() to construct discovery records"
 
 
-def test_public_merge_functions_only_accept_the_input_manifests() -> None:
-    """Both merge entry points expose only the input collection as a parameter."""
-    expected_parameters = {"merge_bundles": ["bundles"], "merge_manifests": ["manifests"]}
+def test_public_merge_accepts_only_manifest_records() -> None:
+    """The package exports the typed merge and keeps its limits internal."""
+    expected_parameters = ["manifests"]
 
-    observed_parameters = {merge.__name__: list(signature(merge).parameters) for merge in (merge_bundles, merge_manifests)}
+    observed_parameters = list(signature(merge_manifests).parameters)
 
-    assert observed_parameters == expected_parameters, "The public merge signatures must keep limits and producer details internal"
+    assert observed_parameters == expected_parameters, "The merge signature must keep limits and producer details internal"
+    assert not hasattr(discovery_manifest, "merge_bundles"), "Serialize merged records with Manifest.to_dict()"
 
 
 def test_record_round_trip_preserves_optional_fields_and_source_bytes():

@@ -132,9 +132,3 @@ Explain REST and GraphQL through the same manifest fields. Check Python line len
 2. Save a manifest that combines this discovery evidence with an inferred OpenAPI definition that omits a required path parameter. Normalization checks each service independently. Generation selects a usable service and publishes a package with a report that identifies the selected service and blocked services.
 3. Check that the GraphQL package includes the recorded query and that the report names its endpoint and the blocked REST service. With only the invalid REST definition, check that generation exits with status 1, leaves the manifest intact, and creates no package.
 4. Combine a published OpenAPI definition with a GraphQL query that selects a field absent from its schema. Check that generation selects the REST service, publishes its operations and definition, and reports the GraphQL service as blocked. Run both blocked-only cases and verify exit status 1, an unchanged input, and no published package. Run the manifest recovery tests, contributor standards check, and complete Docker suite before handoff.
-
-## Use the typed manifest merge entry point
-
-1. Remove `merge_bundles()` and its package export. Keep production file input, merge limits, evidence selection and saved JSON unchanged.
-2. Parse decoded test fixtures with `Manifest.from_dict()`, call `merge_manifests()`, and use `to_dict()` only where assertions examine the saved format. Keep invalid timestamp coverage at the parse boundary.
-3. Run focused merge, transport and recovery tests, the contributor checker, and the full offline suite. Verify the package exports and the pushed commit's required checks.

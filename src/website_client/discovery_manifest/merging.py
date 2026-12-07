@@ -8,7 +8,6 @@ from typing import TypeVar
 from ..browser import BrowserError
 from .model import MAX_BUNDLE_BYTES, digest, encoded
 from .records import DEFAULT_PRODUCER, Artifact, Confidence, Manifest, Producer, Service, SourceBundle
-from .wire_format import ManifestJSON
 
 MAX_MERGE_BUNDLES = 20
 Item = TypeVar("Item", bound=Hashable)
@@ -137,7 +136,8 @@ def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:
     Returns:
         The single input record unchanged, or a new discovery manifest with
         combined documents and services. A new manifest records the merge tool
-        as its producer and keeps each source's digest, producer and creation time.
+        as its producer and uses the latest creation time in UTC. Its source records include the inputs' digests, producers and creation times.
+        Existing source records and each input's own source record are deduplicated in first-seen order. Use Manifest.to_dict() for version 1 JSON.
 
     Raises:
         BrowserError: Inputs are invalid, exceed a limit or contain a conflict.
@@ -172,40 +172,6 @@ def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:
         created_at=latest,
         source_bundles=sources,
     )
-
-
-def merge_bundles(bundles: Collection[object]) -> ManifestJSON:
-    """Validate and merge version 1 discovery manifests supplied as JSON dictionaries.
-
-    Args:
-        bundles: Sized collection of decoded JSON values to validate as version 1 manifest dictionaries.
-            The collection's iteration order is the merge order.
-
-    Returns:
-        A version 1 manifest dictionary with "format": "website-client-discovery" and "version": 1.
-        A single input keeps its stage, field values and optional keys. With
-        multiple inputs, "stage" is "discovery", "producer" contains the merge
-        tool's "name" and "version" strings, and "createdAt" is the latest
-        input timestamp string in UTC. "artifacts" and "services" are the merged
-        lists of document and service dictionaries.
-
-        For multiple inputs, "sourceBundles" is a list of dictionaries. Each
-        has a "sha256" string for the source manifest's canonical JSON digest,
-        a "producer" dictionary with "name" and "version" strings, and a
-        "createdAt" timestamp string. For each input in merge order, the merge
-        visits its recorded sources, then the input itself. Each distinct
-        entry keeps its first position. A multi-input result omits "normalization".
-        A single input may include "normalization", a dictionary with integer
-        "policyVersion", an "unassignedArtifacts" list of document IDs, and a
-        "notes" list of strings.
-
-    Raises:
-        BrowserError: An input is invalid, the shared merge limits are exceeded,
-            or source records conflict.
-    """
-    _validate_merge_budget(bundles)
-    manifests = tuple(Manifest.from_dict(value) for value in bundles)
-    return merge_manifests(manifests).to_dict()
 
 
 def _validate_merge_budget(
