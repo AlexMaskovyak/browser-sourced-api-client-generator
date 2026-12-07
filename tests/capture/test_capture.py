@@ -61,8 +61,9 @@ def test_capture_discards_request_headers_and_sanitizes_response_values() -> Non
         headers={"Authorization": "private-token"},
     )
 
-    observed_pending = json.dumps(capture.pending)
-    assert "private-token" not in observed_pending
+    pending_request = capture.pending["one"]["request"]
+    assert "headers" not in pending_request, "Pending requests should omit browser headers."
+    assert "private-token" not in json.dumps(capture.pending)
 
     _send_response(capture)
     capture.event("Network.loadingFinished", {"requestId": "one"})
@@ -71,7 +72,9 @@ def test_capture_discards_request_headers_and_sanitizes_response_values() -> Non
     [exported_exchange] = json.loads(exported_files["capture.har"])["log"]["entries"]
     observed_body = json.loads(exported_exchange["response"]["content"]["text"])
     assert observed_body == {"id": "[REDACTED]"}
-    assert all("private-token" not in content and "private-response" not in content for content in exported_files.values())
+    assert exported_exchange["request"]["headers"] == []
+    files_with_private_values = [name for name, content in exported_files.items() if "private-token" in content or "private-response" in content]
+    assert files_with_private_values == []
 
 
 def test_foreign_document_events_are_ignored() -> None:
@@ -79,6 +82,8 @@ def test_foreign_document_events_are_ignored() -> None:
     capture, connection = _network_capture()
 
     _send_request(capture, document_url="https://sso.test/login")
+    assert capture.pending == {}, "A request from a foreign-origin document must be omitted before it enters the queue."
+
     _send_response(capture)
     capture.event("Network.loadingFinished", {"requestId": "one"})
 
@@ -167,7 +172,7 @@ def test_pending_limits_reject_overflow_without_retaining_its_bytes(
     monkeypatch.setattr(capture, "_record_request", record_request)
 
     for index, body in enumerate(request_bodies):
-        _send_request(capture, identifier=str(index), post_data=body)
+        _send_request(capture, identifier=str(index), method="POST", post_data=body)
 
     assert set(capture.pending) == {"0"}
     assert capture.pending_bytes == expected_pending_bytes
@@ -255,7 +260,7 @@ def test_manual_capture_applies_browser_buffer_and_cleans_up_when_cancelled(
 def test_failed_load_releases_pending_body_without_fetching_response_body() -> None:
     """A failed load keeps its endpoint, counts a capture failure and releases request bytes."""
     capture, connection = _network_capture()
-    _send_request(capture, post_data="private-request")
+    _send_request(capture, method="POST", post_data="private-request")
     _send_response(capture)
 
     capture.event("Network.loadingFailed", {"requestId": "one"})
@@ -289,6 +294,7 @@ def _send_request(
     *,
     identifier: str = "one",
     url: str = "https://example.test/items",
+    method: str = "GET",
     document_url: str = "https://example.test/app",
     headers: dict[str, str] | None = None,
     post_data: str = "",
@@ -299,6 +305,7 @@ def _send_request(
         capture: Recorder that receives the event.
         identifier: Request ID to reuse for response and completion events.
         url: Destination address of the synthetic request.
+        method: HTTP method in the Chrome request event.
         document_url: Address of the page that sent it.
         headers: Synthetic request headers, or None to send an empty mapping.
         post_data: Text to include in the request body.
@@ -311,7 +318,7 @@ def _send_request(
             "type": "Fetch",
             "request": {
                 "url": url,
-                "method": "GET",
+                "method": method,
                 "headers": headers or {},
                 "postData": post_data,
             },

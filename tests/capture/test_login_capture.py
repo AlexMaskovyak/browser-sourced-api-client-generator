@@ -15,12 +15,15 @@ def test_redirect_cannot_attach_cross_origin_response_to_allowed_request() -> No
     capture, connection = _login_listener()
 
     _send_request(capture, "https://example.test/records?record_id=private-id")
+    assert set(capture.capture.pending) == {"one"}, "The same-origin request must be pending before the redirect."
+
     _send_request(capture, "https://external.test/records")
+    assert capture.capture.pending == {}, "Reusing the request ID at a different origin must drop the original exchange."
+
     _complete_request(capture)
 
     assert capture.capture.discovery.entries == []
     connection.call.assert_not_called()
-    assert capture.capture.pending_bytes == 0
 
 
 def test_login_capture_retains_query_names_and_response_fields_without_values() -> None:
@@ -91,13 +94,52 @@ def test_identifier_routes_and_repeated_query_arguments_are_excluded(url: str) -
     connection.call.assert_not_called()
 
 
+class _ConverterInfo(TypedDict):
+    """Title and version of the synthetic OpenAPI document."""
+
+    title: str
+    version: str
+
+
+class _ConverterResponse(TypedDict):
+    """Description of the successful response in the synthetic OpenAPI document."""
+
+    description: str
+
+
+class _ConverterOperation(TypedDict):
+    """Synthetic read responses keyed by HTTP status string."""
+
+    responses: dict[str, _ConverterResponse]
+
+
+class _ConverterPath(TypedDict):
+    """The sole operation on the synthetic route is a GET."""
+
+    get: _ConverterOperation
+
+
+class _ConverterDefinition(TypedDict):
+    """Synthetic OpenAPI candidate with version, metadata and routes by path."""
+
+    openapi: str
+    info: _ConverterInfo
+    paths: dict[str, _ConverterPath]
+
+
+class _DiagnosticReason(TypedDict):
+    """Generic reason reported for one converter diagnostic."""
+
+    reason: str
+
+
 class _ConverterReport(TypedDict):
     """Name, version and generic diagnostic reasons supplied by HAR inference."""
 
     backend: str
     version: str
-    warnings: list[dict[str, str]]
-    leaks: list[dict[str, str]]
+    warnings: list[_DiagnosticReason]
+    leaks: list[_DiagnosticReason]
 
 
 def test_finish_exports_only_the_upstream_contract_and_sanitized_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -107,7 +149,7 @@ def test_finish_exports_only_the_upstream_contract_and_sanitized_evidence(monkey
         monkeypatch: Replaces the HAR inference function with a controlled converter.
     """
     capture, _ = _login_listener()
-    converter_definition: dict[str, object] = {
+    converter_definition: _ConverterDefinition = {
         "openapi": "3.1.0",
         "info": {"title": "Records", "version": "1"},
         "paths": {"/records": {"get": {"responses": {"200": {"description": "Observed"}}}}},
@@ -120,7 +162,7 @@ def test_finish_exports_only_the_upstream_contract_and_sanitized_evidence(monkey
     }
     observed_inference_inputs: list[str] = []
 
-    def infer(sanitized_har: str) -> tuple[dict[str, object], _ConverterReport]:
+    def infer(sanitized_har: str) -> tuple[_ConverterDefinition, _ConverterReport]:
         """Record the inference input and return the predefined specification and report.
 
         Args:

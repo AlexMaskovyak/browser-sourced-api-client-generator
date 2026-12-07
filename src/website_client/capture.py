@@ -4,7 +4,7 @@ import time
 from collections import deque
 from collections.abc import Mapping
 from datetime import datetime, timezone
-from typing import Any, Literal, NotRequired, TextIO, TypedDict
+from typing import Any, Literal, NotRequired, TextIO, TypedDict, cast
 
 from .browser import BrowserError, BrowserSession, origin
 from .discovery import DEFAULT_MAX_ENTRIES, MAX_CAPTURE_BODY_BYTES, Discovery
@@ -21,6 +21,46 @@ HTTP_VERSION_BY_BROWSER_PROTOCOL = {
     "http/1.1": "HTTP/1.1",
     "http/1.0": "HTTP/1.0",
 }
+
+
+class _BrowserRequest(TypedDict, total=False):
+    """Chrome request fields read before retaining an exchange."""
+
+    url: str
+    method: str
+    postData: object
+
+
+class _BrowserResponse(TypedDict, total=False):
+    """Chrome response fields used by the recorder."""
+
+    status: int
+    mimeType: str
+    protocol: str
+    encodedDataLength: int | float
+
+
+class _RequestEvent(TypedDict, total=False):
+    """Fields read from Network.requestWillBeSent."""
+
+    documentURL: str
+    type: str
+    request: _BrowserRequest
+    redirectResponse: _BrowserResponse
+    timestamp: float
+    wallTime: float
+
+
+class _ResponseEvent(TypedDict, total=False):
+    """Fields read from Network.responseReceived."""
+
+    response: _BrowserResponse
+
+
+class _CapturedPostData(TypedDict):
+    """Request body passed through to discovery for validation and sanitization."""
+
+    text: object
 
 
 class _CapturedContent(TypedDict, total=False):
@@ -45,7 +85,7 @@ class _CapturedRequest(TypedDict):
 
     url: str | None
     method: str | None
-    postData: dict[Literal["text"], object]
+    postData: _CapturedPostData
     httpVersion: NotRequired[str]
 
 
@@ -90,22 +130,23 @@ class NetworkCapture:
     def run(self, input_stream: TextIO | None = None, output_stream: TextIO | None = None) -> Discovery:
         """Record traffic in an open browser until the user presses Enter, then drain queued events.
 
-        Always remove the listener, clear in-flight storage and best-effort disable network
-        events, including when the user cancels.
+        Always remove the listener, clear in-flight storage and attempt to
+        disable network events. User cancellation propagates after cleanup.
 
         Args:
             input_stream: Terminal input used to confirm capture. Omit to use standard input.
             output_stream: Destination for the capture prompt. Omit to use standard error.
 
         Returns:
-            The recorder's Discovery. Its entries list contains sanitized request
-            and response mappings for the HTTP archive (HAR). Its endpoints
-            mapping has an observation summary per origin, path, HTTP method and
-            GraphQL operation name. The name is empty for non-GraphQL exchanges.
-            The integer omitted count includes requests still pending after the
-            last drain pass. The
-            integer capture_failures count includes failed loads and unreadable
-            response bodies. Empty entries means no exchange was retained.
+            The recorder's Discovery. Its entries list contains the sanitized
+            exchanges for the HTTP archive (HAR) and is empty if none were kept.
+            Its endpoints mapping uses (origin, path, HTTP method, operation
+            name) tuples of strings as keys. The operation name is empty if no
+            GraphQL operation was identified. Each value contains an observation
+            count, parameter names, and response summaries keyed by status code
+            string. The integer omitted count includes pending requests after the
+            last drain pass. The integer capture_failures count includes failed
+            loads and unreadable response bodies.
         """
         self.connection.on_event = self.event
         try:
@@ -170,12 +211,14 @@ class NetworkCapture:
             return
 
         if method == "Network.requestWillBeSent":
-            self._record_request(identifier, params)
+            self._record_request(identifier, cast(_RequestEvent, params))
             return
-        if method == "Network.responseReceived" and identifier in self.pending:
-            self._record_response(identifier, params)
+        if identifier not in self.pending:
             return
-        if method not in {"Network.loadingFinished", "Network.loadingFailed"} or identifier not in self.pending:
+        if method == "Network.responseReceived":
+            self._record_response(identifier, cast(_ResponseEvent, params))
+            return
+        if method not in {"Network.loadingFinished", "Network.loadingFailed"}:
             return
 
         self.finished.append((identifier, params.get("timestamp", 0), method == "Network.loadingFailed"))
@@ -187,7 +230,7 @@ class NetworkCapture:
     def _record_request(
         self,
         identifier: str,
-        params: dict[str, Any],
+        params: _RequestEvent,
         *,
         pending_request_limit: int = MAX_PENDING_REQUESTS,
         body_limit_bytes: int = MAX_CAPTURE_BODY_BYTES,
@@ -204,20 +247,17 @@ class NetworkCapture:
             pending_body_limit_bytes: Combined UTF-8 byte limit for unfinished requests.
         """
         try:
-            if origin(params.get("documentURL")) != self.session._origin:
-                return
+            document_origin = origin(params.get("documentURL"))
         except BrowserError:
+            return
+        if document_origin != self.session._origin:
             return
         if params.get("type") not in {"Fetch", "XHR", "Document"}:
             return
 
         request = params.get("request", {})
         if identifier in self.pending:
-            previous = self.pending.pop(identifier)
-            self.pending_bytes -= previous.pop("_bytes", 0)
-            redirect = params.get("redirectResponse", {})
-            previous["response"] = {"status": redirect.get("status", 0), "content": {"mimeType": redirect.get("mimeType")}}
-            self.discovery.add(previous)
+            self._record_redirect(identifier, params.get("redirectResponse", {}))
 
         post_data = request.get("postData", "")
         body_size_bytes = len(post_data.encode()) if isinstance(post_data, str) else 0
@@ -247,7 +287,7 @@ class NetworkCapture:
             http_versions: HAR version strings keyed by Chrome protocol name.
         """
         response = params.get("response", {})
-        http_version = http_versions.get(response.get("protocol"), "")
+        http_version = http_versions.get(response.get("protocol", ""), "")
         self.pending[identifier]["request"]["httpVersion"] = http_version
         self.pending[identifier]["response"] = {
             "status": response.get("status", 0),
