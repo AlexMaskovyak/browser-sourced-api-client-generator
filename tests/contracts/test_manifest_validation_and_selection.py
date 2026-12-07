@@ -180,14 +180,14 @@ def test_merge_accepts_rfc3339_lowercase_timestamp():
     assert merged["createdAt"] == "2026-11-01T00:00:00+00:00"
 
 
-def test_conflicting_inferred_schemas_do_not_depend_on_input_order():
+def test_conflicting_inferred_schemas_do_not_depend_on_input_order() -> None:
     """Different inferred schemas are rejected in either merge order."""
     first, second = openapi_bundle(inferred=True), openapi_bundle(inferred=True)
     spec = json.loads(second["artifacts"][0]["content"])
     spec["info"]["title"] = "A different sample"
     replacement = artifact("other.json", "openapi", encoded(spec), "inferred")
-    second["artifacts"] = [replacement]
-    second["services"][0]["schemaArtifact"] = replacement["id"]
+    second["artifacts"] = [replacement.to_dict()]
+    second["services"][0]["schemaArtifact"] = replacement.id
     for inputs in ([first, second], [second, first]):
         with pytest.raises(BrowserError, match="Conflicting schemas"):
             merge_bundles(inputs)
@@ -231,7 +231,7 @@ def test_inferred_contract_requires_explicit_acceptance():
     assert accepted["status"] == "review_required"
 
 
-def test_conflicting_operations_block_one_service_without_discarding_evidence():
+def test_conflicting_operations_block_one_service_without_discarding_evidence() -> None:
     """Conflicting operations block their service while preserving the conflicting artifact."""
     bundle = graphql_bundle()
     conflict = artifact(
@@ -240,17 +240,17 @@ def test_conflicting_operations_block_one_service_without_discarding_evidence():
         "query GetItem($id: ID!) { item(id: $id) { id } }",
         "frontend",
     )
-    bundle["artifacts"].append(conflict)
-    bundle["services"][0]["operationArtifacts"].append(conflict["id"])
+    bundle["artifacts"].append(conflict.to_dict())
+    bundle["services"][0]["operationArtifacts"].append(conflict.id)
 
     normalized = normalize_bundle(bundle)
 
     assert normalized["services"][0]["status"] == "blocked"
     assert "Conflicting" in normalized["services"][0]["issues"][0]
-    assert any(item["id"] == conflict["id"] for item in normalized["artifacts"])
+    assert any(item["id"] == conflict.id for item in normalized["artifacts"])
 
 
-def test_unbound_frontend_write_can_be_explicitly_associated():
+def test_unbound_frontend_write_can_be_explicitly_associated() -> None:
     """Explicitly associating an unassigned frontend document makes its service ready."""
     bundle = graphql_bundle(operations=False)
     document = artifact(
@@ -259,11 +259,11 @@ def test_unbound_frontend_write_can_be_explicitly_associated():
         (FIXTURES / "operations.graphql").read_text(),
         "frontend",
     )
-    bundle["artifacts"].append(document)
+    bundle["artifacts"].append(document.to_dict())
 
     incomplete = normalize_bundle(bundle)
 
-    assert document["id"] in incomplete["normalization"]["unassignedArtifacts"]
+    assert document.id in incomplete["normalization"]["unassignedArtifacts"]
 
     complete = normalize_bundle(bundle, bind_operations=[bundle["services"][0]["id"] + "=declared.graphql"])
 
@@ -271,7 +271,7 @@ def test_unbound_frontend_write_can_be_explicitly_associated():
     assert complete["artifacts"][1]["provenance"]["source"] == "frontend"
 
 
-def test_form_inventory_is_retained_without_fabricating_a_callable_contract():
+def test_form_inventory_is_retained_without_fabricating_a_callable_contract() -> None:
     """Form reports retain their content without creating a selectable service."""
     item = artifact(
         "exploration.json",
@@ -282,6 +282,6 @@ def test_form_inventory_is_retained_without_fabricating_a_callable_contract():
     normalized = normalize_bundle(new_bundle([item]))
 
     assert not normalized["services"]
-    assert normalized["artifacts"][0]["content"] == item["content"]
+    assert normalized["artifacts"][0]["content"] == item.content
     with pytest.raises(BrowserError):
         choose_service(normalized)

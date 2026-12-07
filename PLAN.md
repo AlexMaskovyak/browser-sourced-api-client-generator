@@ -132,9 +132,3 @@ Explain REST and GraphQL through the same manifest fields. Check Python line len
 2. Save a manifest that combines this discovery evidence with an inferred OpenAPI definition that omits a required path parameter. Normalization checks each service independently. Generation selects a usable service and publishes a package with a report that identifies the selected service and blocked services.
 3. Check that the GraphQL package includes the recorded query and that the report names its endpoint and the blocked REST service. With only the invalid REST definition, check that generation exits with status 1, leaves the manifest intact, and creates no package.
 4. Combine a published OpenAPI definition with a GraphQL query that selects a field absent from its schema. Check that generation selects the REST service, publishes its operations and definition, and reports the GraphQL service as blocked. Run both blocked-only cases and verify exit status 1, an unchanged input, and no published package. Run the manifest recovery tests, contributor standards check, and complete Docker suite before handoff.
-
-## Return an Artifact from the manifest document factory
-
-1. Change `artifact()` to return the existing validated `Artifact` dataclass. Use its Python fields when creating references. Preserve manifest version 1 JSON through `Artifact.to_dict()`.
-2. Let `new_bundle()` take document records as well as decoded document dictionaries. Serialize explicitly when inserting a record into an already-decoded manifest. Existing v1 files and callers supplying raw JSON still use the current validator.
-3. Verify the public factory returns an `Artifact`, both input forms yield the same manifest JSON, and saved fixtures retain their bytes. Run the focused contract and dependent tests, then run the offline installed-client suite and contributor checks.

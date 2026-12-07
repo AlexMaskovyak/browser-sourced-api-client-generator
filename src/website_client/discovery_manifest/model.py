@@ -4,10 +4,13 @@ import hashlib
 import json
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
 from ..browser import BrowserError, origin
+
+if TYPE_CHECKING:
+    from .records import Artifact
 
 FORMAT = "website-client-discovery"
 VERSION = 1
@@ -99,12 +102,8 @@ def artifact(
     locations: Iterable[str] = (),
     derived_from: Iterable[str] = (),
     producer: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Return the version 1 JSON representation of a validated Artifact.
-
-    Use Artifact.create() when working with the document in Python. This
-    compatibility helper accepts strings and returns the JSON fields specified
-    in discovery-bundle-v1.schema.json.
+) -> "Artifact":
+    """Create a validated document record with its ID, content hash and sources.
 
     Args:
         name: Filename to use for the document within the manifest.
@@ -116,11 +115,8 @@ def artifact(
         producer: Dictionary with string "name" and "version" values. Omit to use the generator.
 
     Returns:
-        A dictionary with string fields "id", "name", "kind", "content" and "sha256". The "id" derives from the kind, filename and text. The
-        "sha256" value is the lowercase SHA-256 digest of the UTF-8 text. The remaining strings hold the filename, document category and exact text.
-
-        The "provenance" dictionary contains the "source" string, sorted and deduplicated "locations" and "derivedFrom" string lists, and a
-        "producers" list with one dictionary whose "name" and "version" values are strings. The location and document ID lists can be empty.
+        An immutable Artifact. Its id derives from the kind, filename and text. Its sha256 hashes the exact UTF-8 text. Its provenance holds
+        the source, sorted and deduplicated locations and source document IDs, and the producer. Call to_dict() to serialize it as version 1 JSON.
 
     Raises:
         BrowserError: The document or its source details fail manifest validation.
@@ -140,7 +136,7 @@ def artifact(
         locations=tuple(locations),
         derived_from=tuple(derived_from),
         producer=Producer.from_dict(producer) if producer is not None else None,
-    ).to_dict()
+    )
 
 
 def service(
@@ -193,17 +189,16 @@ def service(
 
 
 def new_bundle(
-    artifacts: Iterable[dict[str, Any]] = (),
+    artifacts: Iterable["Artifact | dict[str, Any]"] = (),
     services: Iterable[dict[str, Any]] = (),
     producer: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a version 1 discovery manifest from documents and API services.
 
-    To associate an OpenAPI definition with a service, pass the dictionary from
-    artifact() in artifacts and use its "id" as the schema argument to service().
+    To associate an OpenAPI definition with a service, include the Artifact from artifact() and pass its id as the schema argument to service().
 
     Args:
-        artifacts: An iterable of document dictionaries in the shape returned by artifact().
+        artifacts: Document records returned by artifact() or decoded version 1 document dictionaries.
         services: An iterable of service dictionaries in the shape returned by service().
             Each schema or operation document ID must identify a document in artifacts.
         producer: Dictionary with string keys and values for "name" and "version".
@@ -218,7 +213,7 @@ def new_bundle(
         - "producer": A dictionary with the tool's "name" and "version" strings.
         - "createdAt": An ISO 8601 timestamp string for the current time in UTC.
         - "artifacts": A list of document dictionaries with "id", "name", "kind",
-          "content", "sha256" and nested "provenance" as described by artifact().
+          "content", "sha256" and nested "provenance" as defined in discovery-bundle-v1.schema.json.
           A supplied "provenance" can contain zero or more producer dictionaries
           in its "producers" list, within the schema's limits.
         - "services": A list of service dictionaries with "id", "protocol", "endpoint",
@@ -241,8 +236,7 @@ def new_bundle(
     """
     from .records import Artifact, Manifest, Producer, Service
 
-    return Manifest.create(
-        tuple(Artifact.from_dict(item) for item in artifacts),
-        tuple(Service.from_dict(item) for item in services),
-        Producer.from_dict(producer) if producer is not None else None,
-    ).to_dict()
+    document_records = tuple(item if type(item) is Artifact else Artifact.from_dict(item) for item in artifacts)
+    service_records = tuple(Service.from_dict(item) for item in services)
+    producer_record = Producer.from_dict(producer) if producer is not None else None
+    return Manifest.create(document_records, service_records, producer_record).to_dict()

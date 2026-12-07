@@ -4,6 +4,7 @@ import json
 from dataclasses import FrozenInstanceError, replace
 from inspect import signature
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,8 +14,8 @@ from website_client.discovery_manifest.records import Artifact, Manifest, Protoc
 from website_client.normalization import normalize_manifest
 
 
-def example_manifest():
-    """Create an OpenAPI service whose definition refers to the packaged sample document."""
+def example_manifest() -> dict[str, Any]:
+    """Return a discovery manifest dictionary with an OpenAPI service and its sample definition."""
     item = artifact(
         "api.json",
         "openapi",
@@ -23,8 +24,27 @@ def example_manifest():
     )
     return new_bundle(
         [item],
-        [service("openapi", "https://example.test", item["id"])],
+        [service("openapi", "https://example.test", item.id)],
     )
+
+
+def test_artifact_factory_returns_a_record_that_serializes_at_the_manifest_boundary() -> None:
+    """The public factory returns an Artifact and both forms yield the same saved document."""
+    expected_locations = ["https://example.test/definition"]
+    expected_content = '{\n  "openapi": "3.1.0"\n}'
+
+    document = artifact("api.json", "openapi", expected_content, "external", locations=expected_locations)
+
+    assert isinstance(document, Artifact), f"Expected an Artifact record, got {type(document).__name__}"
+    serialized_document = document.to_dict()
+    service_entry = service("openapi", "https://example.test", document.id)
+    record_bundle = new_bundle([document], [service_entry])
+    json_bundle = new_bundle([serialized_document], [service_entry])
+
+    assert document.content == expected_content, "The record must retain the exact input text"
+    assert record_bundle["artifacts"] == json_bundle["artifacts"] == [serialized_document], "Record and JSON inputs must save the same document"
+    assert record_bundle["services"][0]["schemaArtifact"] == document.id, "The saved service must reference the record's ID"
+    assert serialized_document["provenance"]["locations"] == expected_locations, "Saved provenance must retain the source URL"
 
 
 def test_public_merge_functions_only_accept_the_input_manifests() -> None:

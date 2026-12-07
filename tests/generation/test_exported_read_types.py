@@ -92,7 +92,7 @@ def graphql_project(tmp_path_factory: pytest.TempPathFactory, *, api_endpoint: s
         graphql_query: GraphQL query recorded by the fixture.
     """
     document = artifact("records.graphql", "graphql-operations", graphql_query, "external")
-    target = service("graphql", api_endpoint, operations=[document["id"]])
+    target = service("graphql", api_endpoint, operations=[document.id])
     workspace = tmp_path_factory.mktemp("operation-document-typing")
     manifest = workspace / "manifest.json"
     write_bundle(new_bundle([document], [target]), manifest)

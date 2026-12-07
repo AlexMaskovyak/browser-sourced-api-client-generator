@@ -54,7 +54,7 @@ def installed_attachment_client(
     root = tmp_path_factory.mktemp("installed-attachment")
     document = artifact("read.graphql", "graphql-operations", recorded_query, "external")
     manifest = root / "manifest.json"
-    api = service("graphql", "https://example.test/graphql", operations=[document["id"]])
+    api = service("graphql", "https://example.test/graphql", operations=[document.id])
     write_bundle(new_bundle([document], [api]), manifest)
     project = root / "generated"
     generate_bundle(manifest, project, "page-read-client")
