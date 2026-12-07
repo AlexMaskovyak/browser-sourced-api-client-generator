@@ -65,12 +65,17 @@ def verify_external_pipeline(root: Path, *, timeout_seconds: int = EXTERNAL_PIPE
         text=True,
         timeout=timeout_seconds,
     )
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, f"The standalone producer pipeline failed before publishing a client: {result.stderr}"
     report = json.loads(result.stdout)
-    assert report["lineage"]["producer"]["name"] == "standalone-example-producer"
-    assert set(report["operations"]) == {"GetItem", "CreateItem"}
-    assert report["operationsSha256"]
-    assert (output / "pyproject.toml").exists()
+    assert (
+        report["lineage"]["producer"]["name"] == "standalone-example-producer"
+    ), f"Expected the standalone producer in the generation report, got {report['lineage']['producer']!r}."
+    assert set(report["operations"]) == {
+        "GetItem",
+        "CreateItem",
+    }, f"The standalone schema and documents must generate GetItem and CreateItem, got {report['operations']!r}."
+    assert report["operationsSha256"], "The generation report must include the SHA-256 digest of the GraphQL operations."
+    assert (output / "pyproject.toml").exists(), f"Generation reported success without publishing {output / 'pyproject.toml'}."
     print(
         "PASS portable pipeline: independent stdlib producer to normalized manifest to client",
         flush=True,
@@ -143,16 +148,20 @@ def verify_browser_pipeline(
         command.connect()
         complete_login(command, site)
         os.write(command.terminal, b"\n")
-        assert command.wait() == 0, command.output
+        assert command.wait() == 0, f"The browser capture pipeline must finish and publish the client: {command.output}"
         command.cleanup_verified()
         assert_no_credentials(command.output, site)
         report = json.loads((output / "generation.json").read_text())
-        assert report["generationMode"] == "operation-documents"
-        assert report["schemaValidated"] is False
-        assert report["lineage"]["service"]["id"] == identifier
+        assert (
+            report["generationMode"] == "operation-documents"
+        ), f"Expected operation-only generation with introspection disabled, got {report['generationMode']!r}."
+        assert report["schemaValidated"] is False, "The CLI must report that it could not validate against a GraphQL schema."
+        assert (
+            report["lineage"]["service"]["id"] == identifier
+        ), f"Expected the generation report to select {identifier}, got {report['lineage']['service']['id']}."
         assert report["lineage"]["sourceManifests"], "The piped capture must appear in the generation report."
-        assert site.api_writes == writes_before
-        assert (capture / "manifest.json").exists()
+        assert site.api_writes == writes_before, f"Browser capture must leave the site write count at {writes_before}, got {site.api_writes}."
+        assert (capture / "manifest.json").exists(), f"Discovery must save {capture / 'manifest.json'} even when emitting JSON to stdout."
         print(
             "PASS portable pipeline: real browser login through stdout/stdin to generated client",
             flush=True,

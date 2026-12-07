@@ -241,8 +241,10 @@ def generate_and_install_client(kind: str, capture_output: Path, root: Path) -> 
     report = json.loads((project / "generation.json").read_text())
     lineage = report["lineage"]
     if kind == "operations":
-        assert report["generationMode"] == "operation-documents"
-        assert report["schemaValidated"] is False
+        assert (
+            report["generationMode"] == "operation-documents"
+        ), f"Expected operation-documents mode after removing the schema, got {report['generationMode']!r}."
+        assert report["schemaValidated"] is False, "The report must record that generation ran without GraphQL schema validation."
     assert lineage["service"]["id"] == target.id, "The generation report must identify the selected service."
     assert lineage["sourceManifests"], "The generation report must identify the source manifests."
     environment = root / (kind + "-installed")
@@ -250,7 +252,7 @@ def generate_and_install_client(kind: str, capture_output: Path, root: Path) -> 
     executable = environment / "bin" / name
     help_result = run_program([str(executable), "--help"])
     read_operation = "get_item" if kind == "openapi" else "GetItem"
-    assert read_operation in help_result.stdout
+    assert read_operation in help_result.stdout, f"The installed {kind} CLI help is missing {read_operation!r}. Help output: {help_result.stdout}"
     print(
         f"PASS installed generated Python client: {kind} wheel and endpoint help",
         flush=True,

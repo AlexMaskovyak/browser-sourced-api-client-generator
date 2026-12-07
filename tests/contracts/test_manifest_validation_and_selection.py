@@ -66,7 +66,7 @@ def test_producer_readiness_is_recomputed() -> None:
 
     normalized = normalize_manifest(Manifest.from_dict(value))
 
-    assert normalized.services[0].status is Status.BLOCKED
+    assert normalized.services[0].status is Status.BLOCKED, "Normalization must block a claimed-ready GraphQL service with no definition or operations."
 
     with pytest.raises(BrowserError):
         select_service(normalized)
@@ -131,11 +131,11 @@ def test_manifest_transport_is_private_self_contained_and_exclusive(tmp_path: Pa
 
     write_manifest(original, output)
 
-    assert read_manifest(tmp_path) == original
-    assert output.stat().st_mode & 0o777 == 0o600
+    assert read_manifest(tmp_path) == original, "Reading the directory must find manifest.json and restore the original manifest."
+    assert output.stat().st_mode & 0o777 == 0o600, "The manifest file must grant read and write access only to its owner."
     with pytest.raises(BrowserError):
         write_manifest(original, output)
-    assert read_manifest(output) == original
+    assert read_manifest(output) == original, "A rejected overwrite must preserve the original manifest."
 
 
 def test_normalization_is_idempotent_and_preserves_source_artifacts() -> None:
@@ -144,15 +144,15 @@ def test_normalization_is_idempotent_and_preserves_source_artifacts() -> None:
 
     first = normalize_manifest(source)
 
-    assert encoded(first.to_dict()) == encoded(normalize_manifest(first).to_dict())
-    assert source.stage is Stage.DISCOVERY
-    assert first.services[0].status is Status.READY
-    assert first.services[0].operation_names == ("CreateItem", "GetItem")
+    assert encoded(first.to_dict()) == encoded(normalize_manifest(first).to_dict()), "Normalizing a second time must produce identical canonical JSON."
+    assert source.stage is Stage.DISCOVERY, "Normalization must leave the input at the discovery stage."
+    assert first.services[0].status is Status.READY, "A GraphQL service with a schema and matching operations must be ready."
+    assert first.services[0].operation_names == ("CreateItem", "GetItem"), "The normalized service must list both CreateItem and GetItem in order."
     source_artifacts = {item.id: item for item in source.artifacts}
     normalized_artifacts = {item.id: item for item in first.artifacts}
     for artifact_id, expected_artifact in source_artifacts.items():
         actual_artifact = normalized_artifacts[artifact_id]
-        assert actual_artifact == expected_artifact
+        assert actual_artifact == expected_artifact, f"Normalization must preserve the original document {artifact_id}."
 
 
 def test_external_schema_producer_completes_a_capture() -> None:
@@ -237,8 +237,8 @@ def test_operations_are_not_bound_by_schema_similarity() -> None:
 
     normalized = normalize_manifest(manifest)
 
-    assert normalized.services[0].status is Status.READY
-    assert normalized.services[1].status is Status.BLOCKED
+    assert normalized.services[0].status is Status.READY, "The original service with assigned operations must be ready."
+    assert normalized.services[1].status is Status.BLOCKED, "A similar service with no assigned operations must stay blocked."
 
 
 def test_multiple_ready_services_require_selection() -> None:
@@ -259,12 +259,12 @@ def test_inferred_contract_requires_explicit_acceptance() -> None:
     """Inferred contracts require explicit acceptance before service selection succeeds."""
     normalized = normalize_manifest(openapi_manifest(inferred=True))
 
-    assert normalized.services[0].status is Status.REVIEW_REQUIRED
+    assert normalized.services[0].status is Status.REVIEW_REQUIRED, "The inferred service must require review before generation."
     with pytest.raises(BrowserError):
         select_service(normalized, normalized.services[0].id)
     accepted = select_service(normalized, allow_inferred=True)
 
-    assert accepted.status is Status.REVIEW_REQUIRED
+    assert accepted.status is Status.REVIEW_REQUIRED, "Explicit acceptance must select the inferred service while preserving its review-required status."
 
 
 def test_conflicting_operations_block_one_service_without_discarding_evidence() -> None:
