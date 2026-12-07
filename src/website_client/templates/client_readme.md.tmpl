@@ -2,16 +2,18 @@
 
 $saved_session## Install the client
 
-Use Python 3.11 or newer. If you received a wheel, set `CLIENT_WHEEL` to the path
-to that `.whl` file. Run these commands in a terminal to create a virtual
-environment, install the client and list its operations:
+Use Python 3.11 or newer. If you received a file ending in `.whl`, enter its absolute path when prompted. Run these commands on macOS or Linux to create an environment in the current directory, install the client and print its available commands.
 
 ```sh
-python -m venv .venv
+python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install "$$CLIENT_WHEEL"
+printf 'Path to the generated .whl file: '
+read -r client_wheel
+python -m pip install "$$client_wheel"
 $name --help
 ```
+
+Installation can download dependencies. If pip cannot find the wheel, check the path and rerun the install command in the active environment.
 
 If you have the generated source directory, open a terminal beside
 `pyproject.toml` and run these commands with Poetry:
@@ -23,19 +25,14 @@ poetry run $name --help
 
 ## Commands that require an API URL
 
-Use `--url` with the explicit-address commands listed below.$saved_note
-Run `$name COMMAND --url API_URL` for an explicit address and
-`$name COMMAND --help` to find the operation inputs.
+Use `--url` with the explicit-address commands listed below.$saved_note Choose an operation from the list below and run it with `--help` to see its arguments. For example, `$name <operation> --url <api-url>` uses the API address you supply. Replace both placeholders before running it.
 
 $commands
 $endpoint_instructions
 
 ### Sign in for one API call
 
-For a temporary Chrome session, add `--login` to one of the operation commands
-above. If the website where you sign in differs from the API, give its address
-with `--login-url`. Sign in, complete verification codes, then press Enter
-to run that operation.
+To sign in for one operation, add `--login` to its command above. If the website where you sign in differs from the API, give its address with `--login-url`. Sign in, complete verification codes, then press Enter to run that operation.
 
 For a read, Chrome sends the request from that page. If the API is on a different
 origin (scheme, host, or port), it must allow the page to read the response with
@@ -49,10 +46,7 @@ Playwright's Python package includes its Node driver. No separate Node installat
 or Playwright browser download is needed because the command uses installed Chrome
 or Chromium.
 
-The temporary browser closes after the operation. Each `--login` command requires
-a fresh sign-in. Ctrl+C cancels. Browser session state is not saved or printed. As an
-alternative to browser login, `--headers-stdin` accepts temporary headers as a JSON
-object. Do not combine the two authentication methods.
+The temporary browser closes after the operation and discards its session. Each `--login` command requires a fresh sign-in. Ctrl+C cancels. If you already have temporary headers, pass a JSON object of header names and values on standard input with `--headers-stdin`. Choose one authentication method per call.
 
 For a write, pass `--confirm-write` followed by the exact operation name.
 Requests are never retried automatically. Use `--output NEW_FILE` to save a result privately.

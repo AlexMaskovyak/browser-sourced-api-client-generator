@@ -12,11 +12,22 @@ from ._cli import serialize
 from .http_response import AUTHENTICATION_REQUIRED
 
 
-def boolean(value):
-    """Accept explicit boolean values without leaking a parser traceback."""
-    if value.lower() not in {"true", "false"}:
-        raise argparse.ArgumentTypeError("Use true or false.")
-    return value.lower() == "true"
+def boolean(value: str) -> bool:
+    """Convert explicitly supplied CLI text to a boolean operation argument.
+
+    Args:
+        value: Text passed with a generated boolean flag.
+
+    Returns:
+        True for `true` or `t`, and False for `false` or `f`. Letter case is ignored.
+
+    Raises:
+        argparse.ArgumentTypeError: Any other text makes argparse reject the flag value.
+    """
+    normalized_value = value.lower()
+    if normalized_value not in {"true", "false", "t", "f"}:
+        raise argparse.ArgumentTypeError("Use true, false, t, or f.")
+    return normalized_value[:1] == "t"
 
 
 SCALAR_TYPES = {"string": str, "integer": int, "number": float, "boolean": boolean}
@@ -60,6 +71,7 @@ def add_operation_argument(
         required=parameter["required"],
         type=scalar_types[parameter["type"]],
         default=argparse.SUPPRESS,
+        metavar="{true,false,t,f}" if parameter["type"] == "boolean" else None,
         help=help_text.replace("%", "%%") if help_text else None,
     )
 
@@ -100,6 +112,13 @@ def main(args: Sequence[str] | None = None, *, authentication_required_code: str
     Args:
         args: Command arguments without the program name. Omit to read the process arguments.
         authentication_required_code: Diagnostic code for a missing or expired private session.
+
+    Returns:
+        Zero after a successful command or one when a saved-session read fails.
+        Login and explicit-address operations return their own command's status.
+
+    Raises:
+        SystemExit: Argparse exits with status zero for help or two for invalid arguments.
     """
     arguments = list(sys.argv[1:] if args is None else args)
     command_name = arguments[0] if arguments else ""
@@ -144,6 +163,6 @@ def main(args: Sequence[str] | None = None, *, authentication_required_code: str
         return 1
 
 
-def entrypoint():
+def entrypoint() -> None:
     """Exit the installed command with the status returned by the CLI dispatcher."""
     raise SystemExit(main())
