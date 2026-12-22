@@ -1,5 +1,7 @@
+import hashlib
 import http.server
 import importlib
+import inspect
 import io
 import json
 import os
@@ -8,12 +10,14 @@ import sys
 import threading
 from pathlib import Path
 from unittest.mock import Mock
+from uuid import uuid4
+from zipfile import ZipFile
 
 import pytest
 from graphql import build_schema, graphql_sync
 
 from website_client.browser import BrowserError
-from website_client.generation import generate
+from website_client.generation import generate, generate_openapi_client
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -124,6 +128,65 @@ def test_real_upstream_generators_emit_standalone_packages(generated: tuple[Path
         assert "playwright" in (project / "pyproject.toml").read_text()
     assert (graphql_project / "sample_graphql/client.py").exists()
     assert (rest_project / "sample_rest/api/default/get_item.py").exists()
+
+
+@pytest.mark.skipif(not Path("/opt/client-wheels").is_dir(), reason="Requires the offline wheel cache in the Docker test image")
+def test_openapi_package_excludes_private_samples(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fixtures_directory: Path = FIXTURES) -> None:
+    """Private OpenAPI values disappear from every artifact while the installed SDK retains documented inputs.
+
+    Args:
+        tmp_path: Temporary directory for the generated project and installed wheel.
+        monkeypatch: Adds the offline installer and installed SDK to the import path.
+        fixtures_directory: Directory containing the two-parameter record definition.
+    """
+    monkeypatch.syspath_prepend(str(fixtures_directory.parents[1] / "docker"))
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    from test_login import install_generated_wheel
+
+    definition = json.loads((fixtures_directory / "query-parameter-order.openapi.json").read_text())
+    operation = definition["paths"]["/record"]["get"]
+    credential, account = uuid4().hex, uuid4().hex
+    operation["description"] = f"Authorization: Bearer {credential}"
+    safe_help = "Filter records by label."
+    operation["parameters"][0]["description"] = safe_help
+    content = operation["responses"]["200"]["content"]["application/json"]
+    content["examples"] = {"record": {"value": {"subject": account}}}
+    source = json.dumps(definition)
+    original_digest = hashlib.sha256(source.encode()).hexdigest()
+    project = tmp_path / "generated"
+    environment = tmp_path / "installed"
+
+    report = generate_openapi_client(project, "private-record-client", source, website="https://example.test")
+    install_generated_wheel(project, environment)
+    help_result = subprocess.run([environment / "bin/private-record-client", "get-record", "--help"], cwd=tmp_path, capture_output=True, timeout=20)
+
+    samples = (credential.encode(), account.encode())
+    for path in project.rglob("*"):
+        if path.is_file() and path.suffix != ".whl":
+            contents = path.read_bytes()
+            leaked = any(sample in contents for sample in samples)
+            assert not leaked, f"Private sample in generated {path.relative_to(project)}"
+    with ZipFile(next((project / "dist").glob("*.whl"))) as wheel:
+        for member in wheel.namelist():
+            contents = wheel.read(member)
+            leaked = any(sample in contents for sample in samples)
+            assert not leaked, f"Private sample in wheel member {member}"
+    assert report["definitionSha256"] == original_digest
+    assert help_result.returncode == 0
+    help_leaked = any(sample in help_result.stdout + help_result.stderr for sample in samples)
+    assert not help_leaked, "Installed operation help disclosed a private sample."
+    assert all(name in help_result.stdout for name in (b"--a-first", b"--z-last"))
+
+    installed_package = next(environment.glob("lib/python*/site-packages/private_record_client"))
+    assert (installed_package / "py.typed").is_file()
+    monkeypatch.syspath_prepend(str(installed_package.parent))
+    method = importlib.import_module("private_record_client").Client.get_record
+    parameters = inspect.signature(method).parameters
+    assert parameters["a_first"].annotation is int
+    assert parameters["a_first"].default is inspect.Parameter.empty
+    assert parameters["z_last"].default is not inspect.Parameter.empty
+    documented = safe_help in (inspect.getdoc(method) or "")
+    assert documented, "The installed SDK lost the safe query parameter description."
 
 
 def test_generated_help_has_actual_inputs_and_write_labels(generated):
