@@ -7,7 +7,7 @@ import pytest
 
 from website_client.browser import BrowserError
 from website_client.cli import main
-from website_client.contracts import FrontendContracts, extract_documents
+from website_client.contracts import FrontendContracts, _form_encoding, extract_documents
 from website_client.discovery import Discovery
 from website_client.exploration import SiteExplorer, validate_exploration
 from website_client.exploration_policy import clean_navigation, graphql_read, request_allowed, safe_address
@@ -246,3 +246,26 @@ def test_exploration_cli_validation_precedes_login(monkeypatch, tmp_path, argume
 
     assert exit_code == 1
     factory.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("declared", "expected"),
+    [
+        (None, "multipart/form-data"),
+        ("TEXT/PLAIN", "text/plain"),
+        ("MuLtIpArT/FoRm-DaTa", "multipart/form-data"),
+        ("application/x-www-form-urlencoded", "application/x-www-form-urlencoded"),
+        ("", "application/x-www-form-urlencoded"),
+        (" text/plain ", "application/x-www-form-urlencoded"),
+    ],
+)
+def test_only_missing_submitter_encoding_inherits_multipart(declared: str | None, expected: str) -> None:
+    """A missing override inherits multipart while empty or invalid keywords use the HTML default.
+
+    Args:
+        declared: Submitter encoding attribute, or None when omitted.
+        expected: Encoding the report should record for this submitter.
+    """
+    observed = _form_encoding(declared, inherited="multipart/form-data")
+
+    assert observed == expected, f"Unexpected encoding for formenctype={declared!r}"
