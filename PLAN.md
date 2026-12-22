@@ -126,6 +126,16 @@ Explain REST and GraphQL through the same manifest fields. Check Python line len
    evidence separately from fixture results. Include tested commits and
    remaining limits in the review or handoff.
 
+## Review a candidate export for privacy
+
+Review a single named UTF-8 discovery manifest in memory. Its embedded artifacts are the complete candidate. Keep capture, normalization and local generation independent of this optional check. A ready service grants no permission to export.
+
+1. Validate the original bytes with the version 1 transport and integrity rules. Inspect the original decoded fields, including provenance, unassigned artifacts and future evidence. Parse embedded JSON separately. Keep ambiguous JSON, unsupported formats and unresolved evidence private.
+2. Require a trusted public vocabulary for free-form names and documentation. Keep credentials, account data and private examples out of that vocabulary. Check every location, including keys, filenames, reports and traffic. Return only fixed reasons on failure. Leave input bytes untouched.
+3. Bind successful review to the exact filename and bytes. Check that a rename, whitespace edit or content change invalidates the result. Leave publication and CLI changes to later work.
+
+Use synthetic fixtures to reproduce a ready service with private text. Check each location independently, clean approval, malformed inputs, diagnostic privacy and compatibility with saved manifests. Run the affected tests and contributor checker against the base. Review the full diff independently.
+
 ## Verify generation when a saved API definition is invalid
 
 1. Import a synthetic HTTP archive that records a named GraphQL query on an API host but has no response. Discovery supplies the operation document and its endpoint. The archive uses a reserved `.test` address.
