@@ -40,7 +40,13 @@ class ArtifactJSON(TypedDict):
     provenance: ProvenanceJSON
 
 
+class ExchangeJSON(TypedDict):
+    id: str
+    sourceArtifacts: list[str]
+
+
 class ServiceJSON(TypedDict):
+    exchanges: NotRequired[list[ExchangeJSON]]
     id: str
     protocol: str
     endpoint: str

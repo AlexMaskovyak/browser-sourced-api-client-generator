@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.support.api_manifests import FIXTURES, graphql_manifest, openapi_manifest
 from website_client.browser import BrowserError
@@ -325,3 +326,19 @@ def test_form_inventory_is_retained_without_fabricating_a_callable_contract() ->
     assert normalized.artifacts[0].content == item.content, "Normalization must preserve the form report"
     with pytest.raises(BrowserError):
         select_service(normalized)
+
+
+def test_conflicting_requirements_identify_only_disputed_fields() -> None:
+    """Competing published schemas identify the changed requirement without printing examples."""
+    first = openapi_manifest()
+    definition = json.loads(first.artifacts[0].content)
+    schema = definition["paths"]["/items/{item_id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    schema["required"] = ["id"]
+    schema["example"] = {"name": "private-sample"}
+    other = Artifact.create("other.yaml", "openapi", yaml.safe_dump(definition), "external")
+    second = Manifest.create((other,), (replace(first.services[0], schema_artifact=other.id),))
+
+    for inputs in ((first, second), (second, first)):
+        with pytest.raises(BrowserError, match=r"Disputed required fields: name$") as failure:
+            merge_manifests(inputs)
+        assert "private-sample" not in str(failure.value), "The error must omit example values"

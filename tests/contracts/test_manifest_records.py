@@ -341,3 +341,35 @@ def test_capture_transport_and_api_selection_exchange_records(tmp_path: Path) ->
     assert isinstance(target, Service), "Selection must return a Service record for the captured API."
     assert target.protocol is Protocol.OPENAPI, "The selected service must preserve the OpenAPI protocol of the captured definition."
     assert target.status is Status.READY, "The captured OpenAPI definition must be ready for generation after normalization."
+
+
+def test_legacy_services_round_trip_without_inventing_counts() -> None:
+    """Services from before exchange inventories retain their exact serialized fields."""
+    legacy = example_manifest()
+
+    restored = Manifest.from_dict(legacy)
+
+    assert restored.services[0].observation_count is None, "Missing evidence must leave the observation count unknown"
+    assert restored.to_dict() == legacy, "Reading a legacy manifest must not add an inventory"
+
+
+def test_exchange_ids_and_har_references_are_validated() -> None:
+    """Reject duplicate IDs, malformed digests, repeated sources and references to non-HAR documents."""
+    manifest = example_manifest()
+    har = Artifact.create("source.har", "har", "{}", "captured")
+    manifest["artifacts"].append(har.to_dict())
+    exchange = {"id": "a" * 64, "sourceArtifacts": [har.id]}
+    manifest["services"][0]["exchanges"] = [exchange]
+
+    assert Manifest.from_dict(manifest).to_dict() == manifest, "An inventory must survive serialization"
+    for invalid in (
+        [exchange, exchange],
+        [dict(exchange, id="invalid")],
+        [dict(exchange, sourceArtifacts=[])],
+        [dict(exchange, sourceArtifacts=[har.id, har.id])],
+        [dict(exchange, sourceArtifacts=["missing"])],
+        [dict(exchange, sourceArtifacts=[manifest["artifacts"][0]["id"]])],
+    ):
+        manifest["services"][0]["exchanges"] = invalid
+        with pytest.raises(BrowserError):
+            Manifest.from_dict(manifest)

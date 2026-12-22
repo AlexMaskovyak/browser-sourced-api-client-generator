@@ -16,6 +16,7 @@ from .wire_format import (
     PRODUCER,
     VERSION,
     ArtifactJSON,
+    ExchangeJSON,
     ManifestJSON,
     NormalizationJSON,
     ProducerJSON,
@@ -330,6 +331,13 @@ class Artifact(Record[ArtifactJSON]):
 
 
 @dataclass(frozen=True, slots=True)
+class Exchange(Record[ExchangeJSON]):
+    SCHEMA = "#/$defs/exchange"
+    id: str
+    source_artifacts: tuple[str, ...] = json_field("sourceArtifacts")
+
+
+@dataclass(frozen=True, slots=True)
 class Service(Record[ServiceJSON]):
     SCHEMA = "#/$defs/service"
     _ID_HEX_CHARACTERS: ClassVar[int] = SERVICE_ID_HEX_CHARACTERS
@@ -344,6 +352,12 @@ class Service(Record[ServiceJSON]):
     operation_names: tuple[str, ...] | None = json_field("operationNames", default=None, omit_none=True)
     source_schema_artifact: str | None = json_field("sourceSchemaArtifact", default=None, omit_none=True)
     compiled_operations_artifact: str | None = json_field("compiledOperationsArtifact", default=None, omit_none=True)
+    exchanges: tuple[Exchange, ...] | None = json_field("exchanges", default=None, omit_none=True)
+
+    @property
+    def observation_count(self) -> int | None:
+        """Return the distinct exchange count, or None when the producer supplied no inventory."""
+        return len(self.exchanges) if self.exchanges is not None else None
 
     @classmethod
     def create(
@@ -403,6 +417,8 @@ class Service(Record[ServiceJSON]):
     def __post_init__(self) -> None:
         """Validate the record and require its stored endpoint to already be canonical HTTPS."""
         Record.__post_init__(self)
+        if self.exchanges and len({item.id for item in self.exchanges}) != len(self.exchanges):
+            raise BrowserError("Duplicate exchange ID within a service.")
         if endpoint_url(self.endpoint) != self.endpoint:
             raise BrowserError("Service endpoint must be canonical HTTPS.")
 

@@ -7,7 +7,8 @@ from typing import TypeVar
 
 from ..browser import BrowserError
 from .model import MAX_MANIFEST_BYTES, digest, encoded
-from .records import DEFAULT_PRODUCER, Artifact, Confidence, Manifest, Producer, Service, SourceManifest
+from .records import DEFAULT_PRODUCER, Artifact, Confidence, Exchange, Manifest, Producer, Service, SourceManifest
+from .requirements import disputed_fields
 
 MAX_MERGE_MANIFESTS = 20
 Item = TypeVar("Item", bound=Hashable)
@@ -101,6 +102,9 @@ def select_schema(
         return prior
     if prior.confidence is not Confidence.INFERRED and incoming.confidence is Confidence.INFERRED:
         return prior
+    fields = disputed_fields(existing, candidate)
+    if fields:
+        raise BrowserError("Conflicting schemas for one service. Disputed required fields: " + ", ".join(fields))
     raise BrowserError("Conflicting schemas for one service; select or rename the producer's service.")
 
 
@@ -122,8 +126,24 @@ def merge_service(prior: Service, incoming: Service, artifacts: dict[str, Artifa
         prior,
         schema_artifact=selected.schema_artifact,
         confidence=selected.confidence,
+        exchanges=_merge_exchanges(prior, incoming),
         operation_artifacts=unique(prior.operation_artifacts + incoming.operation_artifacts),
     )
+
+
+def _merge_exchanges(prior: Service, incoming: Service) -> tuple[Exchange, ...] | None:
+    """Return sorted exchange IDs with all HAR references, or None for two legacy services.
+
+    Args:
+        prior: Existing observations for the service.
+        incoming: Observations from the next producer.
+    """
+    if prior.exchanges is None and incoming.exchanges is None:
+        return None
+    references: dict[str, set[str]] = {}
+    for exchange in (prior.exchanges or ()) + (incoming.exchanges or ()):
+        references.setdefault(exchange.id, set()).update(exchange.source_artifacts)
+    return tuple(Exchange(key, tuple(sorted(sources))) for key, sources in sorted(references.items()))
 
 
 def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:

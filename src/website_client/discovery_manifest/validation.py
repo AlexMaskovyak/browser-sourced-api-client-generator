@@ -76,6 +76,9 @@ def validate_manifest_json(
         if target["id"] in ids:
             raise BrowserError("Duplicate service ID.")
         ids.add(target["id"])
+        for exchange in target.get("exchanges", ()):
+            if any(reference not in artifacts or artifacts[reference]["kind"] != "har" for reference in exchange["sourceArtifacts"]):
+                raise BrowserError("An exchange must reference existing HAR artifacts.")
         references = target["operationArtifacts"] + [
             target[key]
             for key in (

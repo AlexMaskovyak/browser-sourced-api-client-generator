@@ -10,7 +10,7 @@ from urllib.parse import urljoin, urlsplit
 from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
 from .discovery_manifest import observed_endpoint, sha256
-from .discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Protocol, Service, Source
+from .discovery_manifest.records import Artifact, Confidence, Exchange, Kind, Manifest, Protocol, Service, Source
 
 if TYPE_CHECKING:
     from .discovery import Discovery
@@ -48,6 +48,7 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
     """
     artifacts: dict[str, Artifact] = {}
     targets: dict[str, Service] = {}
+    paths_by_artifact: dict[str, Mapping[str, Collection[str]]] = {}
     gql_endpoints = locations(discovery.graphql_endpoints)
     gql_schemas, operations = [], []
     for name, content in files.items():
@@ -83,6 +84,7 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
             )
         artifacts[item.id] = item
         if kind is Kind.OPENAPI:
+            paths_by_artifact[item.id] = spec.get("paths", {})
             # Published server URLs own the API address; relative URLs require
             # the observed specification location. Unresolved definitions stay
             # in the manifest for explicit binding instead of guessed endpoints.
@@ -136,7 +138,40 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
                 item,
                 provenance=replace(item.provenance, derived_from=individual_ids),
             )
-    return Manifest.create(tuple(artifacts.values()), tuple(targets.values()))
+    services = _attach_exchanges(discovery, artifacts.values(), targets.values(), paths_by_artifact)
+    return Manifest.create(tuple(artifacts.values()), services)
+
+
+def _attach_exchanges(
+    discovery: "Discovery",
+    artifacts: Iterable[Artifact],
+    services: Iterable[Service],
+    paths_by_artifact: Mapping[str, Mapping[str, Collection[str]]],
+) -> tuple[Service, ...]:
+    """Attach matching exchanges to each service, leaving inventories absent without the captured HAR.
+
+    Args:
+        discovery: Captured endpoint observations and exchange IDs.
+        artifacts: Documents available to reference by ID.
+        services: Bound REST and GraphQL services.
+        paths_by_artifact: OpenAPI route and method mappings keyed by definition ID.
+    """
+    captured = discovery.har_text()
+    har_sources = tuple(sorted(item.id for item in artifacts if item.kind is Kind.HAR and item.content == captured))
+    if not har_sources:
+        return tuple(services)
+    result = []
+    for target in services:
+        paths = paths_by_artifact.get(target.schema_artifact or "", {})
+        identities = {
+            identity
+            for route, endpoint in discovery.endpoints.items()
+            if observed_service(endpoint, target, paths)
+            for identity in discovery.exchange_ids.get(route, ())
+        }
+        exchanges = tuple(Exchange(identity, har_sources) for identity in sorted(identities))
+        result.append(replace(target, exchanges=exchanges))
+    return tuple(result)
 
 
 def captured_website(manifest: Manifest, service: Service, *, openapi_paths: Mapping[str, Collection[str]] | tuple[()] = ()) -> str | None:

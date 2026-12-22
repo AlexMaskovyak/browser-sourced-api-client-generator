@@ -11,6 +11,7 @@ from graphql import parse, print_ast
 from .discovery import FIELD, MAX_CAPTURE_BODY_BYTES, operation
 from .exploration_policy import safe_address
 from .operation_contracts import MAX_DOCUMENT_TOKENS
+from .source_evidence import unresolved_urls
 
 MAX_FORMS = 30
 MAX_FIELDS = 100
@@ -164,12 +165,16 @@ class FrontendContracts:
             if self.pending.pop(identifier, None) is not None:
                 self.omitted += 1
 
-    def drain(self):
+    def drain(self, *, max_module_bytes: int = MAX_MODULE_BYTES, max_source_bytes: int = MAX_SOURCE_BYTES) -> None:
         """Read bounded completed scripts and export literal named GraphQL declarations.
 
         Track declaration locations separately from observed executions; oversized, encoded
         or unreadable modules increment omissions rather than becoming verified contracts.
         Read bodies here because body commands inside network callbacks can stall requests.
+
+        Args:
+            max_module_bytes: Maximum size of one script.
+            max_source_bytes: Combined byte limit for inspected scripts.
         """
         completed, self.ready = self.ready, []
         for identifier, url in completed:
@@ -179,11 +184,12 @@ class FrontendContracts:
                 if (
                     body.get("base64Encoded")
                     or not isinstance(source, str)
-                    or len(source.encode()) > MAX_MODULE_BYTES
-                    or self.bytes_read + len(source.encode()) > MAX_SOURCE_BYTES
+                    or len(source.encode()) > max_module_bytes
+                    or self.bytes_read + len(source.encode()) > max_source_bytes
                 ):
                     raise ValueError()
                 self.bytes_read += len(source.encode())
+                self.discovery.unresolved_urls.update(unresolved_urls(source, safe_address(url).split("?")[0]))
                 documents = extract_documents(source)
                 names = []
                 for text in documents:

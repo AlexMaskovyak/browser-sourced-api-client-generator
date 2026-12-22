@@ -57,6 +57,16 @@ It does not establish live behavior or successful execution. A mutation may be
 fully described yet remain unexecuted. Reports retain form declarations and
 blocked request shapes without manufacturing a server schema from them.
 
+## Trace service observations
+
+A service may include an `exchanges` array. Each entry has a unique lowercase SHA-256 `id` and a nonempty `sourceArtifacts` array of distinct HAR artifact IDs. Count the entries to get the number of distinct observations. In Python, use `service.observation_count`. An empty array means zero observations. An absent array means the count is unknown. Reading an older version 1 manifest leaves the array absent.
+
+Discovery hashes the origin, route template, method, operation name, query names, body shapes, status, media type, capture time and request identifier when available. A sanitized HAR entry carries the result as `_exchangeId`. Reimport preserves a well-formed ID on entries marked `_sanitized`. Treat these producer claims as unverified evidence. Capture times with offsets compare in UTC. Without a distinguishing time or request identifier, identical sanitized structures count once. The ID excludes sample values, filenames and entry positions.
+
+Merging unions the HAR references for each exchange within a service. The inventory covers only producers that supplied evidence. The discovery report counts distinct observations separately from stored HAR entries. Repeated request and response shapes retain alternatives without inferring required fields. When peer OpenAPI definitions conflict, merge rejects the choice and names disputed required properties at matching schema locations in JSON or YAML definitions.
+
+Inspect `unresolvedUrls` in `discovery.json` for unverified JavaScript `fetch` references. Each entry gives the script location, character offset and a masked URL pattern. Expressions remain unresolved. The scanner never evaluates JavaScript, follows these URLs or assigns them to a service.
+
 ## Normalization and selection
 
 Normalization parses operation documents, resolves their fragments and variables,
