@@ -132,3 +132,11 @@ Explain REST and GraphQL through the same manifest fields. Check Python line len
 2. Save a manifest that combines this discovery evidence with an inferred OpenAPI definition that omits a required path parameter. Normalization checks each service independently. Generation selects a usable service and publishes a package with a report that identifies the selected service and blocked services.
 3. Check that the GraphQL package includes the recorded query and that the report names its endpoint and the blocked REST service. With only the invalid REST definition, check that generation exits with status 1, leaves the manifest intact, and creates no package.
 4. Combine a published OpenAPI definition with a GraphQL query that selects a field absent from its schema. Check that generation selects the REST service, publishes its operations and definition, and reports the GraphQL service as blocked. Run both blocked-only cases and verify exit status 1, an unchanged input, and no published package. Run the manifest recovery tests, contributor standards check, and complete Docker suite before handoff.
+
+## Record each submitter's form encoding
+
+During bounded exploration, inspect form declarations without submitting them. In `exploration.json`, each submitter keeps its action and method and gains an effective `enctype`. Use the submitter's explicit encoding when present, otherwise inherit the form's encoding. Apply HTML defaults for missing form encodings and invalid encodings. Preserve field constraints, inspection limits and the existing manifest format. Omit field values, selected options and hidden tokens.
+
+1. Reproduce the missing encoding on a synthetic multipart form with two submitters before changing inspection.
+2. Normalize declared encoding keywords using HTML defaults. Distinguish an absent override from an empty one. Document the inventory and leave navigation and request policy unchanged.
+3. Check inherited multipart, overridden plain text, URL-encoded defaults, action and method overrides, required PDF uploads and field constraints. Verify zero submissions, unchanged backend writes and no seeded values in output. Run discovery and manifest tests, contributor checks and the Docker suite. Review the full diff independently.
