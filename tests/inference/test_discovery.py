@@ -415,24 +415,38 @@ def test_flags_an_unsupported_request_body_and_omits_its_value() -> None:
 
 
 def test_repeated_samples_keep_unique_counts_and_stable_response_shapes() -> None:
-    """A timed copy counts once while a second request at the same instant preserves its different shape."""
-    first = synthetic_exchange(response={"total": 1})
-    first.update(startedDateTime="2026-02-01T00:00:00Z", _requestId="one")
-    other = synthetic_exchange(response={"currency": "USD"})
-    other.update(startedDateTime=first["startedDateTime"], _requestId="two")
-    outputs = []
-    for entries in ((first, first, other), (other, first, first)):
-        discovery = Discovery()
-        for entry in entries:
-            discovery.add(entry)
-        files = discovery.files("har")
-        report = json.loads(files["discovery.json"])
-        assert report["observations"] == 2, "Duplicate copies must count once in the report"
-        assert report["endpoints"][0]["observations"] == 2, "The endpoint must count independent requests"
-        outputs.append(files["openapi-inferred-0001.json"])
+    """A timed copy counts once while a second request preserves its different shape."""
+    total_read = synthetic_exchange(response={"total": 1})
+    total_read.update(startedDateTime="2026-02-01T00:00:00Z", _requestId="one")
+    currency_read = synthetic_exchange(response={"currency": "USD"})
+    currency_read.update(startedDateTime=total_read["startedDateTime"], _requestId="two")
 
-    assert outputs[0] == outputs[1], "Sample order must not select the response schema"
-    assert '"total"' in outputs[0] and '"currency"' in outputs[0], "Both observed field names must survive"
+    _, original = _discover_entries(total_read, total_read, currency_read)
+    _, reordered = _discover_entries(currency_read, total_read, total_read)
+
+    for files in (original, reordered):
+        report = json.loads(files["discovery.json"])
+        (endpoint,) = report["endpoints"]
+        assert report["observations"] == 2, f"Expected two distinct reads in the report, got {report['observations']}"
+        assert endpoint["observations"] == 2, f"Expected two reads for the route, got {endpoint['observations']}"
+
+    definition = original["openapi-inferred-0001.json"]
+    assert definition == reordered["openapi-inferred-0001.json"], "Reordering samples must preserve the inferred schema"
+    assert '"total"' in definition, "The first sample's total field must survive"
+    assert '"currency"' in definition, "The second sample's currency field must survive"
+
+
+def _discover_entries(*entries: dict[str, Any]) -> tuple[Discovery, dict[str, str]]:
+    """Return finalized observations and exported file contents keyed by filename.
+
+    Args:
+        entries: Synthetic HAR entries to process in the supplied order.
+    """
+    discovery = Discovery()
+    for entry in entries:
+        discovery.add(entry)
+    files = discovery.files("har")
+    return discovery, files
 
 
 def test_script_urls_remain_unresolved_without_copying_values(private_value: str) -> None:
@@ -441,18 +455,21 @@ def test_script_urls_remain_unresolved_without_copying_values(private_value: str
     Args:
         private_value: Synthetic value placed in the script and source query.
     """
-    discovery = Discovery()
-    entry = synthetic_exchange(f"https://example.test/app.js?key={private_value}")
-    script = 'fetch("/api/' + private_value + "?token=" + private_value + '"); fetch(dynamicUrl)'
+    script_url = "https://example.test/app.js"
+    entry = synthetic_exchange(f"{script_url}?key={private_value}")
+    script = f'fetch("/api/{private_value}?token={private_value}"); fetch(dynamicUrl)'
     entry["response"]["content"] = {"mimeType": "application/javascript", "text": script}
 
-    discovery.add(entry)
-    files = discovery.files("har")
-    report = json.loads(files["discovery.json"])
+    _, files = _discover_entries(entry)
 
-    assert private_value not in json.dumps(files), "Source text and query values must stay private"
-    assert [item["pattern"] for item in report["unresolvedUrls"]] == ["/api/{segment}", "{expression}"]
-    assert {item["source"] for item in report["unresolvedUrls"]} == {"https://example.test/app.js"}
+    report = json.loads(files["discovery.json"])
+    references = report["unresolvedUrls"]
+    patterns = [reference["pattern"] for reference in references]
+    sources = {reference["source"] for reference in references}
+    serialized_files = json.dumps(files)
+    assert private_value not in serialized_files, "Source text and query values must stay private"
+    assert patterns == ["/api/{segment}", "{expression}"], f"Expected a masked path and an unresolved expression, got {patterns}"
+    assert sources == {script_url}, f"Expected only the query-free script location, got {sources}"
     assert len(report["endpoints"]) == 1, "Only the observed script request can count as traffic"
 
 
@@ -461,51 +478,64 @@ def test_late_collection_and_sanitized_reimport_preserve_exchange_identity() -> 
     collection = synthetic_exchange("https://example.test/orders", response={"items": [{"id": "abc"}]})
     detail = synthetic_exchange("https://example.test/orders/abc", response={"id": "abc"})
     detail.update(startedDateTime="2026-02-01T00:00:00Z", _requestId="first")
-    other = dict(detail, _requestId="second")
-    results = []
-    for entries in ((collection, detail, other), (detail, other, collection)):
-        discovery = Discovery()
-        for entry in entries:
-            discovery.add(entry)
-        files = discovery.files("har")
-        saved = json.loads(files["capture.har"])["log"]["entries"]
-        replay = Discovery()
-        for item in saved:
-            replay.add(item)
-        replay.files("har")
-        assert replay.exchange_ids == discovery.exchange_ids, "Reimport must retain the original exchange identities"
-        assert len({item["_exchangeId"] for item in saved}) == 3, "Same-time requests with distinct IDs must remain distinct"
-        results.append((files["openapi-inferred-0001.json"], discovery.exchange_ids))
+    other_detail = dict(detail, _requestId="second")
 
-    assert results[0] == results[1], "A late collection must yield the same route template and evidence"
+    early, early_files = _discover_entries(collection, detail, other_detail)
+    late, late_files = _discover_entries(detail, other_detail, collection)
+
+    for discovery, files in ((early, early_files), (late, late_files)):
+        saved_har = json.loads(files["capture.har"])
+        entries = saved_har["log"]["entries"]
+        replay, _ = _discover_entries(*entries)
+        saved_ids = {entry["_exchangeId"] for entry in entries}
+        assert replay.exchange_ids == discovery.exchange_ids, "Reimport must retain the original exchange identities"
+        assert len(saved_ids) == 3, f"Expected three distinct exchanges despite identical detail timestamps, got {len(saved_ids)}"
+
+    definition = "openapi-inferred-0001.json"
+    assert early_files[definition] == late_files[definition], "A late collection must yield the same route template"
+    assert early.exchange_ids == late.exchange_ids, "A late collection must preserve exchange IDs by route"
 
 
 def test_invalid_duration_cannot_create_an_observation() -> None:
     """A discarded entry leaves no endpoint inventory referencing an empty HAR."""
+    entry = synthetic_exchange()
+    entry["time"] = "invalid"
     discovery = Discovery()
 
-    discovery.add(dict(synthetic_exchange(), time="invalid"))
+    discovery.add(entry)
 
-    assert discovery.omitted == 1 and not discovery.entries, "The malformed exchange must be omitted"
-    assert not discovery.exchange_ids and not discovery.endpoints, "No partial evidence may survive"
+    assert discovery.omitted == 1, f"Expected one omitted exchange, got {discovery.omitted}"
+    assert not discovery.entries, "An invalid duration must exclude the HAR entry"
+    assert not discovery.exchange_ids, "An omitted entry must not contribute an exchange ID"
+    assert not discovery.endpoints, "An omitted entry must not create a route"
 
 
 def test_failed_reads_share_proven_template_in_both_capture_orders() -> None:
     """A failed read at a proven detail path keeps its status and hides the record ID in either order."""
-    collection = synthetic_exchange("https://example.test/orders", response={"items": [{"id": "abc"}, {"id": "def"}]})
-    first = synthetic_exchange("https://example.test/orders/abc", response={"id": "abc"})
-    second = synthetic_exchange("https://example.test/orders/def", response={"id": "def"})
-    failure = synthetic_exchange("https://example.test/orders/abc", response={})
+    origin = "https://example.test"
+    collection_url = f"{origin}/orders"
+    collection = synthetic_exchange(collection_url, response={"items": [{"id": "abc"}, {"id": "def"}]})
+    first = synthetic_exchange(f"{collection_url}/abc", response={"id": "abc"})
+    second = synthetic_exchange(f"{collection_url}/def", response={"id": "def"})
+    failure = synthetic_exchange(f"{collection_url}/abc", response={})
     failure["response"]["status"] = 404
-    results = []
-    for entries in ((collection, first, failure, second), (first, failure, second, collection)):
-        discovery = Discovery()
-        for entry in entries:
-            discovery.add(entry)
 
-        files = discovery.files("har")
-        assert "/orders/abc" not in json.dumps(files), "The failed read must also hide the identified record"
-        results.append((files["openapi-inferred-0001.json"], discovery.exchange_ids))
+    early, early_files = _discover_entries(collection, first, failure, second)
+    late, late_files = _discover_entries(first, failure, second, collection)
 
-    assert results[0] == results[1], "The collection position must not change the definition or identity"
-    assert len(results[0][1][("https://example.test", "/orders/{id_2}", "GET", "")]) == 2, "Only shape and status distinguish these untimed reads"
+    for files in (early_files, late_files):
+        serialized_files = json.dumps(files)
+        assert "/orders/abc" not in serialized_files, "The failed read must also hide the identified record"
+        assert "/orders/def" not in serialized_files, "The second detail read must hide its identifier"
+
+    definition = "openapi-inferred-0001.json"
+    assert early_files[definition] == late_files[definition], "Collection order must preserve the inferred definition"
+    assert early.exchange_ids == late.exchange_ids, "Collection order must preserve exchange IDs by route"
+    detail_path = "/orders/{id_2}"
+    detail_route = (origin, detail_path, "GET", "")
+    detail_ids = early.exchange_ids.get(detail_route, set())
+    assert len(detail_ids) == 2, f"Expected one success and one failure after deduplication, got {len(detail_ids)} IDs"
+    specification = json.loads(early_files[definition])
+    detail_operation = specification["paths"][detail_path]["get"]
+    statuses = set(detail_operation["responses"])
+    assert statuses == {"200", "404"}, f"Expected both status codes on the shared detail route, got {statuses}"

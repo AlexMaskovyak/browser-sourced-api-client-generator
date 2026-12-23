@@ -2,74 +2,119 @@
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import datetime, timezone
-from typing import Any
+from itertools import chain, islice
+from typing import Any, TypeAlias
 
 from .discovery_manifest import sha256
 
+RouteKey: TypeAlias = tuple[str, str, str, str]
+Schema: TypeAlias = dict[str, Any]
 
-def exchange_id(endpoint: tuple[str, ...], fingerprint: str) -> str:
-    """Bind a sample fingerprint to the resolved route, or preserve an imported exchange ID.
+
+def exchange_id(endpoint: RouteKey, fingerprint: str) -> str:
+    """Return the saved ID on reimport or hash the sample with its resolved route.
 
     Args:
-        endpoint: Origin, route template, method and operation name.
-        fingerprint: Canonical sample digest or a validated saved ID with a prefix.
+        endpoint: Origin, route template, method and GraphQL operation name in that order.
+        fingerprint: Sample digest or a saved exchange ID prefixed with `saved:`.
     """
     if fingerprint.startswith("saved:"):
         return fingerprint.removeprefix("saved:")
-    return sha256(json.dumps((endpoint, fingerprint)))
+    route_and_sample = json.dumps((endpoint, fingerprint))
+    return sha256(route_and_sample)
 
 
-def sample_fingerprint(entry: Mapping[str, object], structure: tuple[object, ...]) -> str:
-    """Return a stable digest for one timed request, falling back to its sanitized structure.
+def sample_fingerprint(entry: Mapping[str, object], structure: tuple[list[str], Schema, int, str, Schema]) -> str:
+    """Return a digest independent of the route, or a prefixed ID from a sanitized HAR.
+
+    Without timing or a request ID, identical sanitized structures count once.
 
     Args:
-        entry: Original HAR entry with optional capture time and request identifier.
-        structure: Query names, body shapes, status and media type without sample values.
+        entry: HAR entry supplying optional timing, request ID and reimport metadata.
+        structure: Sorted query names, request shape, status, response media type and
+            response shape, all without sample values.
     """
-    saved = entry.get("_exchangeId")
-    if entry.get("_sanitized") is True and isinstance(saved, str) and re.fullmatch("[0-9a-f]{64}", saved):
-        return "saved:" + saved
-    started = entry.get("startedDateTime")
+    saved_id = entry.get("_exchangeId")
+    if entry.get("_sanitized") is True and isinstance(saved_id, str) and re.fullmatch("[0-9a-f]{64}", saved_id):
+        return "saved:" + saved_id
+
+    started_at = _capture_time(entry.get("startedDateTime"))
+    default_request_id = entry.get("requestId")
+    request_id = entry.get("_requestId", default_request_id)
+    if type(request_id) not in (str, int):
+        request_id = None
+
+    serialized_sample = json.dumps((started_at, request_id, structure), sort_keys=True)
+    return sha256(serialized_sample)
+
+
+def _capture_time(timestamp: object) -> str | None:
+    """Return an ISO timestamp with offsets normalized to UTC, or None for missing or invalid input.
+
+    Args:
+        timestamp: HAR start time before sanitization.
+    """
+    if not isinstance(timestamp, str):
+        return None
     try:
-        instant = datetime.fromisoformat(started) if isinstance(started, str) else None
+        instant = datetime.fromisoformat(timestamp)
     except ValueError:
-        instant = None
-    if instant and instant.tzinfo:
+        return None
+    if instant.tzinfo:
         instant = instant.astimezone(timezone.utc)
-    identifier = entry.get("_requestId", entry.get("requestId"))
-    if type(identifier) not in (str, int):
-        identifier = None
-    identity = (instant.isoformat() if instant else None, identifier, structure)
-    return sha256(json.dumps(identity, sort_keys=True))
+    return instant.isoformat()
 
 
 def unresolved_urls(source: str, location: str, *, limit: int = 100) -> set[tuple[str, int, str]]:
-    """Return script locations, character offsets and unverified fetch URL patterns.
+    """Return script locations, argument offsets and masked patterns for unverified fetch calls.
 
     Args:
         source: Bounded JavaScript text to inspect without evaluating expressions.
         location: Sanitized script location without query values.
         limit: Maximum number of references to keep from one script.
     """
-    result = set()
-    for match in re.finditer(r"\bfetch\s*\(\s*", source):
-        offset = match.end()
-        literal = re.match(r"""(["'`])([^"'\n`\\]*)\1""", source[offset : offset + 8192])
-        pattern = "{expression}"
-        if literal:
-            path = re.split(r"[?#]", literal[2], maxsplit=1)[0]
-            path = re.sub(r"^https?://[^/]*", "{origin}", path)
-            segments = path.split("/", 32)[:32]
-            pattern = "/".join(segment if re.fullmatch(r"api|v[0-9]{1,2}|\{origin\}|", segment) else "{segment}" for segment in segments)
-        result.add((location, offset, pattern))
-        if len(result) >= limit:
-            break
-    return result
+    calls = re.finditer(r"\bfetch\s*\(\s*", source)
+    bounded_calls = islice(calls, limit)
+    offsets = (call.end() for call in bounded_calls)
+    return {(location, offset, _masked_fetch_argument(source, offset)) for offset in offsets}
 
 
-def combine_shapes(previous: dict[str, Any] | None, observed: dict[str, Any]) -> dict[str, Any]:
+def _masked_fetch_argument(source: str, offset: int, *, max_characters: int = 8192, max_segments: int = 32) -> str:
+    """Return a masked URL path or a placeholder for an expression or incomplete literal.
+
+    Args:
+        source: JavaScript containing the fetch call.
+        offset: Character position of the first argument.
+        max_characters: Maximum argument length to inspect.
+        max_segments: Maximum number of path segments to show.
+    """
+    argument = source[offset : offset + max_characters]
+    literal = re.match(r"""(["'`])([^"'\n`\\]*)\1""", argument)
+    if not literal:
+        return "{expression}"
+
+    path, *_ = re.split(r"[?#]", literal[2], maxsplit=1)
+    masked_origin = re.sub(r"^https?://[^/]*", "{origin}", path)
+    segments = masked_origin.split("/", max_segments)
+    visible_segments = islice(segments, max_segments)
+    masked_segments = (_masked_segment(segment) for segment in visible_segments)
+    return "/".join(masked_segments)
+
+
+def _masked_segment(segment: str) -> str:
+    """Keep only route structure and replace any other text with a placeholder.
+
+    Args:
+        segment: One part of a URL path after removing query values and the host.
+    """
+    if segment in {"", "api", "{origin}"} or re.fullmatch(r"v[0-9]{1,2}", segment):
+        return segment
+    return "{segment}"
+
+
+def combine_shapes(previous: Schema | None, observed: Schema) -> Schema:
     """Return a stable union of observed types without declaring sample fields required.
 
     Args:
@@ -78,8 +123,22 @@ def combine_shapes(previous: dict[str, Any] | None, observed: dict[str, Any]) ->
     """
     if previous is None or previous == observed:
         return observed
-    alternatives = {}
-    for schema in (previous, observed):
-        for variant in schema.get("anyOf", [schema]):
-            alternatives[json.dumps(variant, sort_keys=True)] = variant
-    return {"anyOf": [alternatives[key] for key in sorted(alternatives)]}
+
+    previous_shapes = _variants(previous)
+    observed_shapes = _variants(observed)
+    variants = chain(previous_shapes, observed_shapes)
+    by_structure = {json.dumps(variant, sort_keys=True): variant for variant in variants}
+    ordered_keys = sorted(by_structure)
+    return {"anyOf": [by_structure[key] for key in ordered_keys]}
+
+
+def _variants(schema: Schema) -> Iterator[Schema]:
+    """Yield each alternative once per occurrence, or the schema itself for a single shape.
+
+    Args:
+        schema: Inferred shape that may already combine multiple samples.
+    """
+    if "anyOf" in schema:
+        yield from schema["anyOf"]
+    else:
+        yield schema
