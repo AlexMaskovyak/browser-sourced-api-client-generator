@@ -9,6 +9,7 @@ from itertools import islice
 from urllib.parse import urljoin
 
 from graphql import parse, print_ast
+from playwright.sync_api import Page
 
 from .discovery import FIELD, MAX_CAPTURE_BODY_BYTES, operation
 from .exploration_policy import safe_address
@@ -28,35 +29,51 @@ LITERAL = r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`)'
 GRAPHQL_LITERAL = re.compile(r"(?:\bbody\s*:\s*|\b(?:gql|graphql)\s*)" + LITERAL, re.S)
 
 
-def inspect_forms(page):
-    """Inventory bounded form declarations and validation attributes without reading values.
+def inspect_forms(
+    page: Page,
+    *,
+    max_forms: int = MAX_FORMS,
+    max_fields: int = MAX_FIELDS,
+    field_pattern: re.Pattern[str] = FIELD,
+    max_attribute_characters: int = MAX_VALIDATION_ATTRIBUTE_CHARACTERS,
+) -> tuple[list[dict[str, object]], bool]:
+    """Return form declarations and whether the page exceeds the form limit.
 
-    Return declarations plus a form-limit flag; no form or submitter is executed, and
-    field truncation is reported separately for each form.
+    Each declaration includes field constraints, field truncation and effective
+    submitter settings. Pages without forms return an empty list and False.
+    Inspection never reads values or submits a form.
+
+    Args:
+        page: Browser page to inspect.
+        max_forms: Maximum number of forms to inspect on this page.
+        max_fields: Maximum number of controls to inspect per form.
+        field_pattern: Pattern for field names safe to include in the report.
+        max_attribute_characters: Maximum characters retained per validation attribute.
     """
     forms = page.locator('form, [role="form"]')
     result = []
-    truncated = forms.count() > MAX_FORMS
-    for index in range(min(forms.count(), MAX_FORMS)):
+    truncated = forms.count() > max_forms
+    for index in range(min(forms.count(), max_forms)):
         form = forms.nth(index)
         native_form = form.locator("xpath=self::form").count() > 0
         method = (form.get_attribute("method") or ("get" if native_form else "unknown")).upper()
+        encoding = _form_encoding(form.get_attribute("enctype"))
         fields = form.locator("input, select, textarea, button")
         row = {
             "action": safe_address(urljoin(page.url, form.get_attribute("action") or page.url)),
             "method": method,
-            "enctype": form.get_attribute("enctype") or "application/x-www-form-urlencoded",
+            "enctype": encoding,
             "source": "declared_form",
             "executed": False,
             "apiContractVerified": False,
             "fields": [],
             "submitters": [],
-            "fieldsTruncated": fields.count() > MAX_FIELDS,
+            "fieldsTruncated": fields.count() > max_fields,
         }
         field_count = 0
         for element in ("input", "select", "textarea", "button"):
             elements = form.locator(element)
-            for field_index in range(min(elements.count(), MAX_FIELDS - field_count)):
+            for field_index in range(min(elements.count(), max_fields - field_count)):
                 field_count += 1
                 field = elements.nth(field_index)
                 name = field.get_attribute("name")
@@ -74,6 +91,7 @@ def inspect_forms(page):
                                 )
                             ),
                             "method": (field.get_attribute("formmethod") or method).upper(),
+                            "enctype": _form_encoding(field.get_attribute("formenctype"), inherited=encoding),
                             "executed": False,
                         }
                     )
@@ -93,9 +111,9 @@ def inspect_forms(page):
                 }
                 row["fields"].append(
                     {
-                        "name": name if FIELD.fullmatch(name) else "[field name omitted]",
+                        "name": name if field_pattern.fullmatch(name) else "[field name omitted]",
                         "element": element,
-                        **{key: value[:MAX_VALIDATION_ATTRIBUTE_CHARACTERS] for key, value in attributes.items() if value is not None},
+                        **{key: value[:max_attribute_characters] for key, value in attributes.items() if value is not None},
                         "required": field.get_attribute("required") is not None,
                         "multiple": field.get_attribute("multiple") is not None,
                         "disabled": field.get_attribute("disabled") is not None,
@@ -104,6 +122,22 @@ def inspect_forms(page):
                 # Never read input values, selected options or hidden tokens.
         result.append(row)
     return result, truncated
+
+
+def _form_encoding(declared: str | None, *, inherited: str | None = None) -> str:
+    """Return the canonical HTML encoding, defaulting invalid declarations to URL encoding.
+
+    Args:
+        declared: The enctype or formenctype attribute, or None when absent.
+        inherited: Form encoding used only when a submitter omits its override.
+    """
+    if declared is None and inherited is not None:
+        return inherited
+
+    keyword = (declared or "").lower()
+    if keyword in {"multipart/form-data", "text/plain"}:
+        return keyword
+    return "application/x-www-form-urlencoded"
 
 
 def extract_documents(source: str, *, max_module_bytes: int = MAX_MODULE_BYTES) -> list[str]:

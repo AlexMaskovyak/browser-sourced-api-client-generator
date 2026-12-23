@@ -258,10 +258,7 @@ poetry run website-client discover --url https://app.example.com --explore --out
 
 The walk uses fixed rules and needs no language model, account for one or API
 key. It may open **Add**, **New**, **Edit**, **Create** or **Upload** dialogs.
-It leaves submit controls alone. Form declarations record the action, method,
-encoding, accepted upload types, named fields and constraints. A submit button
-can override the form action or method. The report records these overrides. It leaves out input
-contents, selections and hidden tokens.
+It leaves submit controls alone. Form declarations record the action, method, encoding, accepted upload types, named fields and constraints. Each entry in `submitters` records the effective `action`, `method` and `enctype`. A submit button inherits the form’s encoding unless it sets `formenctype`. A missing form encoding or an invalid encoding defaults to `application/x-www-form-urlencoded`. The report leaves out input contents, selections and hidden tokens.
 
 The walk reads loaded same-origin scripts for literal `gql` or `graphql`
 templates and supported `body` strings. Exportable named queries and mutations
