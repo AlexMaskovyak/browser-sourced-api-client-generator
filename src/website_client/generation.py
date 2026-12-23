@@ -23,10 +23,11 @@ from graphql.language.ast import OperationDefinitionNode
 from openapi_python_client.strings import ClassName
 
 from .browser import BrowserError
-from .definitions import graphql_schema, openapi_document, openapi_operations, read_document
+from .definitions import graphql_schema, openapi_operations, read_document
 from .discovery import new_output
 from .openapi_generation import configure_openapi_writes, request_keyword_expressions, request_path_template
 from .operation_requests import RequestStyle
+from .package_privacy import check_operation_values, package_openapi, package_schema
 
 GENERATOR_TIMEOUT_SECONDS = 120
 PRIVATE_DIRECTORY_MODE = 0o700
@@ -219,7 +220,7 @@ def openapi_class_overrides(spec: dict[str, Any]) -> dict[str, dict[str, str]]:
     return {"Unset": {"class_name": replacement_name}}
 
 
-def generate_openapi_project(stage: Path, name: str, package: str, source: str) -> GeneratedProject:
+def generate_openapi_project(stage: Path, name: str, package: str, spec: dict[str, Any]) -> GeneratedProject:
     """Run openapi-python-client and inspect its SDK in private staging.
 
     Reject backend warnings and disable post-generation shell hooks. Publication
@@ -229,12 +230,11 @@ def generate_openapi_project(stage: Path, name: str, package: str, source: str) 
         stage: Private workspace for the prepared definition and generated project.
         name: Distribution name passed to the upstream generator.
         package: Import name for the generated Python package.
-        source: OpenAPI document as JSON or YAML.
+        spec: Validated OpenAPI definition prepared for distribution.
 
     Returns:
         Staged SDK and its operation metadata.
     """
-    spec = openapi_document(source)
     definition_path = stage / "openapi.json"
     configuration_path = stage / "config.json"
     project = stage / "project"
@@ -297,7 +297,8 @@ def generate_openapi_client(
     output = new_output(output)
     package = package_name_for(name)
     with tempfile.TemporaryDirectory(prefix="website-client-generation-") as directory:
-        project = generate_openapi_project(Path(directory), name, package, source)
+        spec = package_openapi(source)
+        project = generate_openapi_project(Path(directory), name, package, spec)
         write_runtime_files(project)
         if project.operations:
             write_project_readme(project, name)
@@ -315,20 +316,20 @@ def generate_openapi_client(
                     operation=next(iter(project.operations)),
                 )
             )
-        public_client = add_public_client(project, name, source, website, api_base_url)
+        public_client = add_public_client(project, name, spec, website, api_base_url)
         configure_openapi_package(project.directory, name, package, public_client=public_client)
         report = write_generation_report(project, source, lineage=lineage)
         publish_tree(project.directory, output)
         return report
 
 
-def add_public_client(project: GeneratedProject, name: str, source: str, website: str | None, api_base_url: str | None) -> bool:
+def add_public_client(project: GeneratedProject, name: str, spec: dict[str, Any], website: str | None, api_base_url: str | None) -> bool:
     """Package supported website reads; return whether the public CLI is available.
 
     Args:
         project: Staged OpenAPI SDK.
         name: Installed command name.
-        source: OpenAPI document describing the available reads.
+        spec: Prepared OpenAPI document describing the available reads.
         website: Recorded sign-in page, if available.
         api_base_url: Selected API base address. Omit for a same-site dashboard.
     """
@@ -336,7 +337,7 @@ def add_public_client(project: GeneratedProject, name: str, source: str, website
         return False
     from .public_generation import public_operations, write_public_readme, write_public_sources
 
-    operations = public_operations(project, openapi_document(source), browser_manifest=api_base_url is not None)
+    operations = public_operations(project, spec, browser_manifest=api_base_url is not None)
     if not operations:
         return False
     write_public_sources(project, website, api_base_url or website, operations)
@@ -453,8 +454,9 @@ def generate_graphql_project(stage: Path, name: str, package: str, source: str, 
     """
     if not operations_path:
         raise BrowserError("GraphQL generation requires --operations as well as --graphql-schema.")
-    schema_sdl = graphql_schema(source)
+    schema_sdl = package_schema(graphql_schema(source))
     document, selected = validated_graphql_operations(schema_sdl, operations_path)
+    check_operation_values(document)
     project = stage / "project"
     project.mkdir()
     configuration_path = write_graphql_configuration(stage, project, package, schema_sdl, document)

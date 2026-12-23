@@ -413,6 +413,12 @@ machine with this generator installed. For other inputs, merging captures or
 chaining commands through stdin and stdout, see the [manifest pipeline
 guide](docs/discovery-pipeline.md).
 
+### Prepare definitions for packaging
+
+Remove private records and credentials from your inputs. Generation omits OpenAPI examples, contact details and most vendor extensions. It replaces documentation that looks like credentials or account data and rejects suspect defaults or constraints that could change a request. The report hashes the original input. Review the generated project before sharing it. Text checks cannot identify every private value in ordinary prose.
+
+Use GraphQL variables for string and numeric record values. Generation rejects embedded strings and most numeric literals, including in defaults. Numeric pagination arguments such as `limit` and `offset` remain supported. Remove private schema defaults before generating a package.
+
 ### Generate directly from OpenAPI
 
 Use a validated OpenAPI 3.0 or 3.1 JSON or YAML file. The example uses the local

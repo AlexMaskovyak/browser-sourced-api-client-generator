@@ -8,7 +8,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, TypedDict
 
-from graphql import parse_type
+from graphql import parse, parse_type
 from graphql.language.ast import TypeNode
 
 from .browser import BrowserError
@@ -18,6 +18,7 @@ from .generation import GeneratedProject, package_name_for, publish_tree, render
 from .manifest_capture import captured_website
 from .operation_contracts import Operation, Variable, compile_operations
 from .operation_requests import RequestMethod, RequestStyle, request_styles
+from .package_privacy import check_operation_values
 
 PYTHON_SCALARS = {"Boolean": "bool", "Float": "float | int", "ID": "str | int", "Int": "int", "String": "str"}
 
@@ -146,6 +147,7 @@ def generate_operation_client(manifest: Manifest, target: Service, output: str |
     styles = request_styles(manifest, target.endpoint)
     metadata, methods = {}, []
     for operation in operations:
+        check_operation_values(parse(operation.document))
         # An imported document has no observed HTTP verb. POST is the explicit
         # default; a captured GET mutation is invalid rather than silently repaired.
         style = styles.get(operation.name, RequestStyle())

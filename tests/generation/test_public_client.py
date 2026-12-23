@@ -200,3 +200,37 @@ def test_published_read_keeps_the_generated_sdk_method_name(tmp_path: Path, oper
     metadata = json.loads((module / "_public.json").read_text())
     assert set(upstream) == set(metadata["operations"])
     assert metadata["operations"]["get_record"]["module"] == "published_record_client.api.default.get_record"
+
+
+def test_public_metadata_omits_private_annotations_and_preserves_wire_names(tmp_path: Path) -> None:
+    """Parameter and schema descriptions share the package privacy check without losing field names.
+
+    Args:
+        tmp_path: Parent for the generated SDK and its public command metadata.
+    """
+    definition_path = Path(__file__).resolve().parents[1] / "fixtures/query-parameter-order.openapi.json"
+    definition = json.loads(definition_path.read_text())
+    operation = definition["paths"]["/record"]["get"]
+    optional, required = operation["parameters"]
+    credential, account = "opaque-7Zm9", "entry-38Ux"
+    optional["description"] = f"Set session_token={credential}"
+    required["schema"]["description"] = f"Account: {account}"
+    response = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    fields = {"example", "examples", "description", "default", "token", "x-label"}
+    response["properties"] = {name: {"type": "string", "example": account} for name in sorted(fields)}
+    response["x-samples"] = [{"subject": account}]
+    output = tmp_path / "client"
+
+    generate_openapi_client(output, "record-client", json.dumps(definition), website="https://example.test")
+
+    for path in output.rglob("*"):
+        if path.is_file():
+            contents = path.read_bytes()
+            leaked = any(value.encode() in contents for value in (credential, account))
+            assert not leaked, f"Private definition content in {path.relative_to(output)}"
+    published = json.loads((output / "openapi.json").read_text())
+    schema = published["paths"]["/record"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    assert set(schema["properties"]) == fields
+    inventory = json.loads((output / "record_client/_public.json").read_text())
+    parameters = inventory["operations"]["get_record"]["parameters"]
+    assert {item["wire"]: item["python"] for item in parameters} == {"z-last": "z_last", "a-first": "a_first"}
