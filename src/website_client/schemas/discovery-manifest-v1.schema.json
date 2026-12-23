@@ -39,11 +39,20 @@
         }
       }
     },
+    "exchange": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "sourceArtifacts"],
+      "properties": {
+        "id": {"$ref": "#/$defs/hash", "maxLength": 64},
+        "sourceArtifacts": {"type": "array", "minItems": 1, "maxItems": 500, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}}
+      }
+    },
     "service": {
       "type": "object", "additionalProperties": false,
       "required": ["id", "protocol", "endpoint", "schemaArtifact", "operationArtifacts", "confidence"],
       "properties": {
         "id": {"$ref": "#/$defs/id"},
+        "exchanges": {"type": "array", "items": {"$ref": "#/$defs/exchange"}},
         "protocol": {"enum": ["openapi", "graphql"]},
         "endpoint": {"type": "string", "maxLength": 8192},
         "schemaArtifact": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},

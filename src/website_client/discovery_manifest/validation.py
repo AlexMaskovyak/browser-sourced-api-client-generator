@@ -69,6 +69,7 @@ def validate_manifest_json(
         if sha256(item["content"]) != item["sha256"]:
             raise BrowserError("Artifact hash mismatch; no generation was performed.")
         artifacts[item["id"]] = item
+    har_ids = {identifier for identifier, document in artifacts.items() if document["kind"] == "har"}
     ids = set()
     for target in value["services"]:
         if endpoint_url(target["endpoint"]) != target["endpoint"]:
@@ -76,6 +77,9 @@ def validate_manifest_json(
         if target["id"] in ids:
             raise BrowserError("Duplicate service ID.")
         ids.add(target["id"])
+        for exchange in target.get("exchanges", ()):
+            if not har_ids.issuperset(exchange["sourceArtifacts"]):
+                raise BrowserError("An exchange must reference existing HAR artifacts.")
         references = target["operationArtifacts"] + [
             target[key]
             for key in (

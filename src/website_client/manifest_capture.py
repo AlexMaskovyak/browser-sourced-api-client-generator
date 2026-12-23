@@ -4,13 +4,14 @@ import json
 import re
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import replace
+from itertools import chain
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlsplit
 
 from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
 from .discovery_manifest import observed_endpoint, sha256
-from .discovery_manifest.records import Artifact, Confidence, Kind, Manifest, Protocol, Service, Source
+from .discovery_manifest.records import Artifact, Confidence, Exchange, Kind, Manifest, Protocol, Service, Source
 
 if TYPE_CHECKING:
     from .discovery import Discovery
@@ -48,6 +49,7 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
     """
     artifacts: dict[str, Artifact] = {}
     targets: dict[str, Service] = {}
+    paths_by_artifact: dict[str, Mapping[str, Collection[str]]] = {}
     gql_endpoints = locations(discovery.graphql_endpoints)
     gql_schemas, operations = [], []
     for name, content in files.items():
@@ -83,6 +85,7 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
             )
         artifacts[item.id] = item
         if kind is Kind.OPENAPI:
+            paths_by_artifact[item.id] = spec.get("paths", {})
             # Published server URLs own the API address; relative URLs require
             # the observed specification location. Unresolved definitions stay
             # in the manifest for explicit binding instead of guessed endpoints.
@@ -136,7 +139,55 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
                 item,
                 provenance=replace(item.provenance, derived_from=individual_ids),
             )
-    return Manifest.create(tuple(artifacts.values()), tuple(targets.values()))
+    services = _attach_exchanges(discovery, artifacts.values(), targets.values(), paths_by_artifact)
+    return Manifest.create(tuple(artifacts.values()), services)
+
+
+def _attach_exchanges(
+    discovery: "Discovery",
+    artifacts: Iterable[Artifact],
+    services: Iterable[Service],
+    paths_by_artifact: Mapping[str, Mapping[str, Collection[str]]],
+) -> tuple[Service, ...]:
+    """Return services with matching exchanges, leaving them unchanged without the captured HAR.
+
+    Args:
+        discovery: Captured endpoint observations and exchange IDs.
+        artifacts: Documents available to reference by ID.
+        services: Bound REST and GraphQL services.
+        paths_by_artifact: OpenAPI route and method mappings keyed by definition ID.
+    """
+    captured_har = discovery.har_text()
+    har_files = (document for document in artifacts if document.kind is Kind.HAR)
+    matching_ids = (document.id for document in har_files if document.content == captured_har)
+    ordered_ids = sorted(matching_ids)
+    source_ids = tuple(ordered_ids)
+    if not source_ids:
+        return tuple(services)
+
+    updated_services = []
+    for service in services:
+        paths = paths_by_artifact.get(service.schema_artifact or "", {})
+        exchange_ids = _service_exchange_ids(discovery, service, paths)
+        exchanges = tuple(Exchange(exchange_id, source_ids) for exchange_id in exchange_ids)
+        updated_services.append(replace(service, exchanges=exchanges))
+    return tuple(updated_services)
+
+
+def _service_exchange_ids(discovery: "Discovery", service: Service, paths: Mapping[str, Collection[str]]) -> list[str]:
+    """Return sorted distinct exchange IDs, or an empty list if no observed route matches.
+
+    Args:
+        discovery: Captured endpoints and exchange IDs grouped by route.
+        service: Service whose origin and protocol must match each observation.
+        paths: Declared REST methods by route, empty for GraphQL.
+    """
+    endpoints = discovery.endpoints.items()
+    matching_routes = (route for route, endpoint in endpoints if observed_service(endpoint, service, paths))
+    ids_by_route = (discovery.exchange_ids.get(route, ()) for route in matching_routes)
+    all_ids = chain.from_iterable(ids_by_route)
+    unique_ids = set(all_ids)
+    return sorted(unique_ids)
 
 
 def captured_website(manifest: Manifest, service: Service, *, openapi_paths: Mapping[str, Collection[str]] | tuple[()] = ()) -> str | None:

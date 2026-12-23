@@ -57,6 +57,20 @@ It does not establish live behavior or successful execution. A mutation may be
 fully described yet remain unexecuted. Reports retain form declarations and
 blocked request shapes without manufacturing a server schema from them.
 
+## Count requests across capture files
+
+Suppose you read `GET /orders` twice at different times. You save both reads in an HTTP Archive (HAR) file and import a copy with the entries reversed. After you merge the two manifests, the service still has two exchanges. Each exchange represents one request and its response and lists both files as sources.
+
+Use `service.observation_count` in Python or count the entries in the service’s `exchanges` array in JSON. An empty array means zero recorded exchanges. If the array is missing, the count is unknown and Python returns `None`. Older version 1 manifests keep the field absent. When only some inputs provide exchange lists, the count covers those inputs alone.
+
+Each exchange has a lowercase SHA-256 identifier in `id`. Its `sourceArtifacts` list contains the distinct IDs of the HAR files that include the exchange. The discovery report shows the distinct count in `observations` and the number of stored entries in `harEntries`.
+
+Discovery compares the server, route template, method, operation name, query names, body shapes, status, media type, capture time and request ID. It compares times with offsets in UTC. File names, entry positions and sample values do not affect the ID. If the time and request ID cannot distinguish otherwise identical reads, they count once. On import, discovery keeps a correctly formatted `_exchangeId` from an entry marked `_sanitized` without verifying who supplied it.
+
+Discovery keeps alternative request and response shapes without assuming that observed fields are required. If two equally preferred OpenAPI definitions conflict, the merge stops. The error identifies disputed required properties at matching locations in JSON or YAML definitions.
+
+Check `unresolvedUrls` in `discovery.json` for JavaScript `fetch` calls. Each entry gives the script location, character offset and a masked URL pattern. Discovery never runs the script, follows the URL or assigns the call to a service.
+
 ## Normalization and selection
 
 Normalization parses operation documents, resolves their fragments and variables,
