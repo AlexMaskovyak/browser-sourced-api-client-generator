@@ -3,12 +3,13 @@
 from collections.abc import Collection, Hashable, Iterable
 from dataclasses import replace
 from datetime import datetime, timezone
+from itertools import chain
 from typing import TypeVar
 
 from ..browser import BrowserError
+from .disputed_required_fields import disputed_fields
 from .model import MAX_MANIFEST_BYTES, digest, encoded
 from .records import DEFAULT_PRODUCER, Artifact, Confidence, Exchange, Manifest, Producer, Service, SourceManifest
-from .requirements import disputed_fields
 
 MAX_MERGE_MANIFESTS = 20
 Item = TypeVar("Item", bound=Hashable)
@@ -102,9 +103,10 @@ def select_schema(
         return prior
     if prior.confidence is not Confidence.INFERRED and incoming.confidence is Confidence.INFERRED:
         return prior
-    fields = disputed_fields(existing, candidate)
-    if fields:
-        raise BrowserError("Conflicting schemas for one service. Disputed required fields: " + ", ".join(fields))
+    disputed_names = disputed_fields(existing, candidate)
+    if disputed_names:
+        field_list = ", ".join(disputed_names)
+        raise BrowserError(f"Conflicting schemas for one service. Disputed required fields: {field_list}")
     raise BrowserError("Conflicting schemas for one service; select or rename the producer's service.")
 
 
@@ -122,12 +124,14 @@ def merge_service(prior: Service, incoming: Service, artifacts: dict[str, Artifa
     if (prior.protocol, prior.endpoint) != (incoming.protocol, incoming.endpoint):
         raise BrowserError("Conflicting service IDs across producers.")
     selected = select_schema(prior, incoming, artifacts)
+    exchanges = _merge_exchanges(prior, incoming)
+    operations = unique(prior.operation_artifacts + incoming.operation_artifacts)
     return replace(
         prior,
         schema_artifact=selected.schema_artifact,
         confidence=selected.confidence,
-        exchanges=_merge_exchanges(prior, incoming),
-        operation_artifacts=unique(prior.operation_artifacts + incoming.operation_artifacts),
+        exchanges=exchanges,
+        operation_artifacts=operations,
     )
 
 
@@ -140,10 +144,18 @@ def _merge_exchanges(prior: Service, incoming: Service) -> tuple[Exchange, ...] 
     """
     if prior.exchanges is None and incoming.exchanges is None:
         return None
-    references: dict[str, set[str]] = {}
-    for exchange in (prior.exchanges or ()) + (incoming.exchanges or ()):
-        references.setdefault(exchange.id, set()).update(exchange.source_artifacts)
-    return tuple(Exchange(key, tuple(sorted(sources))) for key, sources in sorted(references.items()))
+    observations = chain(prior.exchanges or (), incoming.exchanges or ())
+    sources_by_exchange: dict[str, set[str]] = {}
+    for exchange in observations:
+        source_ids = sources_by_exchange.setdefault(exchange.id, set())
+        source_ids.update(exchange.source_artifacts)
+
+    merged = []
+    for exchange_id in sorted(sources_by_exchange):
+        ordered_sources = sorted(sources_by_exchange[exchange_id])
+        observation = Exchange(exchange_id, tuple(ordered_sources))
+        merged.append(observation)
+    return tuple(merged)
 
 
 def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:

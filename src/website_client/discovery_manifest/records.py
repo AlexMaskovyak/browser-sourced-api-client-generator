@@ -332,6 +332,8 @@ class Artifact(Record[ArtifactJSON]):
 
 @dataclass(frozen=True, slots=True)
 class Exchange(Record[ExchangeJSON]):
+    """One observed request and response with the IDs of all HAR files that contain it."""
+
     SCHEMA = "#/$defs/exchange"
     id: str
     source_artifacts: tuple[str, ...] = json_field("sourceArtifacts")
@@ -356,8 +358,10 @@ class Service(Record[ServiceJSON]):
 
     @property
     def observation_count(self) -> int | None:
-        """Return the distinct exchange count, or None when the producer supplied no inventory."""
-        return len(self.exchanges) if self.exchanges is not None else None
+        """Return the number of distinct exchanges, or None if the manifest omitted the list."""
+        if self.exchanges is None:
+            return None
+        return len(self.exchanges)
 
     @classmethod
     def create(
@@ -415,9 +419,11 @@ class Service(Record[ServiceJSON]):
         )
 
     def __post_init__(self) -> None:
-        """Validate the record and require its stored endpoint to already be canonical HTTPS."""
+        """Reject duplicate exchange IDs or an endpoint outside the canonical HTTPS format."""
         Record.__post_init__(self)
-        if self.exchanges and len({item.id for item in self.exchanges}) != len(self.exchanges):
+        exchanges = self.exchanges or ()
+        distinct_ids = {exchange.id for exchange in exchanges}
+        if len(distinct_ids) != len(exchanges):
             raise BrowserError("Duplicate exchange ID within a service.")
         if endpoint_url(self.endpoint) != self.endpoint:
             raise BrowserError("Service endpoint must be canonical HTTPS.")

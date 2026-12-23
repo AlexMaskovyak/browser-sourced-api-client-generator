@@ -330,15 +330,24 @@ def test_form_inventory_is_retained_without_fabricating_a_callable_contract() ->
 
 def test_conflicting_requirements_identify_only_disputed_fields() -> None:
     """Competing published schemas identify the changed requirement without printing examples."""
-    first = openapi_manifest()
-    definition = json.loads(first.artifacts[0].content)
-    schema = definition["paths"]["/items/{item_id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
-    schema["required"] = ["id"]
-    schema["example"] = {"name": "private-sample"}
-    other = Artifact.create("other.yaml", "openapi", yaml.safe_dump(definition), "external")
-    second = Manifest.create((other,), (replace(first.services[0], schema_artifact=other.id),))
+    original = openapi_manifest()
+    (original_schema,) = original.artifacts
+    (original_service,) = original.services
+    definition = json.loads(original_schema.content)
+    read_item = definition["paths"]["/items/{item_id}"]["get"]
+    success = read_item["responses"]["200"]
+    response_schema = success["content"]["application/json"]["schema"]
+    response_schema["required"] = ["id"]
+    response_schema["example"] = {"name": "private-sample"}
 
-    for inputs in ((first, second), (second, first)):
+    yaml_definition = yaml.safe_dump(definition)
+    revised_schema = Artifact.create("other.yaml", "openapi", yaml_definition, "external")
+    revised_service = replace(original_service, schema_artifact=revised_schema.id)
+    revised = Manifest.create((revised_schema,), (revised_service,))
+
+    for inputs in ((original, revised), (revised, original)):
         with pytest.raises(BrowserError, match=r"Disputed required fields: name$") as failure:
             merge_manifests(inputs)
-        assert "private-sample" not in str(failure.value), "The error must omit example values"
+
+        message = str(failure.value)
+        assert "private-sample" not in message, "The conflict diagnostic must omit example values"

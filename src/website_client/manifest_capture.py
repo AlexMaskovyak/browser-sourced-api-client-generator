@@ -4,6 +4,7 @@ import json
 import re
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import replace
+from itertools import chain
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlsplit
 
@@ -148,7 +149,7 @@ def _attach_exchanges(
     services: Iterable[Service],
     paths_by_artifact: Mapping[str, Mapping[str, Collection[str]]],
 ) -> tuple[Service, ...]:
-    """Attach matching exchanges to each service, leaving inventories absent without the captured HAR.
+    """Return services with matching exchanges, leaving them unchanged without the captured HAR.
 
     Args:
         discovery: Captured endpoint observations and exchange IDs.
@@ -156,22 +157,37 @@ def _attach_exchanges(
         services: Bound REST and GraphQL services.
         paths_by_artifact: OpenAPI route and method mappings keyed by definition ID.
     """
-    captured = discovery.har_text()
-    har_sources = tuple(sorted(item.id for item in artifacts if item.kind is Kind.HAR and item.content == captured))
-    if not har_sources:
+    captured_har = discovery.har_text()
+    har_files = (document for document in artifacts if document.kind is Kind.HAR)
+    matching_ids = (document.id for document in har_files if document.content == captured_har)
+    ordered_ids = sorted(matching_ids)
+    source_ids = tuple(ordered_ids)
+    if not source_ids:
         return tuple(services)
-    result = []
-    for target in services:
-        paths = paths_by_artifact.get(target.schema_artifact or "", {})
-        identities = {
-            identity
-            for route, endpoint in discovery.endpoints.items()
-            if observed_service(endpoint, target, paths)
-            for identity in discovery.exchange_ids.get(route, ())
-        }
-        exchanges = tuple(Exchange(identity, har_sources) for identity in sorted(identities))
-        result.append(replace(target, exchanges=exchanges))
-    return tuple(result)
+
+    updated_services = []
+    for service in services:
+        paths = paths_by_artifact.get(service.schema_artifact or "", {})
+        exchange_ids = _service_exchange_ids(discovery, service, paths)
+        exchanges = tuple(Exchange(exchange_id, source_ids) for exchange_id in exchange_ids)
+        updated_services.append(replace(service, exchanges=exchanges))
+    return tuple(updated_services)
+
+
+def _service_exchange_ids(discovery: "Discovery", service: Service, paths: Mapping[str, Collection[str]]) -> list[str]:
+    """Return sorted distinct exchange IDs, or an empty list if no observed route matches.
+
+    Args:
+        discovery: Captured endpoints and exchange IDs grouped by route.
+        service: Service whose origin and protocol must match each observation.
+        paths: Declared REST methods by route, empty for GraphQL.
+    """
+    endpoints = discovery.endpoints.items()
+    matching_routes = (route for route, endpoint in endpoints if observed_service(endpoint, service, paths))
+    ids_by_route = (discovery.exchange_ids.get(route, ()) for route in matching_routes)
+    all_ids = chain.from_iterable(ids_by_route)
+    unique_ids = set(all_ids)
+    return sorted(unique_ids)
 
 
 def captured_website(manifest: Manifest, service: Service, *, openapi_paths: Mapping[str, Collection[str]] | tuple[()] = ()) -> str | None:

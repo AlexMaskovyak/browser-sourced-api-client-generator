@@ -9,95 +9,116 @@ from website_client.manifest_capture import capture_manifest
 def test_reordered_copies_keep_both_sources_for_each_distinct_capture_time() -> None:
     """Two reads at different times count twice across reordered copies and retain both HAR IDs."""
     origin = "https://api.example.test"
-    first = _capture("first.har", origin, (1, 2))
-    copy = _capture("copy.har", origin, (2, 1))
-    expected_sources = {artifact.id for manifest in (first, copy) for artifact in manifest.artifacts if artifact.kind is Kind.HAR}
-    assert len(expected_sources) == 2, "The fixture must supply two distinct HAR artifacts"
+    original = _capture_reads("first.har", origin, (1, 2))
+    reordered = _capture_reads("copy.har", origin, (2, 1))
+    expected_sources = _har_ids(original) | _har_ids(reordered)
+    assert len(expected_sources) == 2, f"Expected two distinct HAR files, got {expected_sources}"
 
-    merged = merge_manifests((first, copy))
+    merged = merge_manifests((original, reordered))
 
     (service,) = merged.services
-    assert service.observation_count == 2, "A reordered copy must not double the two timed reads"
+    assert service.observation_count == 2, f"Expected two timed reads across both files, got {service.observation_count}"
     assert service.exchanges is not None, "The merged service must expose its observed exchanges"
-    assert len({exchange.id for exchange in service.exchanges}) == 2, "Different capture times need distinct IDs"
+    exchange_ids = {exchange.id for exchange in service.exchanges}
+    assert len(exchange_ids) == 2, f"Expected distinct IDs for both capture times, got {exchange_ids}"
     for exchange in service.exchanges:
-        assert set(exchange.source_artifacts) == expected_sources, f"Missing HAR evidence for {exchange.id}"
+        observed_sources = set(exchange.source_artifacts)
+        assert observed_sources == expected_sources, f"Expected both HAR files for {exchange.id}, got {observed_sources}"
 
 
-def test_matching_reads_at_different_origins_keep_separate_sources() -> None:
-    """Identical paths and times on two hosts produce distinct IDs with only their own HAR references."""
-    origins = ("https://east.example.test", "https://west.example.test")
-    captures = tuple(_capture(f"source-{index}.har", origin, (1,)) for index, origin in enumerate(origins))
-    expected_sources = {
-        origin: {artifact.id for artifact in manifest.artifacts if artifact.kind is Kind.HAR} for origin, manifest in zip(origins, captures, strict=True)
-    }
-
-    merged = merge_manifests(captures)
-
-    observed_sources = {}
-    exchange_ids = set()
-    for service in merged.services:
-        assert service.observation_count == 1, f"Expected one read at {service.endpoint}"
-        assert service.exchanges is not None, f"Missing evidence at {service.endpoint}"
-        (exchange,) = service.exchanges
-        exchange_ids.add(exchange.id)
-        observed_sources[service.endpoint.rstrip("/")] = set(exchange.source_artifacts)
-    assert observed_sources == expected_sources, "Each origin must reference only its own HAR"
-    assert len(exchange_ids) == 2, "Exchange IDs must distinguish origins"
-
-
-def _capture(filename: str, origin: str, seconds: tuple[int, ...]) -> Manifest:
-    """Return a manifest of synthetic reads from one named HAR.
+def _capture_reads(filename: str, origin: str, seconds: tuple[int, ...]) -> Manifest:
+    """Return a manifest with one synthetic message read per supplied capture time.
 
     Args:
-        filename: Exported HAR name.
-        origin: Service origin for every request.
-        seconds: Capture seconds within the same minute in HAR entry order.
+        filename: Name of the sanitized HAR file in the manifest.
+        origin: HTTPS server that handles every read.
+        seconds: Seconds within the same minute, in capture order.
     """
     discovery = Discovery()
     for second in seconds:
-        discovery.add(
-            {
-                "startedDateTime": f"2026-01-01T12:00:{second:02d}Z",
-                "request": {"method": "GET", "url": f"{origin}/messages"},
-                "response": {"status": 200, "content": {"mimeType": "application/json", "text": '{"count": 1}'}},
-            }
-        )
+        entry = {
+            "startedDateTime": f"2026-01-01T12:00:{second:02d}Z",
+            "request": {"method": "GET", "url": f"{origin}/messages"},
+            "response": {"status": 200, "content": {"mimeType": "application/json", "text": '{"count": 1}'}},
+        }
+        discovery.add(entry)
+
     files = discovery.files("har")
     files[filename] = files.pop("capture.har")
     return capture_manifest(discovery, files)
 
 
+def _har_ids(manifest: Manifest) -> set[str]:
+    """Return the IDs of the saved HAR files, or an empty set if none were saved.
+
+    Args:
+        manifest: Captured service definitions and their source files.
+    """
+    return {document.id for document in manifest.artifacts if document.kind is Kind.HAR}
+
+
+def test_matching_reads_at_different_origins_keep_separate_sources() -> None:
+    """Identical paths and times on two hosts produce distinct IDs with only their own HAR references."""
+    east_origin = "https://east.example.test"
+    west_origin = "https://west.example.test"
+    east = _capture_reads("east.har", east_origin, (1,))
+    west = _capture_reads("west.har", west_origin, (1,))
+    expected_sources = {east_origin: _har_ids(east), west_origin: _har_ids(west)}
+
+    merged = merge_manifests((east, west))
+
+    observed_sources = {}
+    exchange_ids = set()
+    for service in merged.services:
+        origin = service.endpoint.rstrip("/")
+        assert service.observation_count == 1, f"Expected one read at {origin}, got {service.observation_count}"
+        assert service.exchanges is not None, f"Missing evidence at {origin}"
+        (exchange,) = service.exchanges
+        exchange_ids.add(exchange.id)
+        observed_sources[origin] = set(exchange.source_artifacts)
+
+    assert observed_sources == expected_sources, f"Expected one HAR per origin, got {observed_sources}"
+    assert len(exchange_ids) == 2, f"Expected distinct IDs across origins, got {exchange_ids}"
+
+
 def test_shared_origin_keeps_graphql_and_rest_observations_separate() -> None:
     """A REST read and a GraphQL request sharing a host each count only their own exchange."""
     discovery = Discovery()
-    discovery.add({"request": {"method": "GET", "url": "https://example.test/orders"}, "response": {"status": 200}})
-    discovery.add(
-        {
-            "request": {
-                "method": "POST",
-                "url": "https://example.test/graphql",
-                "postData": {"text": '{"query":"query Orders { orders { id } }"}'},
-            },
-            "response": {"status": 200},
-        }
-    )
+    rest_request = {"method": "GET", "url": "https://example.test/orders"}
+    graphql_request = {
+        "method": "POST",
+        "url": "https://example.test/graphql",
+        "postData": {"text": '{"query":"query Orders { orders { id } }"}'},
+    }
+    discovery.add({"request": rest_request, "response": {"status": 200}})
+    discovery.add({"request": graphql_request, "response": {"status": 200}})
 
-    manifest = capture_manifest(discovery, discovery.files("har"))
+    files = discovery.files("har")
+    manifest = capture_manifest(discovery, files)
 
-    by_protocol = {service.protocol.value: service.observation_count for service in manifest.services}
-    assert by_protocol == {"openapi": 1, "graphql": 1}, "Protocol boundaries must keep each exchange on its own service"
-    assert len({item.id for service in manifest.services for item in service.exchanges or ()}) == 2, "Both IDs must survive"
+    counts = {service.protocol.value: service.observation_count for service in manifest.services}
+    assert counts == {"openapi": 1, "graphql": 1}, f"Expected one exchange per protocol, got {counts}"
+    exchange_ids = set()
+    for service in manifest.services:
+        assert service.exchanges is not None, f"Missing observations for {service.protocol}"
+        (exchange,) = service.exchanges
+        exchange_ids.add(exchange.id)
+    assert len(exchange_ids) == 2, f"Expected two distinct protocol-specific IDs, got {exchange_ids}"
 
 
 def test_reversing_merge_preserves_sorted_exchange_inventory() -> None:
     """Overlapping HAR sets preserve independent reads and shared sources in either merge order."""
-    first = _capture("first.har", "https://example.test", (1, 2))
-    second = _capture("second.har", "https://example.test", (2, 3))
+    first = _capture_reads("first.har", "https://example.test", (1, 2))
+    second = _capture_reads("second.har", "https://example.test", (2, 3))
 
-    forward = merge_manifests((first, second)).services[0]
-    reverse = merge_manifests((second, first)).services[0]
+    forward_merge = merge_manifests((first, second))
+    reverse_merge = merge_manifests((second, first))
 
-    assert forward.observation_count == 3, "One shared observation must count only once"
-    assert forward.exchanges == reverse.exchanges, "Producer order must not affect the inventory"
-    assert sorted(len(item.source_artifacts) for item in forward.exchanges or ()) == [1, 1, 2], "Only the overlapping read has two sources"
+    (forward,) = forward_merge.services
+    (reverse,) = reverse_merge.services
+    assert forward.observation_count == 3, f"Expected three reads after counting the shared read once, got {forward.observation_count}"
+    assert forward.exchanges is not None, "The merged service must retain exchange references"
+    assert forward.exchanges == reverse.exchanges, "Changing the merge order must preserve the ordered exchanges and sources"
+    source_counts = (len(exchange.source_artifacts) for exchange in forward.exchanges)
+    observed_counts = sorted(source_counts)
+    assert observed_counts == [1, 1, 2], f"Only the overlapping read should have two sources, got {observed_counts}"
