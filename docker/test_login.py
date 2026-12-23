@@ -10,7 +10,8 @@ import tempfile
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from urllib.parse import urlencode
+from typing import Any
+from urllib.parse import urlencode, urljoin
 
 from fixture_site import Site
 from graphql import get_introspection_query
@@ -363,10 +364,17 @@ def operation_inputs(kind, scenario):
     return "GetItem", {"id": "7"}
 
 
-def verify_exploration(site, root, *, limited=False):
-    """Return exploration output after checking navigation limits, blocked writes and redaction."""
+def verify_exploration(site: Site, root: Path, *, limited: bool = False) -> Path:
+    """Run discovery and return its output directory after checking safe exploration.
+
+    Args:
+        site: Disposable backend that counts writes and form submissions.
+        root: Parent directory for the discovery output.
+        limited: Restrict exploration to one page to verify the page budget.
+    """
     output = root / ("explore-limited" if limited else "explore")
     site.exploration = True
+    submissions_before = site.redirect_hits
     writes_before = site.api_writes
     command = Command(
         site,
@@ -401,7 +409,9 @@ def verify_exploration(site, root, *, limited=False):
         report = json.loads((output / "exploration.json").read_text())
         assert len(report["pages"]) <= (1 if limited else 8)
         assert len(report["actions"]) <= 12
-        assert site.api_writes == writes_before
+        assert site.api_writes == writes_before, "Exploration changed the backend write count"
+        assert site.redirect_hits == submissions_before, "A reports form fired a submit event"
+        assert report["formsSubmitted"] is False, "Exploration reported a form submission"
         assert site.logout_hits == 0
         if limited:
             assert report["queuedPagesNotVisited"] > 0
@@ -415,8 +425,7 @@ def verify_exploration(site, root, *, limited=False):
                 "tab",
                 "pagination",
             }, report
-            form = next(item for item in report["forms"] if item["method"] == "POST")
-            assert any(field["name"] == "receipt" and field["type"] == "file" and field["required"] for field in form["fields"])
+            assert_report_forms(report["forms"], site.url)
             operations = [item for module in report["frontendModules"] for item in module["operations"]]
             assert any(item["name"] == "CreateItem" and item["kind"] == "mutation" and item["executed"] is False for item in operations)
             assert any(item["method"] == "POST" for item in report["blockedRequests"]), report
@@ -429,6 +438,8 @@ def verify_exploration(site, root, *, limited=False):
             assert_no_credentials(text, site)
             assert "do-not-export-form-value" not in text
             assert "do-not-export-hidden-token" not in text
+            assert "do-not-export-option-value" not in text, output_file.name
+            assert "do-not-export-option-label" not in text, output_file.name
         print(
             "PASS algorithmic exploration: " + ("page budget" if limited else "navigation, forms, declarations and blocked writes"),
             flush=True,
@@ -437,6 +448,46 @@ def verify_exploration(site, root, *, limited=False):
     finally:
         command.stop()
         site.exploration = False
+
+
+def assert_report_forms(forms: list[dict[str, Any]], site_url: str) -> None:
+    """Check that unsubmitted report forms retain constraints and effective encodings.
+
+    Args:
+        forms: Form declarations from the exploration report.
+        site_url: Fixture dashboard URL used to resolve expected actions.
+    """
+    by_action = {form["action"]: form for form in forms}
+    items_url = urljoin(site_url, "/items")
+    expense = by_action[items_url]
+    assert expense["method"] == "POST", expense["method"]
+    assert expense["enctype"] == "multipart/form-data", expense["enctype"]
+    expected_submitters = [
+        (items_url, "POST", "multipart/form-data"),
+        (urljoin(site_url, "/preview"), "GET", "text/plain"),
+    ]
+    observed_submitters = [(button["action"], button["method"], button.get("enctype")) for button in expense["submitters"]]
+    assert observed_submitters == expected_submitters, (expected_submitters, observed_submitters)
+
+    fields = {field["name"]: field for field in expense["fields"]}
+    receipt = fields["receipt"]
+    assert receipt["type"] == "file" and receipt["required"], receipt
+    assert receipt["accept"] == "application/pdf", receipt
+    assert fields["name"]["maxlength"] == "80" and fields["name"]["required"], fields["name"]
+    assert fields["category"]["element"] == "select" and fields["category"]["required"], fields["category"]
+
+    default_encoding = "application/x-www-form-urlencoded"
+    for path in ("/filter", "/summary", "/export"):
+        form = by_action[urljoin(site_url, path)]
+        expected_encoding = "text/plain" if path == "/export" else default_encoding
+        assert form["enctype"] == expected_encoding, (path, expected_encoding, form["enctype"])
+        observed_encodings = [button.get("enctype") for button in form["submitters"]]
+        assert observed_encodings == [default_encoding], (path, default_encoding, observed_encodings)
+
+    for form in forms:
+        assert form["executed"] is False, form["action"]
+        for button in form["submitters"]:
+            assert button["executed"] is False, button["action"]
 
 
 def generated_arguments(client, site, scenario, root):
