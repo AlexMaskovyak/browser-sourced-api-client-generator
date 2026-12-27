@@ -309,6 +309,7 @@ class _Section(StrEnum):
     COMPONENTS = "components"
     SCHEMA_NAMES = "schema names"
     COMPONENT_NAMES = "component names"
+    SECURITY = "security requirement"
     SCHEMA = "schema"
     OTHER = "other"
 
@@ -354,6 +355,13 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
         declaration = _Section.SCHEMA if section is _Section.SCHEMA_NAMES else _Section.OTHER
         return _public_openapi(member, public_text, section=declaration)
 
+    # A security requirement maps a scheme name to scopes, never to a key value.
+    if section is _Section.SECURITY:
+        if not isinstance(member, list):
+            return False
+        public_scopes = (isinstance(scope, str) and scope in public_text for scope in member)
+        return all(public_scopes)
+
     # Schema validation alone permits custom keywords and arbitrary extension data.
     if not _supported_keyword(key, member, section=section):
         return False
@@ -369,6 +377,10 @@ def _supported_keyword(key: str, member: JSONValue, *, section: _Section) -> boo
         member: Associated value. Null carries no sample.
         section: Enclosing document or schema section.
     """
+    # Links can supply literal parameters and bodies without any sample keywords.
+    if key == "links":
+        return member == {}
+
     # External validators accept arbitrary extension and observation metadata.
     unsupported = key.casefold().startswith("x-") or _unverified_evidence(key, member)
     if unsupported:
@@ -453,6 +465,10 @@ def _member_section(parent: _Section, key: str) -> _Section:
             return _Section.SCHEMA_NAMES
         if key in {"parameters", "headers", "securitySchemes"}:
             return _Section.COMPONENT_NAMES
+
+    # Root and operation security requirements refer to named schemes.
+    if key == "security":
+        return _Section.SECURITY
 
     # Inline schemas and nested schemas use the same value restrictions.
     if key == "schema":

@@ -248,9 +248,7 @@ def test_extension_cannot_disguise_credentials_as_field_declarations() -> None:
         "info": {"title": "Inventory", "version": "1", "x-extra": {"properties": {"password": "string"}}},
         "paths": {},
     }
-    artifact = Artifact.create("api.json", "openapi", json.dumps(definition), "external")
-    manifest = Manifest.create((artifact,))
-    candidate = _manifest_bytes(manifest)
+    candidate = _definition_bytes(definition)
     vocabulary = frozenset(
         {"api.json", "openapi", "3.1.0", "info", "title", "Inventory", "version", "1", "x-extra", "properties", "password", "string", "paths"}
     )
@@ -258,6 +256,18 @@ def test_extension_cannot_disguise_credentials_as_field_declarations() -> None:
     review = review_export("manifest.json", candidate, public_text=vocabulary)
 
     assert not review.approved, "An extension passed a credential off as a field declaration"
+
+
+def _definition_bytes(definition: dict[str, object]) -> bytes:
+    """Return a UTF-8 manifest containing one synthetic OpenAPI definition.
+
+    Args:
+        definition: JSON-compatible document to serialize with a fresh ID and checksum.
+    """
+    content = json.dumps(definition)
+    artifact = Artifact.create("api.json", "openapi", content, "external")
+    manifest = Manifest.create((artifact,))
+    return _manifest_bytes(manifest)
 
 
 def test_timestamp_cannot_carry_an_arbitrary_digit_sequence() -> None:
@@ -335,9 +345,7 @@ def test_openapi_properties_without_explicit_object_type_keep_public_wire_names(
             "string",
         }
     )
-    artifact = Artifact.create("api.json", "openapi", json.dumps(definition), "external")
-    manifest = Manifest.create((artifact,))
-    candidate = _manifest_bytes(manifest)
+    candidate = _definition_bytes(definition)
 
     # Review the same wire format used for definitions that declare an object type.
     decision = review_export("manifest.json", candidate, public_text=vocabulary)
@@ -418,9 +426,7 @@ def _credential_definition(location: str, *, include_pattern: bool) -> bytes:
 
     # Generate valid file references and checksums for each independent candidate.
     definition = {"openapi": "3.1.0", "info": {"title": "Inventory", "version": "1"}, "paths": {}, "components": components}
-    artifact = Artifact.create("api.json", "openapi", json.dumps(definition), "external")
-    manifest = Manifest.create((artifact,))
-    return _manifest_bytes(manifest)
+    return _definition_bytes(definition)
 
 
 @pytest.mark.parametrize(
@@ -478,11 +484,117 @@ def test_openapi_declaration_names_do_not_change_value_review(components: dict[s
         }
     )
     definition = {"openapi": "3.1.0", "info": {"title": "Inventory", "version": "1"}, "paths": {}, "components": components}
-    artifact = Artifact.create("api.json", "openapi", json.dumps(definition), "external")
-    manifest = Manifest.create((artifact,))
-    candidate = _manifest_bytes(manifest)
+    candidate = _definition_bytes(definition)
 
     # Check the complete manifest so the normal OpenAPI validator runs first.
     decision = review_export("manifest.json", candidate, public_text=vocabulary)
 
     assert decision.approved is expected_approval, "Review confused an OpenAPI declaration with its value"
+
+
+@pytest.mark.parametrize("location", ["components", "response"])
+@pytest.mark.parametrize("member", ["parameters", "requestBody"])
+def test_openapi_links_cannot_supply_private_request_values(location: str, member: str) -> None:
+    """Keep literal link values private without blocking ordinary request declarations.
+
+    Args:
+        location: Reusable component or operation response containing a link.
+        member: Link parameters or request body populated with a synthetic account value.
+    """
+    # Use the same public vocabulary for the request declaration and the linked request.
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "/items",
+            "post",
+            "operationId",
+            "run",
+            "parameters",
+            "name",
+            "firstName",
+            "in",
+            "query",
+            "schema",
+            "type",
+            "string",
+            "requestBody",
+            "content",
+            "application/json",
+            "responses",
+            "200",
+            "description",
+            "Public",
+            "components",
+            "links",
+            "Login",
+        }
+    )
+    parameter = {"name": "firstName", "in": "query", "schema": {"type": "string"}}
+    body = {"content": {"application/json": {"schema": {"type": "string"}}}}
+    response = {"description": "Public"}
+    operation = {"operationId": "run", "parameters": [parameter], "requestBody": body, "responses": {"200": response}}
+    definition = {"openapi": "3.1.0", "info": {"title": "Inventory", "version": "1"}, "paths": {"/items": {"post": operation}}}
+    control_bytes = _definition_bytes(definition)
+
+    # A link can put literal data in a request even when no example keyword is present.
+    links = {"Login": {"operationId": "run", member: {"firstName": "Public"}}}
+    if location == "components":
+        definition["components"] = {"links": links}
+    else:
+        response["links"] = links
+    candidate_bytes = _definition_bytes(definition)
+
+    control = review_export("manifest.json", control_bytes, public_text=vocabulary)
+    result = review_export("manifest.json", candidate_bytes, public_text=vocabulary)
+
+    assert control.approved, "A value-free request declaration should pass review"
+    assert not result.approved, "An OpenAPI link supplied an unreviewed account value"
+
+
+def test_empty_security_requirement_can_reference_an_api_key() -> None:
+    """Approve an API key scheme and its empty scope list without supplying credentials."""
+    # The scheme name is a reference in the security requirement, never a header value.
+    scheme = {"type": "apiKey", "name": "X-API-Key", "in": "header"}
+    definition = {
+        "openapi": "3.1.0",
+        "info": {"title": "Inventory", "version": "1"},
+        "paths": {},
+        "components": {"securitySchemes": {"ApiKey": scheme}},
+        "security": [{"ApiKey": []}],
+    }
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "components",
+            "securitySchemes",
+            "ApiKey",
+            "type",
+            "apiKey",
+            "name",
+            "X-API-Key",
+            "in",
+            "header",
+            "security",
+        }
+    )
+    candidate = _definition_bytes(definition)
+
+    result = review_export("manifest.json", candidate, public_text=vocabulary)
+
+    assert result.approved, "An empty security requirement was mistaken for a supplied API key"
