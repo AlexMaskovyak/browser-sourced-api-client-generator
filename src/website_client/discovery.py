@@ -25,7 +25,17 @@ from .graphql_approvals import AUTH_OPERATION, ApprovalCapture, approval_candida
 from .graphql_downloads import DownloadCapture
 from .operation_contracts import MAX_DOCUMENT_TOKENS, document_text
 from .operation_requests import sanitized_graphql_body
-from .source_evidence import RouteKey, SampleStructure, ScriptReference, ShapeVariants, capture_time, exchange_id, sample_fingerprint, unresolved_urls
+from .source_evidence import (
+    MASKED_PATH_SEGMENT,
+    RouteKey,
+    SampleStructure,
+    ScriptReference,
+    ShapeVariants,
+    capture_time,
+    exchange_id,
+    sample_fingerprint,
+    unresolved_urls,
+)
 
 MAX_CAPTURE_BODY_BYTES = 1024 * 1024
 ENDPOINT_ID_HEX_CHARACTERS = 12
@@ -64,6 +74,7 @@ def route(
     uuid_pattern: re.Pattern[str] = UUID,
     min_anonymized_characters: int = MIN_ANONYMIZED_SEGMENT_CHARACTERS,
     default_https_port: int = HTTPS_PORT,
+    masked_segment_pattern: re.Pattern[str] = MASKED_PATH_SEGMENT,
 ) -> SanitizedRoute:
     """Validate a nonauthentication URL and replace likely identifier segments with parameters.
 
@@ -80,6 +91,7 @@ def route(
         uuid_pattern: Pattern identifying UUIDs, default UUID.
         min_anonymized_characters: Length at which any segment is masked, default 32 characters.
         default_https_port: Explicit HTTPS port to omit from the origin, default 443.
+        masked_segment_pattern: Pattern for previously masked segments, default MASKED_PATH_SEGMENT.
     """
     origin(url)
     parsed = urlsplit(url)
@@ -98,7 +110,7 @@ def route(
         if response_record_id is not None:
             collection_record = collection_record and index == last_segment_index and segment == response_record_id
         # Keep placeholders from previously sanitized HAR entries as they are.
-        existing_parameter = re.fullmatch(r"\{id_\d+\}", segment) is not None
+        existing_parameter = masked_segment_pattern.fullmatch(segment) is not None
         if existing_parameter:
             segments.append(segment)
             parameters.append(segment[1:-1])

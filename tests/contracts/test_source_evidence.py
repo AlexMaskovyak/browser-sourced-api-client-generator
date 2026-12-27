@@ -306,3 +306,37 @@ def test_template_suffix_matches_both_url_spellings_within_one_segment(suffix: s
     # A parameter needs a nonempty value within the same segment as the suffix.
     (service,) = manifest.services
     assert service.observation_count == 2, "Both suffix spellings must count without accepting empty values, extra segments or wrong suffixes"
+
+
+@pytest.mark.parametrize(
+    ("template", "expected_count"),
+    [("/items/{item_id}", 2), ("/items/{item_id}:read", 0), ("/items/%7Bid_{item_id}%7D", 0)],
+    ids=("whole-segment", "unproven-suffix", "placeholder-shaped-literal"),
+)
+def test_masked_uuid_paths_only_prove_whole_segment_parameters(template: str, expected_count: int) -> None:
+    """Keep UUIDs private and count only path requirements supported by the retained segments.
+
+    Args:
+        template: Published REST operation path.
+        expected_count: Number of exchanges the sanitized paths can substantiate.
+    """
+    origin = "https://example.test"
+    identifier = "00000000-0000-4000-8000-000000000001"
+    tails = (":read", ":edit", "/other")
+    discovery = Discovery()
+    for index, tail in enumerate(tails):
+        entry = _json_exchange(f"{origin}/items/{identifier}{tail}", {"action": "read"})
+        entry["startedDateTime"] = f"2026-01-01T00:00:0{index}Z"
+        discovery.add(entry)
+
+    parameter = {"name": "item_id", "in": "path", "required": True, "schema": {"type": "string"}}
+    operation = {"parameters": [parameter], "responses": {"200": {"description": "OK"}}}
+    spec = {"openapi": "3.1.0", "info": {"title": "Test", "version": "1"}, "servers": [{"url": origin}], "paths": {template: {"post": operation}}}
+    files = discovery.files("har")
+    files["openapi-published.json"] = json.dumps(spec)
+    manifest = capture_manifest(discovery, files)
+
+    (service,) = manifest.services
+    serialized_files = json.dumps(files)
+    assert identifier not in serialized_files, "The UUID must not appear in exported files"
+    assert service.observation_count == expected_count, f"Expected {expected_count} proven exchanges for {template}"

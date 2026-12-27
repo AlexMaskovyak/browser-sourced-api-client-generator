@@ -69,6 +69,8 @@ Discovery compares the server, route template, method, operation name, query nam
 
 The exchange count includes retained GraphQL requests whose operations could not be described. For REST, concrete paths can count against declared path parameters on the same server and method. Neither match qualifies a website for interactive sign-in.
 
+If discovery masks an entire path segment, that segment can match a parameter that occupies the whole segment. For example, a saved `/items/{id_2}` can count toward `/items/{item_id}`. It cannot establish a match for `/items/{item_id}:read` because masking also removed any suffix. The exchange stays in the HAR even when it cannot count toward that service.
+
 Discovery keeps alternative request and response shapes without assuming that observed fields are required. If two equally preferred OpenAPI definitions conflict, the merge stops. The error identifies disputed required properties at matching locations in JSON or YAML definitions.
 
 Check `unresolvedUrls` in `discovery.json` for JavaScript `fetch` calls. Each entry gives the script location, character offset and a masked URL pattern. Discovery never runs the script, follows the URL or assigns the call to a service.

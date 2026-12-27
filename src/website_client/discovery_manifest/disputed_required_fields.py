@@ -2,8 +2,8 @@
 
 import re
 from collections import defaultdict
-from collections.abc import Iterator, Mapping
-from typing import NamedTuple
+from collections.abc import Iterable, Iterator, Mapping
+from typing import NamedTuple, TypeVar
 
 from ..browser import BrowserError
 from ..definitions import openapi_document
@@ -52,9 +52,9 @@ OBJECT_CHILDREN = {
         "head": "operation",
         "patch": "operation",
         "trace": "operation",
-        "parameters": "parameter",
+        "parameters": "parameter_list",
     },
-    "operation": {"parameters": "parameter", "requestBody": "request_body", "responses": "responses", "callbacks": "callbacks"},
+    "operation": {"parameters": "parameter_list", "requestBody": "request_body", "responses": "responses", "callbacks": "callbacks"},
     "parameter": {"schema": "schema", "content": "content"},
     "request_body": {"content": "content"},
     "response": {"content": "content", "headers": "http_headers"},
@@ -76,6 +76,7 @@ MAP_CHILDREN = {
 EXTENSIBLE_MAPS = frozenset({"paths", "responses", "callback"})
 REFERENCE_CONTEXTS = frozenset({"parameter", "request_body", "response", "callback"})
 FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}")
+_Name = TypeVar("_Name", str, tuple[str, str])
 
 
 class _SchemaDialects(NamedTuple):
@@ -130,6 +131,9 @@ def _differences(existing: object, candidate: object, *, dialects: _SchemaDialec
     # Only matching locations can establish a disagreement.
     paired_lists = isinstance(existing, list) and isinstance(candidate, list)
     if paired_lists:
+        if context == "parameter_list":
+            yield from _parameter_differences(existing, candidate, dialects=dialects)
+            return
         for existing_item, candidate_item in zip(existing, candidate):
             yield from _differences(existing_item, candidate_item, dialects=dialects, context=context)
         return
@@ -159,6 +163,44 @@ def _differences(existing: object, candidate: object, *, dialects: _SchemaDialec
             yield from _differences(existing[key], candidate[key], dialects=dialects, context=child_context)
 
 
+def _parameter_differences(existing: list[object], candidate: list[object], *, dialects: _SchemaDialects) -> Iterator[str]:
+    """Yield schema differences for inline parameters with the same location and name.
+
+    Args:
+        existing: Parameters in the selected path item or operation.
+        candidate: Parameters in the same path item or operation in the competing definition.
+        dialects: Per-document rules for siblings of schema references.
+    """
+    # Reordering is immaterial, and ambiguous names cannot establish a dispute.
+    existing_names = _named_parameters(existing)
+    candidate_names = _named_parameters(candidate)
+    existing_parameters = _unique_declarations(existing_names)
+    candidate_parameters = _unique_declarations(candidate_names)
+    shared_parameters = existing_parameters.keys() & candidate_parameters.keys()
+    for identity in shared_parameters:
+        yield from _differences(existing_parameters[identity], candidate_parameters[identity], dialects=dialects, context="parameter")
+
+
+def _named_parameters(parameters: list[object]) -> Iterator[tuple[tuple[str, str], object]]:
+    """Yield inline declarations keyed by location and name, folding header case only.
+
+    Args:
+        parameters: Validated OpenAPI parameter array, possibly containing references.
+    """
+    # Compare referenced schemas at their declarations, without following pointers.
+    for parameter in parameters:
+        inline_parameter = isinstance(parameter, dict) and "$ref" not in parameter
+        if not inline_parameter:
+            continue
+        location = parameter.get("in")
+        name = parameter.get("name")
+        has_identity = isinstance(location, str) and isinstance(name, str)
+        if not has_identity:
+            continue
+        normalized = _header_name(name) if location == "header" else name
+        yield (location, normalized), parameter
+
+
 def _header_differences(existing: Mapping[object, object], candidate: Mapping[object, object], *, dialects: _SchemaDialects) -> Iterator[str]:
     """Yield schema disputes for headers that identify one declaration in each document.
 
@@ -168,32 +210,50 @@ def _header_differences(existing: Mapping[object, object], candidate: Mapping[ob
         dialects: Per-document rules for siblings of schema references.
     """
     # Both sides need a single declaration before their schemas can be compared.
-    existing_headers = _unique_headers(existing)
-    candidate_headers = _unique_headers(candidate)
+    existing_names = _named_headers(existing)
+    candidate_names = _named_headers(candidate)
+    existing_headers = _unique_declarations(existing_names)
+    candidate_headers = _unique_declarations(candidate_names)
     common_names = existing_headers.keys() & candidate_headers.keys()
     for name in common_names:
         yield from _differences(existing_headers[name], candidate_headers[name], dialects=dialects, context="parameter")
 
 
-def _unique_headers(headers: Mapping[object, object]) -> dict[str, object]:
-    """Index one declaration per case-insensitive HTTP name, omitting duplicates.
+def _named_headers(headers: Mapping[object, object]) -> Iterator[tuple[str, object]]:
+    """Yield declarations with their normalized HTTP header names.
 
     Args:
         headers: Header names and definitions within a response or encoding.
     """
-    # HTTP header names are ASCII. Preserve non-ASCII names exactly if accepted by the document validator.
-    groups: dict[str, list[object]] = defaultdict(list)
     for name, declaration in headers.items():
-        if not isinstance(name, str):
-            continue
-        normalized = name.lower() if name.isascii() else name
-        groups[normalized].append(declaration)
+        if isinstance(name, str):
+            yield _header_name(name), declaration
 
-    # Never choose between declarations that differ only in casing.
+
+def _header_name(name: str) -> str:
+    """Fold ASCII HTTP header names while preserving any other spelling.
+
+    Args:
+        name: Header name accepted by the document validator.
+    """
+    return name.lower() if name.isascii() else name
+
+
+def _unique_declarations(declarations: Iterable[tuple[_Name, object]]) -> dict[_Name, object]:
+    """Index declarations by identity and omit every ambiguous name.
+
+    Args:
+        declarations: Pairs of normalized identities and their declaration objects.
+    """
+    # Never choose between declarations that normalize to the same identity.
+    groups: dict[_Name, list[object]] = defaultdict(list)
+    for name, declaration in declarations:
+        groups[name].append(declaration)
+
     unique = {}
-    for name, declarations in groups.items():
-        if len(declarations) == 1:
-            (declaration,) = declarations
+    for name, matches in groups.items():
+        if len(matches) == 1:
+            (declaration,) = matches
             unique[name] = declaration
     return unique
 

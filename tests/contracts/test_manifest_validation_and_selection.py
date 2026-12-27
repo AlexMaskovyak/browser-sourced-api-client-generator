@@ -628,3 +628,48 @@ def _manifest_with_cased_schema(name: str, required: str, location: str, *, ambi
     updated = Artifact.create("cased.json", "openapi", json.dumps(validated), "external")
     updated_service = replace(service, schema_artifact=updated.id)
     return Manifest.create((updated,), (updated_service,))
+
+
+@pytest.mark.parametrize("changed", (None, "header", "query", "query-case"))
+def test_parameter_disputes_follow_location_and_name_in_either_order(changed: str | None) -> None:
+    """Compare reordered declarations with the same name in different request locations.
+
+    Args:
+        changed: Parameter change to test, or None for ordering alone.
+            Use query-case to change a query name and its requirement together.
+    """
+    original = openapi_manifest()
+    (artifact,) = original.artifacts
+    (service,) = original.services
+    manifests = []
+    for reordered in (False, True):
+        spec = json.loads(artifact.content)
+        operation = spec["paths"]["/items"]["post"]
+
+        # Both locations use the same spelling, but only HTTP headers fold case.
+        header_name = "X-FILTER" if reordered else "x-filter"
+        changes_header_requirement = reordered and changed == "header"
+        changes_query_name = reordered and changed == "query-case"
+        changes_query_requirement = reordered and changed in {"query", "query-case"}
+        header_required = "changedHeader" if changes_header_requirement else "originalHeader"
+        query_name = "X-FILTER" if changes_query_name else "x-filter"
+        query_required = "changedQuery" if changes_query_requirement else "originalQuery"
+        header = {"in": "header", "name": header_name, "schema": {"required": [header_required]}}
+        query = {"in": "query", "name": query_name, "schema": {"required": [query_required]}}
+        operation["parameters"] = [query, header] if reordered else [header, query]
+
+        validated = openapi_document(spec)
+        updated = Artifact.create("parameters.json", "openapi", json.dumps(validated), "external")
+        updated_service = replace(service, schema_artifact=updated.id)
+        manifests.append(Manifest.create((updated,), (updated_service,)))
+
+    expected_by_location = {
+        None: r"^Conflicting schemas for one service;",
+        "header": r"Disputed required fields: changedHeader, originalHeader$",
+        "query": r"Disputed required fields: changedQuery, originalQuery$",
+        "query-case": r"^Conflicting schemas for one service;",
+    }
+    expected = expected_by_location[changed]
+    for inputs in (tuple(manifests), tuple(reversed(manifests))):
+        with pytest.raises(BrowserError, match=expected):
+            merge_manifests(inputs)

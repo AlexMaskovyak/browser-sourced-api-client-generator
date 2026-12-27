@@ -12,6 +12,7 @@ from .discovery_manifest import sha256
 MAX_SCRIPT_REFERENCES = 100
 MAX_ARGUMENT_CHARACTERS = 8192
 MAX_PATH_SEGMENTS = 32
+MASKED_PATH_SEGMENT = re.compile(r"\{id_\d+\}")
 MICROSECOND_DIGITS = 6
 UNMODELED_OPERATION = "<unmodeled>"
 SECOND_FRACTION = re.compile(r"^.+?[Tt ]\d{2}:?\d{2}:?\d{2}[.,](\d+)")

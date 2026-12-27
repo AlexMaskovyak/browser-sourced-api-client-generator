@@ -12,7 +12,7 @@ from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
 from .discovery_manifest import observed_endpoint, sha256
 from .discovery_manifest.records import Artifact, Confidence, Exchange, Kind, Manifest, Protocol, Service, Source
-from .source_evidence import RouteKey
+from .source_evidence import MASKED_PATH_SEGMENT, RouteKey
 
 if TYPE_CHECKING:
     from .discovery import Discovery
@@ -379,13 +379,19 @@ def _matches_template(segments: list[bytes], template: PathTemplate) -> bool:
     return all(matching_segments)
 
 
-def _matches_segment(segment: bytes, literals: tuple[bytes, ...]) -> bool:
+def _matches_segment(segment: bytes, literals: tuple[bytes, ...], *, masked_segment_pattern: re.Pattern[str] = MASKED_PATH_SEGMENT) -> bool:
     """Match literal boundaries and leave at least one character per placeholder.
 
     Args:
         segment: One sanitized path segment.
-        literals: Nonempty list of literal pieces between placeholders, including the prefix and suffix.
+        literals: Nonempty collection of literal pieces between placeholders, including the prefix and suffix.
+        masked_segment_pattern: Pattern for segments whose original text is unavailable, default MASKED_PATH_SEGMENT.
     """
+    # The placeholder spelling cannot prove any literal text from the original path.
+    observed_text = segment.decode("utf-8", errors="replace")
+    is_masked = masked_segment_pattern.fullmatch(observed_text) is not None
+    if is_masked:
+        return literals == (b"", b"")
     if len(literals) == 1:
         return segment == literals[0]
 
