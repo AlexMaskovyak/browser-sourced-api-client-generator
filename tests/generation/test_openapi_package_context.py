@@ -83,24 +83,38 @@ def test_private_literal_route_stops_generation(tmp_path: Path, encoded: bool, h
 
 
 @pytest.mark.parametrize(
-    "assignment",
-    ["token=", "password%3D", "accountId=", "session_token=", "access_token%3D", "api-key="],
-    ids=["token", "encoded-password", "account-id", "session-token", "encoded-access-token", "api-key"],
+    ("assignment", "literal", "sample"),
+    [
+        pytest.param("token=", "synthetic", "synthetic", id="token"),
+        pytest.param("password%3D", "synthetic", "synthetic", id="encoded-password"),
+        pytest.param("accountId=", "synthetic", "synthetic", id="account-id"),
+        pytest.param("session_token=", "synthetic", "synthetic", id="session-token"),
+        pytest.param("access_token%3D", "synthetic", "synthetic", id="encoded-access-token"),
+        pytest.param("api-key=", "synthetic", "synthetic", id="api-key"),
+        pytest.param("token=", "%7Btoken%7D", "{token}", id="encoded-braces"),
+        pytest.param("token=", "%2Fsynthetic", "synthetic", id="encoded-slash"),
+        pytest.param("token=", "%26synthetic", "synthetic", id="encoded-ampersand"),
+        pytest.param("token=", "%3Bsynthetic", "synthetic", id="encoded-semicolon"),
+        pytest.param("%74oken%3D", "synthetic", "synthetic", id="encoded-name-and-equals"),
+        pytest.param("token%20=", "synthetic", "synthetic", id="encoded-space-before-equals"),
+        pytest.param("filter=public%3Btoken=", "synthetic", "synthetic", id="encoded-semicolon-before-token"),
+    ],
 )
-def test_private_assignment_in_route_stops_generation(tmp_path: Path, assignment: str) -> None:
-    """Reject a path assigning a literal credential or account ID even if the equals sign is encoded.
+def test_private_assignment_in_route_stops_generation(tmp_path: Path, assignment: str, literal: str, sample: str) -> None:
+    """Reject private assignments even when encoded values resemble placeholders or separators.
 
     Args:
         tmp_path: Temporary parent for the requested project.
-        assignment: Private field name followed by a literal or percent-encoded equals sign.
+        assignment: Private field name and equals sign, optionally percent-encoded.
+        literal: Exact value stored in the route without a declared runtime parameter.
+        sample: Recognizable part of the decoded value forbidden in the diagnostic.
     """
-    # Only the assignment identifies this short sample as private.
+    # Encoded braces and separators are literal data in the original path segment.
     definition = record_definition()
-    sample = "synthetic"
     paths = definition["paths"]
-    paths[f"/records/{assignment}{sample}"] = paths.pop("/record")
+    paths[f"/records/{assignment}{literal}"] = paths.pop("/record")
 
-    assert_private_input_rejected(tmp_path, json.dumps(definition), sample)
+    assert_private_input_rejected(tmp_path, json.dumps(definition), sample, literal)
 
 
 def test_token_placeholder_uses_a_required_string_path_argument(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

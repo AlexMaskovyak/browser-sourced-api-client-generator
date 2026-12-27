@@ -28,7 +28,7 @@ from graphql import (
 from graphql.language import Node
 
 from .browser import BrowserError
-from .definitions import openapi_document
+from .definitions import openapi_document, openapi_operations
 from .discovery_manifest.wire_format import JSONValue
 from .private_fields import credential_field, private_field
 
@@ -66,12 +66,15 @@ def prepare_object(definition: Definition, root: Definition, field: str = "", *,
     """
     # A schema annotation cannot override the wire name in the enclosing map.
     declared_name = definition.get("name")
+    has_declared_name = isinstance(declared_name, str)
     private_wire_name = private_field(field)
-    private_declared_name = isinstance(declared_name, str) and private_field(declared_name)
+    private_declared_name = has_declared_name and private_field(declared_name)
     carries_private_data = private_wire_name or private_declared_name or has_private_format(definition, root)
     if carries_private_data:
-        credential_name = credential_field(field) or (isinstance(declared_name, str) and credential_field(declared_name))
-        check_private_constraints(definition, root, credential_container=credential_name)
+        credential_wire_name = credential_field(field)
+        credential_declared_name = has_declared_name and credential_field(declared_name)
+        is_credential_container = credential_wire_name or credential_declared_name
+        check_private_constraints(definition, root, credential_container=is_credential_container)
 
     # A callback's expression keys can name literal URLs.
     if context == "callback":
@@ -405,10 +408,75 @@ def prepare_paths(paths: Definition, root: Definition) -> Definition:
     Raises:
         BrowserError: A path contains recognizable private text.
     """
-    # Strip specification extensions separately from checking literal routes.
-    route_names = (path for path in paths if path.startswith("/"))
-    check_public_wire_keys(route_names, location="paths")
+    # A raw template is safe only when the path item or an operation declares the parameter.
+    route_entries = ((path, item) for path, item in paths.items() if path.startswith("/"))
+    routes = ((path, item) for path, item in route_entries if isinstance(item, dict))
+    for path, item in routes:
+        if private_path(path, item, root):
+            raise BrowserError("Remove private values from OpenAPI paths before generation.")
     return prepare_object(paths, root)
+
+
+def private_path(path: str, item: Definition, root: Definition) -> bool:
+    """Return whether a route key contains a private literal rather than a declared argument.
+
+    Args:
+        path: Original path, including its raw template syntax and percent encoding.
+        item: Validated OpenAPI path item.
+        root: Validated document containing bundled path item and parameter references.
+    """
+
+    # Resolve parameter names only when a private assignment uses a raw template.
+    def declares_template(name: str) -> bool:
+        """Return whether the path item declares the template name as a path parameter.
+
+        Args:
+            name: Unescaped name inside the template braces.
+        """
+        raw_template = "{" + name + "}"
+        if raw_template not in path:
+            return False
+        declared = declared_path_parameters(path, item, root)
+        return name in declared
+
+    return private_wire_key(path, allows_template=declares_template)
+
+
+def declared_path_parameters(path: str, item: Definition, root: Definition) -> set[str]:
+    """Return path-argument names declared on a path item or any of its operations.
+
+    Args:
+        path: Original route key used to identify the operations.
+        item: Validated path item, possibly a local reference.
+        root: Validated document used to resolve bundled references.
+    """
+    # The original document was validated before checking its path assignments.
+    names: set[str] = set()
+    path_items = walk_input_schemas(item, root, children=same_value_schemas)
+    for path_item in path_items:
+        operations = openapi_operations({"paths": {path: path_item}})
+        owners = [path_item, *operations]
+        names.update(required_path_parameters(owners, root))
+    return names
+
+
+def required_path_parameters(owners: Iterable[Definition], root: Definition) -> Iterator[str]:
+    """Yield the names of required path parameters on the given OpenAPI objects.
+
+    Args:
+        owners: Path item and operations that can declare parameter lists.
+        root: Validated document containing bundled parameter references.
+    """
+    # References can supply the declaration without repeating it at the point of use.
+    parameters = (item for owner in owners for item in owner.get("parameters", []))
+    for parameter in parameters:
+        resolved = walk_input_schemas(parameter, root, children=same_value_schemas)
+        for candidate in resolved:
+            name = candidate.get("name")
+            is_path_argument = candidate.get("in") == "path" and candidate.get("required") is True
+            has_required_path_name = is_path_argument and isinstance(name, str)
+            if has_required_path_name:
+                yield name
 
 
 def check_public_wire_keys(names: Iterable[str], *, location: str) -> None:
@@ -419,10 +487,28 @@ def check_public_wire_keys(names: Iterable[str], *, location: str) -> None:
         location: Public description of the map, supplied by the caller for the diagnostic.
     """
     # A colon can be part of a safe action path, such as /record:search.
-    private_names = (private_literal_text(unquote(name)) for name in names)
+    private_names = (private_wire_key(name) for name in names)
     contains_private_names = any(private_names)
     if contains_private_names:
         raise BrowserError(f"Remove private values from OpenAPI {location} before generation.")
+
+
+def private_wire_key(name: str, *, allows_template: Callable[[str], bool] | None = None) -> bool:
+    """Return whether a path or other wire key contains recognizable private data.
+
+    Args:
+        name: Key in its original wire spelling, including any percent encoding.
+        allows_template: Check whether a raw name refers to a declared runtime argument.
+            By default no template exemptions apply.
+    """
+    # Preserve the assignment structure before decoding for general identifier checks.
+    if contains_private_assignment(name, allows_template=allows_template):
+        return True
+
+    # Decoded data may itself contain an obvious labeled credential.
+    decoded_name = unquote(name)
+    has_decoded_assignment = decoded_name != name and contains_private_assignment(decoded_name, allows_template=allows_template)
+    return has_decoded_assignment or private_literal_text(decoded_name)
 
 
 def public_description(text: str) -> str:
@@ -441,7 +527,8 @@ def private_text(text: str) -> bool:
         text: Decoded contract text. Empty text has no match.
     """
     # Free-form annotations can label samples without using a recognizable identifier.
-    if private_literal_text(text):
+    has_private_literal = private_literal_text(text) or contains_private_assignment(text)
+    if has_private_literal:
         return True
     credential = r"(?:authorization|cookie|password|secret|session(?:[-_ ]?id)?|token|(?:api|access|private)[-_ ]?key)\s*(?:[:=]|\bis\s+)"
     credential_value = r"\b(?:session[-_ ]?(?:token|id)|api[-_ ]?key|password|secret)\s+\S*[0-9_-]\S*"
@@ -461,8 +548,7 @@ def private_literal_text(text: str) -> bool:
         text: Decoded text or wire key. An empty string has no match.
     """
     # Authorization syntax and identifier shapes apply to keys as well as prose.
-    has_authorization_or_assignment = contains_basic_credentials(text) or contains_private_assignment(text)
-    if has_authorization_or_assignment:
+    if contains_basic_credentials(text):
         return True
     authorization = r"\bbearer\s+\S+"
     identifier = r"(?<=\S)@\S|\b[a-f0-9]{24,}\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b\d{3}-\d{2}-\d{4}\b"
@@ -472,25 +558,36 @@ def private_literal_text(text: str) -> bool:
     return any(matches)
 
 
-def contains_private_assignment(text: str) -> bool:
+def contains_private_assignment(text: str, *, allows_template: Callable[[str], bool] | None = None) -> bool:
     """Return whether a URI segment or parameter assigns a literal to a private field.
 
     Args:
-        text: Decoded text, including an entire route, callback address or named media type.
+        text: URI text, possibly percent-encoded or empty. Encoded braces and separators are literal.
+        allows_template: Check a raw template name against the route's declared arguments.
+            By default every assignment value is literal.
     """
-    # Slash and semicolon also introduce URI assignments, including matrix parameters.
-    assignment = r"(?:^|[/?&#;])(?P<name>[\w-]+)\s*=\s*(?P<value>\{[^{}]+\}(?=$|[/?&#;])|[^/?&#;]+)"
-    entries = re.finditer(assignment, text)
+    # Find the field and separator before decoding, so encoded values keep their original boundaries.
+    field_prefix = r"(?:^|[/?&#;])(?P<name>(?:[\w-]|%(?!3d)[0-9a-f]{2})+)\s*(?:=|%3d)\s*"
+    template = r"\{(?P<template>[^{}\s]+)\}(?=$|[/?&#;])"
+    literal = r"(?P<value>[^/?&#;]+)"
+    assignment = rf"{field_prefix}(?:{template}|{literal})"
+    entries = re.finditer(assignment, text, re.IGNORECASE)
     for entry in entries:
-        name = entry.group("name")
-        if not private_field(name):
+        # An assignment to a public field can retain its literal or template unchanged.
+        field = unquote(entry.group("name")).strip()
+        if not private_field(field):
             continue
 
-        # Whole-value templates supply data at runtime. Literal prefixes and suffixes still count.
-        value = entry.group("value").strip()
-        is_template = re.fullmatch(r"\{[^{}\s]+\}", value) is not None
-        has_literal_value = bool(value) and not is_template
-        if has_literal_value:
+        # Only the caller can confirm that raw braces stand for a runtime value.
+        name = entry.group("template")
+        has_declared_template = name is not None and allows_template is not None and allows_template(name)
+        if has_declared_template:
+            continue
+        value = entry.group("value")
+        is_undeclared_template = value is None
+        has_nonempty_literal = value is not None and bool(unquote(value).strip())
+        has_private_value = is_undeclared_template or has_nonempty_literal
+        if has_private_value:
             return True
     return False
 
