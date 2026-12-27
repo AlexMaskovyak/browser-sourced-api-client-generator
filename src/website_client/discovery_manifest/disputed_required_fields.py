@@ -8,7 +8,7 @@ from ..definitions import openapi_document
 from .records import Artifact, Kind
 
 # A schema map contains user-defined names. A schema keyword contains schemas directly.
-SCHEMA_MAPS = frozenset({"properties", "patternProperties", "schemas", "$defs", "definitions", "dependentSchemas"})
+SCHEMA_MAPS = frozenset({"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"})
 SCHEMA_KEYWORDS = frozenset(
     {
         "items",
@@ -22,6 +22,7 @@ SCHEMA_KEYWORDS = frozenset(
         "else",
         "additionalProperties",
         "contains",
+        "contentSchema",
         "propertyNames",
         "unevaluatedItems",
         "unevaluatedProperties",
@@ -30,7 +31,7 @@ SCHEMA_KEYWORDS = frozenset(
 # Only follow OpenAPI locations that can lead to Schema Objects. Links,
 # examples, and other literal data do not have a path into these contexts.
 OBJECT_CHILDREN = {
-    "document": {"paths": "paths", "webhooks": "paths", "components": "components"},
+    "document": {"paths": "paths", "webhooks": "named_path_items", "components": "components"},
     "components": {
         "schemas": "schema_map",
         "parameters": "parameters",
@@ -38,7 +39,7 @@ OBJECT_CHILDREN = {
         "requestBodies": "request_bodies",
         "responses": "responses",
         "callbacks": "callbacks",
-        "pathItems": "paths",
+        "pathItems": "named_path_items",
     },
     "path_item": {
         "get": "operation",
@@ -60,6 +61,7 @@ OBJECT_CHILDREN = {
 }
 MAP_CHILDREN = {
     "paths": "path_item",
+    "named_path_items": "path_item",
     "parameters": "parameter",
     "request_bodies": "request_body",
     "responses": "response",
@@ -68,6 +70,7 @@ MAP_CHILDREN = {
     "content": "media_type",
     "encodings": "encoding",
 }
+EXTENSIBLE_MAPS = frozenset({"paths", "responses", "callback"})
 FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}")
 
 
@@ -136,6 +139,7 @@ def _child_context(
     schema_keywords: frozenset[str] = SCHEMA_KEYWORDS,
     object_children: Mapping[str, Mapping[str, str]] = OBJECT_CHILDREN,
     map_children: Mapping[str, str] = MAP_CHILDREN,
+    extensible_maps: frozenset[str] = EXTENSIBLE_MAPS,
 ) -> str | None:
     """Return the next comparison context or None for sample data, extensions and unrelated keywords.
 
@@ -146,13 +150,15 @@ def _child_context(
         schema_keywords: Schema keywords containing schemas or schema arrays, default SCHEMA_KEYWORDS.
         object_children: Allowed child keys for fixed OpenAPI objects, default OBJECT_CHILDREN.
         map_children: Child context for each named OpenAPI map, default MAP_CHILDREN.
+        extensible_maps: Maps where x-prefixed keys are metadata, default EXTENSIBLE_MAPS.
     """
     # Property names are data model identifiers even when they resemble reserved keywords.
     if context == "schema_map":
         return "schema"
     if not isinstance(key, str):
         return None
-    if key.startswith("x-"):
+    is_extension = context in extensible_maps and key.startswith("x-")
+    if is_extension:
         return None
 
     # Schema keywords are meaningful only inside a Schema Object.

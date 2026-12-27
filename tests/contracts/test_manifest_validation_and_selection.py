@@ -453,11 +453,42 @@ def _manifest_with_link(required: str, marker: str, name: str | None, version: s
     link = {"operationId": "create_item", "parameters": {"item_id": parameter}, "requestBody": literal}
     response["links"] = {"next": link}
     definition.setdefault("components", {})["links"] = {"schema": link}
+    media = response["content"]["application/json"]
     if name:
-        media = response["content"]["application/json"]
         media["schema"] = {"properties": {name: {"required": [required]}}}
+    if version == "3.1.0":
+        # JSON Schema permits unknown annotations, including ones that look like Components.
+        media["schema"]["schemas"] = {"custom": {"required": [marker]}}
 
     validated = openapi_document(definition)
     updated = Artifact.create("linked.json", "openapi", json.dumps(validated), "external")
     updated_service = replace(service, schema_artifact=updated.id)
     return Manifest.create((updated,), (updated_service,))
+
+
+def test_schema_disputes_follow_header_names_and_embedded_content_schemas() -> None:
+    """Report genuine requirements under an x-prefixed header and JSON string content."""
+    original = openapi_manifest()
+    (artifact,) = original.artifacts
+    (service,) = original.services
+    manifests = []
+    for prefix in ("first", "second"):
+        spec = json.loads(artifact.content)
+        operation = spec["paths"]["/items/{item_id}"]["get"]
+        response = operation["responses"]["200"]
+
+        # Both locations are real schema positions, even though they resemble metadata.
+        header_schema = {"required": [f"{prefix}HeaderField"]}
+        response["headers"] = {"x-result": {"schema": header_schema}}
+        media = response["content"]["application/json"]
+        inner_schema = {"required": [f"{prefix}ContentField"]}
+        media["schema"] = {"type": "string", "contentMediaType": "application/json", "contentSchema": inner_schema}
+
+        validated = openapi_document(spec)
+        updated = Artifact.create("actual.json", "openapi", json.dumps(validated), "external")
+        updated_service = replace(service, schema_artifact=updated.id)
+        manifests.append(Manifest.create((updated,), (updated_service,)))
+
+    expected = r"Disputed required fields: firstContentField, firstHeaderField, secondContentField, secondHeaderField$"
+    with pytest.raises(BrowserError, match=expected):
+        merge_manifests(tuple(manifests))
