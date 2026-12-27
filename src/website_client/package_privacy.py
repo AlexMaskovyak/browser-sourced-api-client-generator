@@ -75,7 +75,8 @@ def prepare_object(definition: Definition, root: Definition, field: str = "", *,
 
     # A callback's expression keys can name literal URLs.
     if context == "callback":
-        check_public_wire_keys(definition, location="callback URLs")
+        callback_urls = (name for name in definition if not name.startswith("x-"))
+        check_public_wire_keys(callback_urls, location="callback URLs")
 
     # A link can carry literal request data outside any parameter schema.
     is_link = "operationRef" in definition or ("operationId" in definition and "responses" not in definition)
@@ -222,6 +223,9 @@ def local_schema(root: Definition, reference: str) -> Definition | bool:
     Args:
         root: Original OpenAPI document.
         reference: Local JSON pointer beginning with #/.
+
+    Raises:
+        BrowserError: The pointer does not resolve to a bundled object or boolean schema.
     """
     # Decode the URI fragment before interpreting JSON Pointer's escaped path separators.
     pointer = unquote(reference.removeprefix("#/"))
@@ -457,15 +461,38 @@ def private_literal_text(text: str) -> bool:
         text: Decoded text or wire key. An empty string has no match.
     """
     # Authorization syntax and identifier shapes apply to keys as well as prose.
-    if contains_basic_credentials(text):
+    has_authorization_or_assignment = contains_basic_credentials(text) or contains_private_assignment(text)
+    if has_authorization_or_assignment:
         return True
     authorization = r"\bbearer\s+\S+"
-    assignment = r"(?:^|[?&])(?:token|password|secret|(?:api|access|private)[-_]?key|session[-_]?(?:id|token))=\S+"
     identifier = r"(?<=\S)@\S|\b[a-f0-9]{24,}\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b\d{3}-\d{2}-\d{4}\b"
     uuid = r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"
-    patterns = (authorization, assignment, identifier, uuid)
+    patterns = (authorization, identifier, uuid)
     matches = (re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
     return any(matches)
+
+
+def contains_private_assignment(text: str) -> bool:
+    """Return whether a URI segment or parameter assigns a literal to a private field.
+
+    Args:
+        text: Decoded text, including an entire route, callback address or named media type.
+    """
+    # Slash and semicolon also introduce URI assignments, including matrix parameters.
+    assignment = r"(?:^|[/?&#;])(?P<name>[\w-]+)\s*=\s*(?P<value>\{[^{}]+\}(?=$|[/?&#;])|[^/?&#;]+)"
+    entries = re.finditer(assignment, text)
+    for entry in entries:
+        name = entry.group("name")
+        if not private_field(name):
+            continue
+
+        # Whole-value templates supply data at runtime. Literal prefixes and suffixes still count.
+        value = entry.group("value").strip()
+        is_template = re.fullmatch(r"\{[^{}\s]+\}", value) is not None
+        has_literal_value = bool(value) and not is_template
+        if has_literal_value:
+            return True
+    return False
 
 
 def contains_basic_credentials(text: str) -> bool:

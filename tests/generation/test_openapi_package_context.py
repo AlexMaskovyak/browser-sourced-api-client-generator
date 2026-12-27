@@ -1,5 +1,6 @@
 """Check OpenAPI privacy rules where a keyword's meaning depends on its surrounding object."""
 
+import importlib
 import json
 from pathlib import Path
 
@@ -81,13 +82,74 @@ def test_private_literal_route_stops_generation(tmp_path: Path, encoded: bool, h
     assert_private_input_rejected(tmp_path, json.dumps(definition), account, segment)
 
 
-@pytest.mark.parametrize("path", ["/records/%63urrent", "/record:search"], ids=["encoded-segment", "public-action"])
+@pytest.mark.parametrize(
+    "assignment",
+    ["token=", "password%3D", "accountId=", "session_token=", "access_token%3D", "api-key="],
+    ids=["token", "encoded-password", "account-id", "session-token", "encoded-access-token", "api-key"],
+)
+def test_private_assignment_in_route_stops_generation(tmp_path: Path, assignment: str) -> None:
+    """Reject a path assigning a literal credential or account ID even if the equals sign is encoded.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        assignment: Private field name followed by a literal or percent-encoded equals sign.
+    """
+    # Only the assignment identifies this short sample as private.
+    definition = record_definition()
+    sample = "synthetic"
+    paths = definition["paths"]
+    paths[f"/records/{assignment}{sample}"] = paths.pop("/record")
+
+    assert_private_input_rejected(tmp_path, json.dumps(definition), sample)
+
+
+def test_token_placeholder_uses_a_required_string_path_argument(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the token placeholder and let the SDK encode its caller-supplied value in the route.
+
+    Args:
+        tmp_path: Temporary parent for the generated client.
+        monkeypatch: Temporarily add the generated project to Python's import path.
+    """
+    # The route supplies a field name but leaves the value to the caller.
+    definition = record_definition()
+    paths = definition["paths"]
+    route = "/records/token={token}"
+    paths[route] = paths.pop("/record")
+    argument = {"name": "token", "in": "path", "required": True, "schema": {"type": "string"}}
+    paths[route]["get"]["parameters"].append(argument)
+    output = tmp_path / "client"
+    website = "https://example.test"
+
+    # Build the saved-session interface and prepare a request without sending it.
+    generate_openapi_client(output, "placeholder-client", json.dumps(definition), website=website, api_base_url=website)
+    monkeypatch.syspath_prepend(str(output))
+    endpoint = importlib.import_module("placeholder_client.api.default.get_record")
+    request = endpoint._get_kwargs(token="sample/value", a_first=1)
+
+    # Check both the published argument contract and the actual SDK request path.
+    inventory = json.loads((output / "placeholder_client/_public.json").read_text())
+    parameters = inventory["operations"]["get_record"]["parameters"]
+    path_parameters = [item for item in parameters if item["location"] == "path"]
+    assert len(path_parameters) == 1, "Expected the token as the only path argument."
+    token = path_parameters[0]
+    assert token["wire"] == "token", "The path argument lost its wire name."
+    assert token["python"] == "token", "The public method lost its token argument."
+    assert token["type"] == "string", "The token must remain a string."
+    assert token["required"], "The token path argument must stay required."
+    assert request["url"] == "/records/token=sample%2Fvalue", "The SDK must encode the token as a single path value."
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/records/%63urrent", "/record:search", "/tokens", "/query/filter=active"],
+    ids=["encoded-segment", "public-action", "token-collection", "public-filter"],
+)
 def test_public_route_preserves_a_safe_composed_default(tmp_path: Path, path: str) -> None:
     """Keep an ordinary route and filter default when allOf supplies a public string type.
 
     Args:
         tmp_path: Temporary parent for the generated project.
-        path: Public route containing either an encoded letter or a colon before an action.
+        path: Public route with an encoded letter, action, collection name or ordinary filter.
     """
     # Match the private cases except for the safe path segment and schema format.
     definition = record_definition()
@@ -427,6 +489,28 @@ def test_safe_notification_route_survives_generation(tmp_path: Path, location: s
 
     # Compare the full contract so silently deleting the callback or webhook also fails.
     assert published == expected, "The public notification address or receiving operation changed."
+
+
+def test_callback_removes_private_extension_and_preserves_public_address(tmp_path: Path) -> None:
+    """Omit callback extension data without treating the extension name as a private URL.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+    """
+    # Only the extension contains a private identifier. The callback itself is public.
+    definition = record_definition()
+    address = "https://example.test/events"
+    receiver = {"post": {"responses": {"200": {"description": "Received"}}}}
+    account = "c13dce65-efde-49fc-87c2-f9b00294fe0e"
+    callback = {address: receiver, f"x-{account}": {"subject": "entry-54Xf"}}
+    definition["paths"]["/record"]["get"]["callbacks"] = {"notify": callback}
+
+    published = published_definition(tmp_path, json.dumps(definition))
+
+    # Scan names and values before comparing the remaining callback.
+    assert_project_excludes_samples(tmp_path / "client", (account.encode(), b"entry-54Xf"))
+    callbacks = published["paths"]["/record"]["get"]["callbacks"]
+    assert callbacks["notify"] == {address: receiver}, "The safe callback address or receiving operation changed."
 
 
 def test_credential_container_rejects_a_neutral_child_default(tmp_path: Path) -> None:
