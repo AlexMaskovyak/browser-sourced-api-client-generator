@@ -424,7 +424,6 @@ class _ObservedSamples:
     endpoint: dict[str, Any]
     exchange_ids: set[str] = field(default_factory=set)
     requests: list[_TrackedRequest] = field(default_factory=list)
-    terminal_confirmed: bool = False
 
 
 class Discovery:
@@ -452,6 +451,7 @@ class Discovery:
         # Creation alone cannot prove a collection. Keep unconfirmed digests separate.
         self.collection_ids: dict[_CollectionKey, set[bytes]] = {}
         self._pending_creations: dict[_CollectionKey, set[bytes]] = {}
+        self._confirmed_rest_paths: set[_CollectionKey] = set()
         self._approvals = ApprovalCapture()
         self._downloads = DownloadCapture()
         self.omitted = 0
@@ -637,7 +637,13 @@ class Discovery:
                 observed.requests.append(_TrackedRequest(index, fingerprint))
                 can_confirm_terminal = is_rest_read and fresh_source and successful
                 if can_confirm_terminal:
-                    observed.terminal_confirmed |= _confirms_terminal(observed_route.proof, binary_response, response_record_id)
+                    confirmed = _confirms_terminal(observed_route.proof, binary_response, response_record_id)
+                    if confirmed:
+                        # A confirmed nested read also makes its concrete ancestors eligible for collection masking.
+                        proof = observed_route.proof
+                        self._confirmed_rest_paths.add(proof.collection)
+                        ancestors = (segment.collection for segment in proof.segments)
+                        self._confirmed_rest_paths.update(ancestors)
             if graphql and graphql["document"]:
                 self._approvals.observe(graphql, payload, body, status, base + path, request["url"], endpoint, safe_request)
             self._downloads.observe(graphql, payload, body, status, request["url"], method, response_mime, endpoint, response.get("headers", []))
@@ -845,9 +851,7 @@ class Discovery:
             if observed is None:
                 result.update(hints)
                 continue
-            samples = self._observed_routes.get(observed)
-            terminal_confirmed = samples is not None and samples.terminal_confirmed
-            route = self._proven_route(observed, terminal_confirmed)
+            route = self._proven_route(observed)
             location = route.origin + route.path
             updated_hints = (hint._replace(source=location) for hint in hints)
             result.update(updated_hints)
@@ -874,7 +878,7 @@ class Discovery:
         projected: dict[RouteKey, list[_ObservedSamples]] = {}
         identities: dict[RouteKey, set[str]] = {}
         for observed, samples in self._observed_routes.items():
-            route = self._proven_route(observed, samples.terminal_confirmed)
+            route = self._proven_route(observed)
             ids = samples.exchange_ids
             if route != observed.route:
                 ids = self._rewrite_route_entries(route, samples.requests)
@@ -890,17 +894,17 @@ class Discovery:
         self._resolved_exchange_ids = identities
         self._routes_dirty = False
 
-    def _proven_route(self, observed: _ObservedRoute, terminal_confirmed: bool) -> RouteKey:
+    def _proven_route(self, observed: _ObservedRoute) -> RouteKey:
         """Return a route whose collection segments are masked.
 
         Args:
             observed: Original sanitized route and optional concrete path digests for a REST request.
-            terminal_confirmed: Whether a successful binary or matching JSON detail can prove the terminal segment.
         """
         if observed.proof is None or not observed.proof.segments:
             return observed.route
         segments = observed.route.path.split("/")
         terminal_index = observed.proof.segments[-1].index
+        terminal_confirmed = observed.proof.collection in self._confirmed_rest_paths
 
         # Mask proven ancestors independently, but require response proof for the final identifier.
         for proof in observed.proof.segments:
@@ -932,19 +936,22 @@ class Discovery:
             identities.add(observation_id)
         return identities
 
-    def _resolved_samples(self, route: RouteKey, samples: list[_ObservedSamples], observations: int) -> dict[str, Any]:
+    def _resolved_samples(
+        self, route: RouteKey, samples: list[_ObservedSamples], observations: int, *, masked_segment_pattern: re.Pattern[str] = MASKED_PATH_SEGMENT
+    ) -> dict[str, Any]:
         """Return one endpoint report without changing the source samples.
 
         Args:
             route: Final route after applying current collection evidence.
             samples: One or more original sample buckets that now share the route.
             observations: Number of distinct exchange IDs for the route.
+            masked_segment_pattern: Pattern for the generated path parameters, default MASKED_PATH_SEGMENT.
         """
         first, *remaining = samples
         # Copy indexes only when merging multiple original buckets can mutate them.
         endpoint = deepcopy(first.endpoint) if remaining else dict(first.endpoint)
         segments = route.path.split("/")
-        path_parameters = [segment[1:-1] for segment in segments if MASKED_PATH_SEGMENT.fullmatch(segment)]
+        path_parameters = [segment[1:-1] for segment in segments if masked_segment_pattern.fullmatch(segment)]
         endpoint.update(path=route.path, pathParameters=path_parameters, observations=observations)
         for original in remaining:
             self._merge_request_samples(endpoint, original.endpoint)

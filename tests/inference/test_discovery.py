@@ -876,3 +876,41 @@ def test_script_hint_uses_terminal_mask_proven_by_a_matching_rest_read() -> None
     assert reference["source"] == expected_source, "The script hint must reuse the terminal mask proven by the matching read"
     serialized = json.dumps(capture.files)
     assert record_id not in serialized, "The proven record ID must stay out of all exported files"
+
+
+def test_rest_write_at_confirmed_detail_path_reuses_the_terminal_mask() -> None:
+    """An exact successful detail read proves the same concrete path for a REST write."""
+    root = "https://example.test/folders"
+    record_id = "private-record"
+    detail_url = f"{root}/{record_id}"
+    collection = synthetic_exchange(root, response={"items": [{"id": record_id}]})
+    detail = synthetic_exchange(detail_url, response={"id": record_id})
+    write = synthetic_exchange(detail_url, response={"id": record_id})
+    write["request"]["method"] = "PATCH"
+
+    capture = _discover_entries(write, detail, collection)
+
+    definition = json.loads(capture.definition)
+    operations = definition["paths"]["/folders/{id_2}"]
+    assert "patch" in operations, "The exact detail mask must also protect the write path"
+    serialized = json.dumps(capture.files)
+    assert record_id not in serialized, "The confirmed record ID must stay out of exports for both methods"
+
+
+def test_nested_collection_url_reuses_proven_ancestor_from_child_detail() -> None:
+    """A child list can omit the parent ID while the matching child read proves the ancestor."""
+    root = "https://example.test/folders"
+    parent = "private-parent"
+    child = "private-child"
+    collection = synthetic_exchange(root, response={"items": [{"id": parent}]})
+    child_list = synthetic_exchange(f"{root}/{parent}", response={"children": [{"id": child}]})
+    detail = synthetic_exchange(f"{root}/{parent}/{child}", response={"id": child})
+
+    capture = _discover_entries(child_list, detail, collection)
+
+    definition = json.loads(capture.definition)
+    observed_paths = set(definition["paths"])
+    expected_paths = {"/folders", "/folders/{id_2}", "/folders/{id_2}/{id_3}"}
+    assert observed_paths == expected_paths, f"Expected both the collection and detail routes to use the same mask, got {observed_paths}"
+    serialized = json.dumps(capture.files)
+    assert parent not in serialized, "An ancestor proven by the child read must also be masked in its list URL"
