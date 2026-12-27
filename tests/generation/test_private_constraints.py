@@ -28,17 +28,88 @@ def test_session_token_pattern_fails_without_publication_or_disclosure(tmp_path:
     parameter["name"] = "session_token"
     parameter["schema"]["pattern"] = f"^{credential}$"
     source = json.dumps(definition)
-    output = tmp_path / "client"
 
+    assert_private_constraint_rejected(source, credential, tmp_path / "client", capsys)
+
+
+def assert_private_constraint_rejected(source: str, sample: str, output: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Require a private constraint error with no published project or leaked sample.
+
+    Args:
+        source: Valid OpenAPI JSON containing a private constraint.
+        sample: Synthetic value forbidden in the exception and command output.
+        output: New directory requested for the generated project.
+        capsys: Fixture to read and clear both generator streams.
+    """
     # Exercise the publication entry point so a late failure cannot leave a package behind.
     with pytest.raises(BrowserError) as rejection:
         generate_openapi_client(output, "record-client", source)
 
-    # Check the exception and both streams without displaying the credential on failure.
+    # Check for disclosure before testing the reason, keeping raw diagnostics out of failures.
     streams = capsys.readouterr()
-    diagnostics = str(rejection.value) + streams.out + streams.err
-    assert_excludes_samples(diagnostics.encode(), (credential.encode(),), "OpenAPI pattern diagnostics")
-    assert not output.exists(), "A rejected credential pattern must leave the project directory absent."
+    reason = str(rejection.value)
+    diagnostics = reason + streams.out + streams.err
+    assert_excludes_samples(diagnostics.encode(), (sample.encode(),), "OpenAPI constraint diagnostics")
+    rejected_constraint = "private defaults and constraints" in reason
+    assert rejected_constraint, "Generation must reject the private constraint before invoking the SDK generator."
+    assert not output.exists(), "A rejected private constraint must leave the project directory absent."
+
+
+@pytest.mark.parametrize("field", ["session_token", "accountId"])
+@pytest.mark.parametrize("constraint", ["default", "pattern", "const", "enum"])
+def test_openapi_schema_name_cannot_mask_a_private_property(tmp_path: Path, capsys: pytest.CaptureFixture[str], field: str, constraint: str) -> None:
+    """Reject private property constraints when a schema annotation suggests a public name.
+
+    Args:
+        tmp_path: Empty temporary directory for the requested client.
+        capsys: Captures generator output on both text streams.
+        field: Wire name for a session credential or account identifier.
+        constraint: One of default, pattern, const or enum.
+    """
+    # Use a short value whose spelling alone does not identify it as private.
+    sample = "opaque-t9Z"
+    constraints = {"default": sample, "pattern": f"^{sample}$", "const": sample, "enum": [sample]}
+    value = constraints[constraint]
+    source = record_with_named_property(field, constraint, value)
+
+    assert_private_constraint_rejected(source, sample, tmp_path / "client", capsys)
+
+
+def record_with_named_property(field: str, constraint: str, value: str | list[str]) -> str:
+    """Return OpenAPI 3.1 JSON for a response property with an extra name annotation.
+
+    Args:
+        field: Wire name of the response property.
+        constraint: String schema keyword, one of default, pattern, const or enum.
+        value: Literal default, pattern, constant or list of allowed strings.
+    """
+    # OpenAPI 3.1 permits extra schema keywords alongside the actual property name.
+    definition = record_definition()
+    definition["openapi"] = "3.1.0"
+    response = definition["paths"]["/record"]["get"]["responses"]["200"]
+    schema = response["content"]["application/json"]["schema"]
+    schema["properties"][field] = {"type": "string", "name": "status", constraint: value}
+    return json.dumps(definition)
+
+
+def test_openapi_schema_name_preserves_a_public_property_default(tmp_path: Path) -> None:
+    """Publish an ordinary status default even when the property has a name annotation.
+
+    Args:
+        tmp_path: Empty temporary directory for the generated project.
+    """
+    # Keep the same schema annotation as the rejected properties.
+    source = record_with_named_property("account_status", "default", "active")
+    output = tmp_path / "client"
+
+    generate_openapi_client(output, "record-client", source)
+
+    # Inspect the published wire name and its constraint after SDK generation.
+    published = json.loads((output / "openapi.json").read_text())
+    response = published["paths"]["/record"]["get"]["responses"]["200"]
+    properties = response["content"]["application/json"]["schema"]["properties"]
+    assert "account_status" in properties, "The public status property lost its wire name."
+    assert properties["account_status"].get("default") == "active", "The public status default changed."
 
 
 @pytest.mark.parametrize("location", ["parameters", "requestBody"])

@@ -62,10 +62,12 @@ def prepare_object(definition: Definition, root: Definition, field: str = "") ->
     Raises:
         BrowserError: The object contains a private value that cannot be omitted safely.
     """
-    # A parameter names itself, while a property gets its name from its parent map.
+    # A schema annotation cannot override the wire name in the enclosing map.
     declared_name = definition.get("name")
-    name = declared_name if isinstance(declared_name, str) else field
-    carries_private_data = private_field(name) or definition.get("format") in ("password", "email")
+    private_wire_name = private_field(field)
+    private_declared_name = isinstance(declared_name, str) and private_field(declared_name)
+    private_format = definition.get("format") in ("password", "email")
+    carries_private_data = private_wire_name or private_declared_name or private_format
     if carries_private_data:
         check_private_constraints(definition, root)
 
