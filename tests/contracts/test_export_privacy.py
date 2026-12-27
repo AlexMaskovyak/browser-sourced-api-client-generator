@@ -203,3 +203,72 @@ def test_timestamp_cannot_carry_an_arbitrary_digit_sequence() -> None:
     review = review_export("manifest.json", candidate, public_text=frozenset({"report.json"}))
 
     assert not review.approved, "Unbounded timestamp precision bypassed metadata review"
+
+
+@pytest.mark.parametrize("field", ["access_token", "Set-Cookie", "apiKey", "sample", "sessionId", "client_secret", "firstName", "accountId"])
+@pytest.mark.parametrize("kind", ["report", "har"])
+def test_trusted_words_cannot_authorize_private_record_values(kind: str, field: str) -> None:
+    """Withhold a private record even if its field name and value are public elsewhere.
+
+    Args:
+        kind: JSON report or HTTP archive containing the record.
+        field: Credential, sample or account field in the synthetic record.
+    """
+    # Both inputs use the same public words. Only the role of the value changes.
+    vocabulary = frozenset({"data.json", "summary", "Public", "log", "entries", field})
+    public_record = {"summary": "Public"}
+    private_record = {field: "Public"}
+    if kind == "har":
+        public_record = {"log": {"entries": [], **public_record}}
+        private_record = {"log": {"entries": [], **private_record}}
+
+    # Rebuild each document so its checksum cannot cause the refusal.
+    public_file = Artifact.create("data.json", kind, json.dumps(public_record), "report")
+    private_file = Artifact.create("data.json", kind, json.dumps(private_record), "report")
+    public_bytes = encoded(Manifest.create((public_file,)).to_dict()).encode()
+    private_bytes = encoded(Manifest.create((private_file,)).to_dict()).encode()
+
+    # Compare decisions without including either record in a failure message.
+    control = review_export("manifest.json", public_bytes, public_text=vocabulary)
+    result = review_export("manifest.json", private_bytes, public_text=vocabulary)
+
+    assert control.approved, "Public documentation should be eligible for review"
+    assert not result.approved, "A trusted word authorized a private record value"
+
+
+def test_openapi_properties_without_explicit_object_type_keep_public_wire_names() -> None:
+    """Approve a field declaration without treating the password field name as a sample."""
+    # OpenAPI permits properties without an explicit object type.
+    definition = {
+        "openapi": "3.1.0",
+        "info": {"title": "Inventory", "version": "1"},
+        "paths": {},
+        "components": {"schemas": {"Login": {"properties": {"password": {"type": "string"}}}}},
+    }
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "components",
+            "schemas",
+            "Login",
+            "properties",
+            "password",
+            "type",
+            "string",
+        }
+    )
+    artifact = Artifact.create("api.json", "openapi", json.dumps(definition), "external")
+    candidate = encoded(Manifest.create((artifact,)).to_dict()).encode()
+
+    # Review the same wire format used for definitions that declare an object type.
+    decision = review_export("manifest.json", candidate, public_text=vocabulary)
+
+    assert decision.approved, "Omitting the optional object type hid a public field declaration"

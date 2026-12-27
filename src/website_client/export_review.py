@@ -188,23 +188,56 @@ def _public_artifact(item: ArtifactJSON, public_text: frozenset[str]) -> bool:
     if not all(_public_producer(tool, public_text) for tool in provenance["producers"]):
         return False
 
+    # The document kind determines where public text may appear.
     document = _decode_object(content)
     if kind == "openapi":
         openapi_document(document)
-    if kind == "har" and not _empty_traffic(document):
-        return False
-    return _public_json(document, public_text, schema=kind == "openapi")
+        return _public_openapi(document, public_text)
+    if kind == "har":
+        return _public_archive(document, public_text)
+    return _public_report(document, public_text)
 
 
-def _empty_traffic(document: dict[str, JSONValue]) -> bool:
-    """Return whether a HAR has an explicit empty exchange list.
+def _public_archive(document: dict[str, JSONValue], public_text: frozenset[str]) -> bool:
+    """Return whether a HAR has only an empty traffic list and public documentation.
 
     Args:
-        document: Decoded archive. Captured exchanges require separate
-            sanitization before a reviewer can establish their privacy.
+        document: Decoded HTTP archive. A missing or malformed log stays private.
+        public_text: Independently vetted keys and documentation.
     """
-    log = document.get("log")
-    return isinstance(log, dict) and log.get("entries") == []
+    # Only the log can contain archive metadata. Extra top-level data is unresolved.
+    if document.keys() != {"log"} or "log" not in public_text:
+        return False
+    log = document["log"]
+    if not isinstance(log, dict):
+        return False
+
+    # Check the traffic list independently of the words inside each exchange.
+    empty_traffic = log.get("entries") == [] and "entries" in public_text
+    if not empty_traffic:
+        return False
+    metadata = {key: value for key, value in log.items() if key != "entries"}
+    return _public_report(metadata, public_text)
+
+
+def _public_report(document: dict[str, JSONValue], public_text: frozenset[str]) -> bool:
+    """Return whether an empty report or every supported documentation field is public.
+
+    Args:
+        document: Report or archive metadata. Unrecognized structures stay private.
+        public_text: Vetted names and text, never permission to export an account record.
+    """
+    # A field name and a sample can both be public words in unrelated documentation.
+    documentation_fields = {"summary", "description", "title", "version"}
+    for key, value in document.items():
+        if key not in public_text:
+            return False
+        if key == "unresolvedUrls" and value == []:
+            continue
+        is_documentation = key in documentation_fields and isinstance(value, str)
+        if not is_documentation or value not in public_text:
+            return False
+    return True
 
 
 def _public_service(item: ServiceJSON, public_text: frozenset[str]) -> bool:
@@ -239,37 +272,53 @@ def _public_service(item: ServiceJSON, public_text: frozenset[str]) -> bool:
     return set(item.get("operationNames", [])) <= public_text
 
 
-def _public_json(value: JSONValue, public_text: frozenset[str], *, schema: bool, properties: bool = False) -> bool:
-    """Require public keys and text at every depth, withholding sample values.
+def _public_openapi(value: JSONValue, public_text: frozenset[str], *, field_names: bool = False) -> bool:
+    """Return whether every key and value in a validated OpenAPI definition is public.
 
     Args:
-        value: Decoded document or nested member.
-        schema: Whether OpenAPI field declarations are supported.
-        properties: Whether this object maps wire names to field declarations.
-        public_text: Independently supplied public vocabulary.
-
-    Returns:
-        False for unknown text, numeric samples or populated sample fields.
+        value: Definition or nested member. Empty objects and arrays contain no samples.
+        public_text: Independently vetted documentation, field names and schema terms.
+        field_names: True only inside a properties map. Defaults to ordinary schema keywords.
     """
+    # A schema can declare properties without explicitly setting its type to object.
     if isinstance(value, dict):
-        for key, member in value.items():
-            if key not in public_text or (schema and not properties and key.casefold().startswith("x-")):
-                return False
-            if not properties and _unverified_evidence(key, member):
-                return False
-            if properties and not isinstance(member, dict):
-                return False
-            if not properties and _sample_field(key) and member is not None:
-                return False
-            field_map = schema and not properties and key == "properties" and value.get("type") == "object"
-            if not _public_json(member, public_text, schema=schema, properties=field_map):
-                return False
-        return True
+        members = value.items()
+        public_members = (_public_member(key, member, public_text, field_names=field_names) for key, member in members)
+        return all(public_members)
     if isinstance(value, list):
-        return all(_public_json(member, public_text, schema=schema) for member in value)
+        public_items = (_public_openapi(item, public_text) for item in value)
+        return all(public_items)
+
+    # Numeric samples stay private. Booleans include schema flags such as required.
     if isinstance(value, str):
         return value in public_text
-    return value is None or (schema and isinstance(value, bool))
+    return value is None or isinstance(value, bool)
+
+
+def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, field_names: bool) -> bool:
+    """Return whether a named OpenAPI member and its descendants can be shared.
+
+    Args:
+        key: Exact wire name or document keyword.
+        member: Value associated with the name.
+        public_text: Independently vetted names and documentation.
+        field_names: Whether the parent maps field names to schema declarations.
+    """
+    # A declared wire name such as password does not supply a credential.
+    if key not in public_text:
+        return False
+    if field_names:
+        if not isinstance(member, dict):
+            return False
+        return _public_openapi(member, public_text)
+
+    # Extensions can carry arbitrary data outside the validated schema vocabulary.
+    if key.casefold().startswith("x-") or _unverified_evidence(key, member):
+        return False
+    contains_sample = _sample_field(key) and member is not None
+    if contains_sample:
+        return False
+    return _public_openapi(member, public_text, field_names=key == "properties")
 
 
 def _unverified_evidence(key: str, member: JSONValue) -> bool:
