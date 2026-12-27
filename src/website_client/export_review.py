@@ -378,6 +378,13 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
         _Section.CALLBACK: _Section.PATH_ITEM,
     }
     if section in declaration_maps:
+        # The OpenAPI validator accepts arbitrary content keys. Review only bare media ranges.
+        if section is _Section.MEDIA_NAMES:
+            token = r"[\w!#$%&'*+.^`|~-]+"
+            media_range = re.fullmatch(rf"{token}/{token}", key, re.ASCII)
+            if media_range is None:
+                return False
+
         # Paths, operation responses and callback expressions can also contain extensions.
         permits_extensions = section in {_Section.PATHS, _Section.RESPONSES, _Section.CALLBACK}
         extension = permits_extensions and key.casefold().startswith("x-")
