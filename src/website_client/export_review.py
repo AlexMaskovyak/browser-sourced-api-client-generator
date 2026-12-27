@@ -274,7 +274,8 @@ def _public_artifact(item: ArtifactJSON, public_text: frozenset[str]) -> bool:
     document = _decode_object(content)
     if kind == "openapi":
         openapi_document(document)
-        return _public_openapi(document, public_text)
+        callbacks = _resolved_callback_references(document)
+        return _public_openapi(document, public_text, callbacks=callbacks)
     if kind == "har":
         return _public_archive(document, public_text)
     return _public_report(document, public_text)
@@ -335,21 +336,70 @@ class _Section(StrEnum):
     OTHER = "other"
 
 
-def _public_openapi(value: JSONValue, public_text: frozenset[str], *, section: _Section = _Section.DOCUMENT) -> bool:
+def _resolved_callback_references(document: dict[str, JSONValue]) -> frozenset[str]:
+    """Return local callback pointers that reach a concrete declaration.
+
+    Args:
+        document: Validated definition. Missing targets, other component types
+            and aliases in cycles produce no usable pointers.
+    """
+    components = document.get("components")
+    if not isinstance(components, dict):
+        return frozenset()
+    declarations = components.get("callbacks")
+    if not isinstance(declarations, dict):
+        return frozenset()
+
+    # Start with concrete callbacks, then propagate resolution back to their aliases.
+    resolved: set[str] = set()
+    aliases: dict[str, list[str]] = {}
+    for name, declaration in declarations.items():
+        if not isinstance(declaration, dict):
+            continue
+        pointer = f"#/components/callbacks/{name}"
+        if "$ref" not in declaration:
+            resolved.add(pointer)
+            continue
+        target = declaration["$ref"]
+        if isinstance(target, str):
+            aliases.setdefault(target, []).append(pointer)
+
+    pending = list(resolved)
+    while pending:
+        target = pending.pop()
+        dependents = aliases.get(target, [])
+        resolved.update(dependents)
+        pending.extend(dependents)
+    return frozenset(resolved)
+
+
+def _public_openapi(value: JSONValue, public_text: frozenset[str], *, callbacks: frozenset[str], section: _Section = _Section.DOCUMENT) -> bool:
     """Return whether every key and value in a validated OpenAPI definition is public.
 
     Args:
         value: Definition or nested member. Empty objects and arrays contain no samples.
         public_text: Independently vetted documentation, field names and schema terms.
+        callbacks: Resolved local callback pointers, empty when none are available.
         section: Role of the current value. Defaults to the root of the definition.
     """
+    # A callback reference has a different shape from a map of callback expressions.
+    callback_object = section is _Section.CALLBACK and isinstance(value, dict)
+    if callback_object and "$ref" in value:
+        supported_keys = {"$ref", "summary", "description"}
+        target = value["$ref"]
+        resolves = isinstance(target, str) and target in callbacks
+        if not resolves or not value.keys() <= supported_keys:
+            return False
+        public_fields = (key in public_text and isinstance(text, str) and text in public_text for key, text in value.items())
+        return all(public_fields)
+
     # Keep a schema's role across arrays of alternatives such as oneOf.
     if isinstance(value, dict):
         members = value.items()
-        public_members = (_public_member(key, member, public_text, section=section) for key, member in members)
+        public_members = (_public_member(key, member, public_text, callbacks=callbacks, section=section) for key, member in members)
         return all(public_members)
     if isinstance(value, list):
-        public_items = (_public_openapi(item, public_text, section=section) for item in value)
+        public_items = (_public_openapi(item, public_text, callbacks=callbacks, section=section) for item in value)
         return all(public_items)
 
     # Numeric samples stay private. Booleans include schema flags such as required.
@@ -358,13 +408,14 @@ def _public_openapi(value: JSONValue, public_text: frozenset[str], *, section: _
     return value is None or isinstance(value, bool)
 
 
-def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, section: _Section) -> bool:
+def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, callbacks: frozenset[str], section: _Section) -> bool:
     """Return whether an OpenAPI member and its descendants can be shared.
 
     Args:
         key: Exact wire name or document keyword.
         member: Associated value, including an empty collection or null.
         public_text: Independently vetted names and documentation.
+        callbacks: Resolved local callback pointers, empty when none are available.
         section: Role of the containing object in the validated definition.
     """
     # The role of a declaration never depends on its spelling, even for a name like properties.
@@ -389,10 +440,6 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
     if boolean_schema:
         return True
 
-    # A reference inside a callback is distinct from an expression naming a path item.
-    callback_ref = section is _Section.CALLBACK and key == "$ref"
-    if callback_ref:
-        return isinstance(member, str) and member.startswith("#/") and member in public_text
     if section is _Section.SCOPE_DESCRIPTIONS:
         return isinstance(member, str) and member in public_text
 
@@ -408,7 +455,7 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
         supported_declaration = isinstance(member, dict) and not extension
         if not supported_declaration:
             return False
-        return _public_openapi(member, public_text, section=declaration_maps[section])
+        return _public_openapi(member, public_text, callbacks=callbacks, section=declaration_maps[section])
 
     # A security requirement maps a scheme name to scopes, never to a key value.
     if section is _Section.SECURITY:
@@ -421,13 +468,13 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
         flow_section = _member_section(section, key)
         if flow_section is not _Section.FLOW:
             return False
-        return _public_openapi(member, public_text, section=flow_section)
+        return _public_openapi(member, public_text, callbacks=callbacks, section=flow_section)
 
     # Schema validation alone permits custom keywords and arbitrary extension data.
     if not _supported_keyword(key, member, section=section):
         return False
     child_section = _member_section(section, key)
-    return _public_openapi(member, public_text, section=child_section)
+    return _public_openapi(member, public_text, callbacks=callbacks, section=child_section)
 
 
 def _supported_media_range(name: str) -> bool:
@@ -549,12 +596,15 @@ def _member_section(parent: _Section, key: str) -> _Section:
         return component_sections.get(key, _Section.OTHER)
 
     # OAuth flow definitions map public scope names to documentation.
-    if parent is _Section.SECURITY_SCHEME and key == "flows":
+    starts_flows = parent is _Section.SECURITY_SCHEME and key == "flows"
+    if starts_flows:
         return _Section.FLOWS
     flow_names = {"implicit", "password", "clientCredentials", "authorizationCode"}
-    if parent is _Section.FLOWS and key in flow_names:
+    named_flow = parent is _Section.FLOWS and key in flow_names
+    if named_flow:
         return _Section.FLOW
-    if parent is _Section.FLOW and key == "scopes":
+    describes_scopes = parent is _Section.FLOW and key == "scopes"
+    if describes_scopes:
         return _Section.SCOPE_DESCRIPTIONS
 
     # Inline maps have the same child definitions as their reusable counterparts.

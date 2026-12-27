@@ -819,6 +819,17 @@ def _parameter_or_header_document(location: str, content: dict[str, object]) -> 
     [
         ({"schemas": {"PublicAlias": True}}, True),
         ({"schemas": {"PublicAlias": {"properties": {"user": False}}}}, True),
+        ({"callbacks": {"PublicAlias": {"$ref": "#/components/callbacks/PublicCallback"}}}, False),
+        ({"callbacks": {"PublicCallback": {"$ref": "#/components/callbacks/PublicCallback"}}}, False),
+        (
+            {
+                "callbacks": {
+                    "PublicCallback": {},
+                    "PublicAlias": {"$ref": "#/components/callbacks/PublicCallback", "summary": "Public", "description": "Public"},
+                }
+            },
+            True,
+        ),
         ({"callbacks": {"PublicCallback": {}, "PublicAlias": {"$ref": "#/components/callbacks/PublicCallback"}}}, True),
         ({"callbacks": {"PublicCallback": {}, "PublicAlias": {"$ref": "#/components/callbacks/PublicCallback", "x-extra": "Public"}}}, False),
         ({"parameters": {"user": True}}, False),
@@ -846,6 +857,8 @@ def test_schema_booleans_and_callback_references(components: dict[str, object], 
             "callbacks",
             "PublicCallback",
             "PublicAlias",
+            "description",
+            "summary",
             "$ref",
             "#/components/callbacks/PublicCallback",
             "schemas",
