@@ -372,7 +372,8 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
         # Paths, operation responses and callback expressions can also contain extensions.
         permits_extensions = section in {_Section.PATHS, _Section.RESPONSES, _Section.CALLBACK}
         extension = permits_extensions and key.casefold().startswith("x-")
-        if extension or not isinstance(member, dict):
+        supported_declaration = isinstance(member, dict) and not extension
+        if not supported_declaration:
             return False
         return _public_openapi(member, public_text, section=declaration_maps[section])
 
