@@ -14,7 +14,6 @@ from playwright.sync_api import Page
 from .discovery import FIELD, MAX_CAPTURE_BODY_BYTES, operation
 from .exploration_policy import safe_address
 from .operation_contracts import MAX_DOCUMENT_TOKENS
-from .source_evidence import unresolved_urls
 
 MAX_FORMS = 30
 MAX_FIELDS = 100
@@ -280,8 +279,7 @@ class FrontendContracts:
         # Hints need a source location without query values.
         script_url = safe_address(url)
         location, _, _ = script_url.partition("?")
-        references = unresolved_urls(source, location)
-        self.discovery.unresolved_urls.update(references)
+        self.discovery.record_script_hints(source, url, location)
 
         # Keep declarations separate from operations seen on the network.
         declarations = self._declared_operations(source, url)

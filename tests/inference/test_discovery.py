@@ -812,3 +812,25 @@ def test_nested_terminal_masks_require_a_successful_rest_detail() -> None:
     report = json.loads(capture.files["discovery.json"])
     graphql_routes = (endpoint["path"] for endpoint in report["endpoints"] if endpoint.get("graphql"))
     assert list(graphql_routes) == ["/orders/parent/invoices/summary"], "REST collection matching must stay out of GraphQL routes"
+
+
+def test_late_collection_masks_script_source_without_changing_fetch_hint() -> None:
+    """Script hints use the same final ancestor mask as the saved HAR."""
+    root = "https://example.test/orders"
+    private_parent = "private-parent"
+    script = synthetic_exchange(f"{root}/{private_parent}/app.js")
+    source = 'fetch("/api/private-fetch-value")'
+    script["response"]["content"] = {"mimeType": "application/javascript", "text": source}
+    collection = synthetic_exchange(root, response={"items": [{"id": private_parent}]})
+
+    capture = _discover_entries(script, collection)
+
+    report = json.loads(capture.files["discovery.json"])
+    (reference,) = report["unresolvedUrls"]
+    expected_url = f"{root}/{{id_2}}/app.js"
+    expected_offset = source.index('"')
+    assert reference["source"] == expected_url, "The source URL must use the same late ancestor mask as the HAR"
+    assert reference["offset"] == expected_offset, "Masking a source URL must preserve the fetch offset"
+    assert reference["pattern"] == "/api/{segment}", "Masking a source URL must preserve the masked fetch pattern"
+    serialized = json.dumps(capture.files)
+    assert private_parent not in serialized, "The proven identifier must stay out of every exported file"

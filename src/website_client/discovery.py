@@ -442,7 +442,7 @@ class Discovery:
         self._resolved_exchange_ids: dict[RouteKey, set[str]] = {}
         self._resolved_endpoints: dict[RouteKey, dict[str, Any]] = {}
         self._routes_dirty = False
-        self.unresolved_urls: set[ScriptReference] = set()
+        self._script_hints: dict[_ObservedRoute | None, set[ScriptReference]] = {}
         self.documents = {}
         self.definitions = {}
         self.definition_sources = {}
@@ -646,8 +646,7 @@ class Discovery:
                 within_budget = readable_script and len(raw.encode()) <= max_script_bytes
                 if within_budget:
                     script_location = base + path
-                    references = unresolved_urls(raw, script_location)
-                    self.unresolved_urls.update(references)
+                    self.record_script_hints(raw, request["url"], script_location)
                 self._record_response_definition(request["url"], response_mime, body, raw)
         except Exception:
             self.omitted += 1
@@ -813,6 +812,43 @@ class Discovery:
             )
             + "\n"
         )
+
+    def record_script_hints(self, source: str, url: str, location: str) -> None:
+        """Record masked fetch hints and a source path proof without keeping script or raw URL values.
+
+        Args:
+            source: Bounded JavaScript text to inspect without execution.
+            url: Observed URL before masking, used only to calculate path proof.
+            location: Already sanitized location used if the URL cannot be indexed.
+        """
+        # Standalone script observations can use ancestor evidence without creating a captured route.
+        observed = None
+        try:
+            parsed = urlsplit(url)
+            request_url = parsed._replace(fragment="").geturl()
+            origin, path, _parameters = route(request_url)
+            key = RouteKey(origin, path, "GET", "")
+            proof = _path_proof(request_url, origin)
+            observed = _ObservedRoute(key, proof)
+        except (ValueError, BrowserError):
+            pass
+        references = unresolved_urls(source, location)
+        if references:
+            self._script_hints.setdefault(observed, set()).update(references)
+
+    @property
+    def unresolved_urls(self) -> set[ScriptReference]:
+        """Return script references whose source URLs use all proven ancestor masks."""
+        result = set()
+        for observed, hints in self._script_hints.items():
+            if observed is None:
+                result.update(hints)
+                continue
+            route = self._proven_route(observed, terminal_confirmed=False)
+            location = route.origin + route.path
+            updated_hints = (hint._replace(source=location) for hint in hints)
+            result.update(updated_hints)
+        return result
 
     @property
     def endpoints(self) -> dict[RouteKey, dict[str, Any]]:
