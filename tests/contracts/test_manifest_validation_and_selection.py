@@ -565,3 +565,66 @@ def test_schema_reference_siblings_only_count_where_the_dialect_applies_them(ver
         expected = r"Disputed required fields: id, title$"
     with pytest.raises(BrowserError, match=expected):
         merge_manifests(tuple(manifests))
+
+
+@pytest.mark.parametrize(
+    ("location", "ambiguous", "expected"),
+    [
+        ("response", False, r"Disputed required fields: id, title$"),
+        ("encoding", False, r"Disputed required fields: id, title$"),
+        ("response", True, r"^Conflicting schemas for one service;"),
+        ("components", False, r"^Conflicting schemas for one service;"),
+        ("properties", False, r"^Conflicting schemas for one service;"),
+    ],
+)
+def test_schema_disputes_pair_only_unambiguous_http_header_names(location: str, ambiguous: bool, expected: str) -> None:
+    """Compare HTTP header names without folding named components or properties.
+
+    Args:
+        location: Header set or case-sensitive declaration map to compare.
+        ambiguous: Include both header spellings in the first definition when true.
+        expected: Diagnostic pattern for a real dispute or a conflict without comparable requirements.
+    """
+    first = _manifest_with_cased_schema("x-result", "id", location, ambiguous=ambiguous)
+    second = _manifest_with_cased_schema("X-Result", "title", location)
+
+    for inputs in ((first, second), (second, first)):
+        with pytest.raises(BrowserError, match=expected):
+            merge_manifests(inputs)
+
+
+def _manifest_with_cased_schema(name: str, required: str, location: str, *, ambiguous: bool = False) -> Manifest:
+    """Return a manifest with a case-variant declaration at one schema location.
+
+    Args:
+        name: Header, reusable component, or property spelling.
+        required: Field name required by the declaration's schema.
+        location: Response, encoding, components, or property map.
+        ambiguous: Also include the uppercase header spelling, default false.
+    """
+    original = openapi_manifest()
+    (artifact,) = original.artifacts
+    (service,) = original.services
+    spec = json.loads(artifact.content)
+    get_item = spec["paths"]["/items/{item_id}"]["get"]
+    response = get_item["responses"]["200"]
+    required_schema = {"required": [required]}
+    headers = {name: {"schema": required_schema}}
+    if ambiguous:
+        headers["X-Result"] = {"schema": {"required": ["ambiguousField"]}}
+
+    if location == "response":
+        response["headers"] = headers
+    elif location == "components":
+        spec["components"] = {"headers": headers}
+    elif location == "encoding":
+        upload = spec["paths"]["/items"]["post"]
+        media = {"schema": {"properties": {"file": {"type": "string"}}}, "encoding": {"file": {"headers": headers}}}
+        upload["requestBody"]["content"] = {"multipart/form-data": media}
+    else:
+        response["content"]["application/json"]["schema"] = {"properties": {name: required_schema}}
+
+    validated = openapi_document(spec)
+    updated = Artifact.create("cased.json", "openapi", json.dumps(validated), "external")
+    updated_service = replace(service, schema_artifact=updated.id)
+    return Manifest.create((updated,), (updated_service,))

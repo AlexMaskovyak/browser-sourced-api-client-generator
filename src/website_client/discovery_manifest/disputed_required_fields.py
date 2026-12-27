@@ -1,6 +1,7 @@
 """Compare explicit field requirements at matching OpenAPI schema locations."""
 
 import re
+from collections import defaultdict
 from collections.abc import Iterator, Mapping
 from typing import NamedTuple
 
@@ -56,9 +57,9 @@ OBJECT_CHILDREN = {
     "operation": {"parameters": "parameter", "requestBody": "request_body", "responses": "responses", "callbacks": "callbacks"},
     "parameter": {"schema": "schema", "content": "content"},
     "request_body": {"content": "content"},
-    "response": {"content": "content", "headers": "parameters"},
+    "response": {"content": "content", "headers": "http_headers"},
     "media_type": {"schema": "schema", "encoding": "encodings"},
-    "encoding": {"headers": "parameters"},
+    "encoding": {"headers": "http_headers"},
 }
 MAP_CHILDREN = {
     "paths": "path_item",
@@ -136,6 +137,11 @@ def _differences(existing: object, candidate: object, *, dialects: _SchemaDialec
     if not paired_mappings:
         return
 
+    # Header names follow HTTP casing rules. Other maps keep the original names.
+    if context == "http_headers":
+        yield from _header_differences(existing, candidate, dialects=dialects)
+        return
+
     # Reference Object siblings may contain arbitrary data accepted by validators.
     prior_is_reference = _reference_only(existing, context, dialects.existing_applies_siblings)
     next_is_reference = _reference_only(candidate, context, dialects.candidate_applies_siblings)
@@ -151,6 +157,45 @@ def _differences(existing: object, candidate: object, *, dialects: _SchemaDialec
         child_context = _child_context(context, key)
         if child_context is not None:
             yield from _differences(existing[key], candidate[key], dialects=dialects, context=child_context)
+
+
+def _header_differences(existing: Mapping[object, object], candidate: Mapping[object, object], *, dialects: _SchemaDialects) -> Iterator[str]:
+    """Yield schema disputes for headers that identify one declaration in each document.
+
+    Args:
+        existing: Response or encoding header map in the selected definition.
+        candidate: Header map at the same location in the competing definition.
+        dialects: Per-document rules for siblings of schema references.
+    """
+    # Both sides need a single declaration before their schemas can be compared.
+    existing_headers = _unique_headers(existing)
+    candidate_headers = _unique_headers(candidate)
+    common_names = existing_headers.keys() & candidate_headers.keys()
+    for name in common_names:
+        yield from _differences(existing_headers[name], candidate_headers[name], dialects=dialects, context="parameter")
+
+
+def _unique_headers(headers: Mapping[object, object]) -> dict[str, object]:
+    """Index one declaration per case-insensitive HTTP name, omitting duplicates.
+
+    Args:
+        headers: Header names and definitions within a response or encoding.
+    """
+    # HTTP header names are ASCII. Preserve non-ASCII names exactly if accepted by the document validator.
+    groups: dict[str, list[object]] = defaultdict(list)
+    for name, declaration in headers.items():
+        if not isinstance(name, str):
+            continue
+        normalized = name.lower() if name.isascii() else name
+        groups[normalized].append(declaration)
+
+    # Never choose between declarations that differ only in casing.
+    unique = {}
+    for name, declarations in groups.items():
+        if len(declarations) == 1:
+            (declaration,) = declarations
+            unique[name] = declaration
+    return unique
 
 
 def _reference_only(
