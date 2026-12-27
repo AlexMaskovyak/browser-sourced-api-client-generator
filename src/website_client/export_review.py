@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import cast
 
 from .browser import BrowserError
@@ -11,8 +12,28 @@ from .definitions import openapi_document
 from .discovery_manifest import endpoint_url
 from .discovery_manifest.records import Artifact, Manifest, Service
 from .discovery_manifest.transport import reject_constant, unique_object
-from .discovery_manifest.wire_format import MAX_MANIFEST_BYTES, PRODUCER, ArtifactJSON, JSONValue, ManifestJSON, ProducerJSON, ServiceJSON
+from .discovery_manifest.wire_format import (
+    MAX_MANIFEST_BYTES,
+    PRODUCER,
+    ArtifactJSON,
+    JSONValue,
+    ManifestJSON,
+    NormalizationJSON,
+    ProducerJSON,
+    ProvenanceJSON,
+    ServiceJSON,
+    SourceManifestJSON,
+)
 from .private_fields import private_field
+
+
+class _Finding(StrEnum):
+    """Keep all public refusal messages independent of candidate content."""
+
+    VOCABULARY = "Unsupported public vocabulary."
+    INPUT = "Unsupported export name or input."
+    PRIVATE = "Private or unresolved export content."
+    INVALID = "Invalid or unsupported export content."
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,16 +49,17 @@ class ExportReview:
 
     def __post_init__(self) -> None:
         """Reject inconsistent decisions or arbitrary diagnostic text with ValueError."""
+        # Approval retains only a digest. A refusal must never carry candidate data.
         if self.finding is None:
-            if type(self._digest) is not bytes or len(self._digest) != hashlib.sha256().digest_size:
+            digest_size = hashlib.sha256().digest_size
+            complete_digest = type(self._digest) is bytes and len(self._digest) == digest_size
+            if not complete_digest:
                 raise ValueError("Approval requires a complete digest.")
             return
-        if self._digest is not None or self.finding not in {
-            "Unsupported public vocabulary.",
-            "Unsupported export name or input.",
-            "Private or unresolved export content.",
-            "Invalid or unsupported export content.",
-        }:
+
+        # Restrict diagnostics even when a caller constructs the record directly.
+        valid_refusal = self._digest is None and self.finding in set(_Finding)
+        if not valid_refusal:
             raise ValueError("Invalid review finding.")
 
     @property
@@ -52,7 +74,21 @@ class ExportReview:
             filename: Proposed export basename.
             content: Complete serialized manifest, including all attachments.
         """
-        return self.approved and filename == "manifest.json" and type(content) is bytes and self._digest == hashlib.sha256(content).digest()
+        # Compare the original bytes, including whitespace and key order.
+        if not self.approved or not _supported_candidate(filename, content):
+            return False
+        candidate_digest = hashlib.sha256(content).digest()
+        return candidate_digest == self._digest
+
+
+def _supported_candidate(filename: str, content: bytes) -> bool:
+    """Return whether a candidate has the one supported name and immutable content.
+
+    Args:
+        filename: Proposed basename. Only manifest.json is supported.
+        content: Serialized bytes. An empty input still needs manifest validation.
+    """
+    return filename == "manifest.json" and type(content) is bytes
 
 
 def review_export(
@@ -68,26 +104,58 @@ def review_export(
         filename: Only the portable handoff name, manifest.json, is supported.
         content: Exact UTF-8 bytes intended for export.
         public_text: Independently established public names, URLs, documentation
-            and JSON vocabulary. Never derive this set from the candidate.
-        max_manifest_bytes: Input size limit before decoding.
+            and JSON vocabulary. The empty default trusts no filenames. Never
+            derive this set from the candidate.
+        max_manifest_bytes: Maximum encoded size in bytes. Defaults to the version 1 limit.
+            A smaller limit restricts review. A larger one cannot relax format validation.
 
     Returns:
         A local decision bound to the original bytes or a fixed, value-free
         finding. Unknown fields and unsupported document formats stay private.
     """
-    if type(public_text) is not frozenset or not all(type(word) is str for word in public_text):
-        return ExportReview("Unsupported public vocabulary.", None)
-    if filename != "manifest.json" or type(content) is not bytes or len(content) > max_manifest_bytes:
-        return ExportReview("Unsupported export name or input.", None)
+    # Validate independent inputs before decoding untrusted bytes.
+    if not _valid_vocabulary(public_text):
+        return ExportReview(_Finding.VOCABULARY.value, None)
+    supported_input = _supported_candidate(filename, content) and len(content) <= max_manifest_bytes
+    if not supported_input:
+        return ExportReview(_Finding.INPUT.value, None)
 
+    # Parser diagnostics can include private data. Only fixed findings leave review.
     try:
-        document = _decode_object(content.decode("utf-8"))
-        Manifest.from_dict(document)
-        if not _public_manifest(cast(ManifestJSON, document), public_text):
-            return ExportReview("Private or unresolved export content.", None)
+        document = _validated_manifest(content)
+        is_public = _public_manifest(document, public_text)
     except (BrowserError, ValueError, TypeError, OverflowError, RecursionError):
-        return ExportReview("Invalid or unsupported export content.", None)
+        return ExportReview(_Finding.INVALID.value, None)
+    if not is_public:
+        return ExportReview(_Finding.PRIVATE.value, None)
+
+    # A reformatted or renamed copy needs its own decision.
     return ExportReview(None, hashlib.sha256(content).digest())
+
+
+def _valid_vocabulary(public_text: frozenset[str]) -> bool:
+    """Return whether the vocabulary is an immutable set of plain strings.
+
+    Args:
+        public_text: Independently trusted terms. An empty set is valid.
+    """
+    if type(public_text) is not frozenset:
+        return False
+    plain_strings = (type(term) is str for term in public_text)
+    return all(plain_strings)
+
+
+def _validated_manifest(content: bytes) -> ManifestJSON:
+    """Return original JSON fields after checking record types, hashes and references.
+
+    Args:
+        content: UTF-8 manifest bytes. Invalid JSON or records raise ValueError
+            or BrowserError. Deeply nested data can raise RecursionError.
+    """
+    # Re-serializing typed records could hide fields introduced by a newer schema.
+    document = _decode_object(content.decode("utf-8"))
+    Manifest.from_dict(document)
+    return cast(ManifestJSON, document)
 
 
 def _decode_object(text: str) -> dict[str, JSONValue]:
@@ -98,7 +166,8 @@ def _decode_object(text: str) -> dict[str, JSONValue]:
 
     Returns:
         The original members, including any fields absent from typed records.
-        Invalid or non-object JSON raises ValueError.
+        An empty object returns an empty dictionary. Invalid JSON, duplicate
+        names and non-object roots raise ValueError. Excessive nesting can raise RecursionError.
     """
     value = json.loads(text, object_pairs_hook=unique_object, parse_constant=reject_constant)
     if not isinstance(value, dict):
@@ -116,29 +185,30 @@ def _public_manifest(document: ManifestJSON, public_text: frozenset[str]) -> boo
     Returns:
         False for any unreviewed field, unsupported attachment or empty export.
     """
+    # Review the envelope separately so new fields require an explicit policy.
     supported = {"format", "version", "stage", "createdAt", "producer", "artifacts", "services", "sourceBundles", "normalization"}
-    if not document.keys() <= supported or not _bounded_timestamp(document["createdAt"]):
-        return False
-    if not _public_producer(document["producer"], public_text):
+    known_envelope = document.keys() <= supported and _bounded_timestamp(document["createdAt"])
+    if not known_envelope or not _public_producer(document["producer"], public_text):
         return False
 
+    # Include files that no service selected for generation.
     artifacts = document["artifacts"]
-    if not artifacts or not all(_public_artifact(item, public_text) for item in artifacts):
-        return False
-    if not all(_public_service(item, public_text) for item in document["services"]):
+    public_files = (_public_artifact(item, public_text) for item in artifacts)
+    if not artifacts or not all(public_files):
         return False
 
-    for source in document.get("sourceBundles", []):
-        if source.keys() != {"createdAt", "sha256", "producer"} or not _bounded_timestamp(source["createdAt"]):
-            return False
-        if source["sha256"] not in public_text or not _public_producer(source["producer"], public_text):
-            return False
-    normalization = document.get("normalization")
-    if normalization is None:
-        return True
-    if normalization.keys() != {"policyVersion", "unassignedArtifacts", "notes"}:
+    # Every service and every contributing capture must pass independently.
+    services = document["services"]
+    public_services = (_public_service(item, public_text) for item in services)
+    if not all(public_services):
         return False
-    return not normalization["unassignedArtifacts"] and set(normalization["notes"]) <= public_text
+    sources = document.get("sourceBundles", [])
+    public_sources = (_public_source(source, public_text) for source in sources)
+    if not all(public_sources):
+        return False
+
+    # Normalization can add notes that did not appear in the original documents.
+    return _public_normalization(document.get("normalization"), public_text)
 
 
 def _bounded_timestamp(value: str) -> bool:
@@ -161,7 +231,10 @@ def _public_producer(producer: ProducerJSON, public_text: frozenset[str], *, def
         public_text: Public tool names and versions.
         default: Generator identity from the manifest format.
     """
-    return producer == default or (producer.keys() == default.keys() and set(producer.values()) <= public_text)
+    if producer == default:
+        return True
+    expected_fields = producer.keys() == default.keys()
+    return expected_fields and set(producer.values()) <= public_text
 
 
 def _public_artifact(item: ArtifactJSON, public_text: frozenset[str]) -> bool:
@@ -173,20 +246,20 @@ def _public_artifact(item: ArtifactJSON, public_text: frozenset[str]) -> bool:
 
     Returns:
         True for a recognized JSON document with public metadata and content.
+        Malformed content or source URLs can raise ValueError or BrowserError.
     """
-    if item.keys() != {"name", "kind", "content", "id", "sha256", "provenance"}:
+    # Reject unknown metadata before opening the embedded document.
+    expected_fields = {"name", "kind", "content", "id", "sha256", "provenance"}
+    if item.keys() != expected_fields:
         return False
     name, kind, content = item["name"], item["kind"], item["content"]
-    provenance = item["provenance"]
-    if provenance.keys() != {"source", "locations", "producers", "derivedFrom"}:
+    known_file = name in public_text and kind in {"openapi", "har", "report"}
+    if not known_file or not _public_provenance(item["provenance"], public_text):
         return False
-    if name not in public_text or kind not in {"openapi", "har", "report"}:
-        return False
-    if item["id"] != Artifact.create(name, kind, content, provenance["source"]).id:
-        return False
-    if not all(location in public_text and endpoint_url(location) == location for location in provenance["locations"]):
-        return False
-    if not all(_public_producer(tool, public_text) for tool in provenance["producers"]):
+
+    # A free-form ID could contain private information even with a valid checksum.
+    expected_id = Artifact.create(name, kind, content, item["provenance"]["source"]).id
+    if item["id"] != expected_id:
         return False
 
     # The document kind determines where public text may appear.
@@ -199,78 +272,26 @@ def _public_artifact(item: ArtifactJSON, public_text: frozenset[str]) -> bool:
     return _public_report(document, public_text)
 
 
-def _public_archive(document: dict[str, JSONValue], public_text: frozenset[str]) -> bool:
-    """Return whether a HAR has only an empty traffic list and public documentation.
+def _public_provenance(provenance: ProvenanceJSON, public_text: frozenset[str]) -> bool:
+    """Return whether source locations and tools are public, including empty lists.
 
     Args:
-        document: Decoded HTTP archive. A missing or malformed log stays private.
-        public_text: Independently vetted keys and documentation.
+        provenance: Source details with validated parent references. Malformed
+            URLs can raise BrowserError or ValueError.
+        public_text: Independently trusted tool names, versions and canonical URLs.
     """
-    # Only the log can contain archive metadata. Extra top-level data is unresolved.
-    if document.keys() != {"log"} or "log" not in public_text:
-        return False
-    log = document["log"]
-    if not isinstance(log, dict):
+    # Parent IDs already resolve to files whose identities are recomputed.
+    if provenance.keys() != {"source", "locations", "producers", "derivedFrom"}:
         return False
 
-    # Check the traffic list independently of the words inside each exchange.
-    empty_traffic = log.get("entries") == [] and "entries" in public_text
-    if not empty_traffic:
+    # A public URL cannot authorize a different spelling or a query value.
+    locations = provenance["locations"]
+    public_locations = (location in public_text and endpoint_url(location) == location for location in locations)
+    if not all(public_locations):
         return False
-    metadata = {key: value for key, value in log.items() if key != "entries"}
-    return _public_report(metadata, public_text)
-
-
-def _public_report(document: dict[str, JSONValue], public_text: frozenset[str]) -> bool:
-    """Return whether an empty report or every supported documentation field is public.
-
-    Args:
-        document: Report or archive metadata. Unrecognized structures stay private.
-        public_text: Vetted names and text, never permission to export an account record.
-    """
-    # A field name and a sample can both be public words in unrelated documentation.
-    documentation_fields = {"summary", "description", "title", "version"}
-    for key, value in document.items():
-        if key not in public_text:
-            return False
-        if key == "unresolvedUrls" and value == []:
-            continue
-        is_documentation = key in documentation_fields and isinstance(value, str)
-        if not is_documentation or value not in public_text:
-            return False
-    return True
-
-
-def _public_service(item: ServiceJSON, public_text: frozenset[str]) -> bool:
-    """Return whether service metadata and operation names are public.
-
-    Args:
-        item: Validated service whose references already resolve to reviewed artifacts.
-        public_text: Trusted API URLs and operation names.
-    """
-    supported = {
-        "id",
-        "endpoint",
-        "protocol",
-        "schemaArtifact",
-        "operationArtifacts",
-        "confidence",
-        "sourceSchemaArtifact",
-        "compiledOperationsArtifact",
-        "status",
-        "issues",
-        "operationNames",
-        "exchanges",
-    }
-    # Exchange IDs and source references cannot be verified without reviewing the corresponding HAR entries.
-    if not item.keys() <= supported or item.get("exchanges", []):
-        return False
-    endpoint = item["endpoint"]
-    if endpoint not in public_text or item["id"] != Service.create(item["protocol"], endpoint).id:
-        return False
-    if item.get("status", "ready") != "ready" or item.get("issues", []):
-        return False
-    return set(item.get("operationNames", [])) <= public_text
+    tools = provenance["producers"]
+    public_tools = (_public_producer(tool, public_text) for tool in tools)
+    return all(public_tools)
 
 
 def _public_openapi(value: JSONValue, public_text: frozenset[str], *, path: tuple[str, ...] = ()) -> bool:
@@ -353,3 +374,113 @@ def _sample_field(key: str) -> bool:
     # A shared schema can constrain credentials through a reference from another field.
     value_keywords = {"example", "examples", "default", "enum", "const", "pattern", "value"}
     return key.casefold() in value_keywords or private_field(key)
+
+
+def _public_archive(document: dict[str, JSONValue], public_text: frozenset[str]) -> bool:
+    """Return whether a HAR has only an empty traffic list and public documentation.
+
+    Args:
+        document: Decoded HTTP archive. A missing or malformed log stays private.
+        public_text: Independently vetted keys and documentation.
+    """
+    # Only the log can contain archive metadata. Extra top-level data is unresolved.
+    if document.keys() != {"log"} or "log" not in public_text:
+        return False
+    log = document["log"]
+    if not isinstance(log, dict):
+        return False
+
+    # Check the traffic list independently of the words inside each exchange.
+    empty_traffic = log.get("entries") == [] and "entries" in public_text
+    if not empty_traffic:
+        return False
+    metadata = {key: value for key, value in log.items() if key != "entries"}
+    return _public_report(metadata, public_text)
+
+
+def _public_report(document: dict[str, JSONValue], public_text: frozenset[str]) -> bool:
+    """Return whether an empty report or every supported documentation field is public.
+
+    Args:
+        document: Report or archive metadata. Unrecognized structures stay private.
+        public_text: Vetted names and text, never permission to export an account record.
+    """
+    # A field name and a sample can both be public words in unrelated documentation.
+    documentation_fields = {"summary", "description", "title", "version"}
+    for key, value in document.items():
+        if key not in public_text:
+            return False
+        if key == "unresolvedUrls" and value == []:
+            continue
+        is_documentation = key in documentation_fields and isinstance(value, str)
+        if not is_documentation or value not in public_text:
+            return False
+    return True
+
+
+def _public_service(item: ServiceJSON, public_text: frozenset[str]) -> bool:
+    """Return whether service metadata and operation names are public.
+
+    Args:
+        item: Validated service whose references already resolve to reviewed artifacts.
+        public_text: Trusted API URLs and operation names.
+    """
+    supported = {
+        "id",
+        "endpoint",
+        "protocol",
+        "schemaArtifact",
+        "operationArtifacts",
+        "confidence",
+        "sourceSchemaArtifact",
+        "compiledOperationsArtifact",
+        "status",
+        "issues",
+        "operationNames",
+        "exchanges",
+    }
+    # Exchange IDs cannot be verified while populated traffic remains private.
+    known_metadata = item.keys() <= supported and not item.get("exchanges", [])
+    if not known_metadata:
+        return False
+
+    # A custom ID could reveal data independently of the public endpoint.
+    endpoint = item["endpoint"]
+    if endpoint not in public_text:
+        return False
+    expected_id = Service.create(item["protocol"], endpoint).id
+    if item["id"] != expected_id:
+        return False
+
+    # Raw services omit status. Any unresolved issue keeps a normalized service private.
+    resolved = item.get("status", "ready") == "ready" and not item.get("issues", [])
+    operation_names = set(item.get("operationNames", []))
+    return resolved and operation_names <= public_text
+
+
+def _public_source(source: SourceManifestJSON, public_text: frozenset[str]) -> bool:
+    """Return whether a contributing manifest has public source details.
+
+    Args:
+        source: Validated timestamp, source digest and tool identity.
+        public_text: Independently trusted digests and tool names and versions.
+    """
+    if source.keys() != {"createdAt", "sha256", "producer"}:
+        return False
+    known_source = _bounded_timestamp(source["createdAt"]) and source["sha256"] in public_text
+    return known_source and _public_producer(source["producer"], public_text)
+
+
+def _public_normalization(normalization: NormalizationJSON | None, public_text: frozenset[str]) -> bool:
+    """Return whether normalization left only public notes and no unresolved files.
+
+    Args:
+        normalization: Optional generation metadata. A missing record passes this check.
+        public_text: Independently vetted notes. An empty note list needs no terms.
+    """
+    if normalization is None:
+        return True
+    if normalization.keys() != {"policyVersion", "unassignedArtifacts", "notes"}:
+        return False
+    all_assigned = not normalization["unassignedArtifacts"]
+    return all_assigned and set(normalization["notes"]) <= public_text
