@@ -384,14 +384,9 @@ def _public_openapi(value: JSONValue, public_text: frozenset[str], *, callbacks:
     """
     # A callback reference has a different shape from a map of callback expressions.
     callback_object = section is _Section.CALLBACK and isinstance(value, dict)
-    if callback_object and "$ref" in value:
-        supported_keys = {"$ref", "summary", "description"}
-        target = value["$ref"]
-        resolves = isinstance(target, str) and target in callbacks
-        if not resolves or not value.keys() <= supported_keys:
-            return False
-        public_fields = (key in public_text and isinstance(text, str) and text in public_text for key, text in value.items())
-        return all(public_fields)
+    is_callback_reference = callback_object and "$ref" in value
+    if is_callback_reference:
+        return _public_callback_reference(value, public_text, callbacks)
 
     # Keep a schema's role across arrays of alternatives such as oneOf.
     if isinstance(value, dict):
@@ -406,6 +401,25 @@ def _public_openapi(value: JSONValue, public_text: frozenset[str], *, callbacks:
     if isinstance(value, str):
         return value in public_text
     return value is None or isinstance(value, bool)
+
+
+def _public_callback_reference(reference: dict[str, JSONValue], public_text: frozenset[str], callbacks: frozenset[str]) -> bool:
+    """Return whether a callback reference resolves locally and has only vetted documentation.
+
+    Args:
+        reference: Callback object containing a reference and optional summary or description.
+        public_text: Independently vetted names, pointer strings and documentation.
+        callbacks: Pointers resolving to concrete callback declarations.
+    """
+    # Check the target before treating any siblings as documentation.
+    target = reference["$ref"]
+    resolves = isinstance(target, str) and target in callbacks
+    supported_keys = {"$ref", "summary", "description"}
+    supported_reference = resolves and reference.keys() <= supported_keys
+    if not supported_reference:
+        return False
+    public_fields = (key in public_text and isinstance(text, str) and text in public_text for key, text in reference.items())
+    return all(public_fields)
 
 
 def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, callbacks: frozenset[str], section: _Section) -> bool:
