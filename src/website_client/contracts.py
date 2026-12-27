@@ -145,9 +145,11 @@ def extract_documents(source: str, *, max_module_bytes: int = MAX_MODULE_BYTES) 
 
     Args:
         source: Script text containing possible operation declarations.
-        max_module_bytes: Return an empty list for scripts larger than this UTF-8 byte limit.
+        max_module_bytes: Nonnegative UTF-8 byte limit, default 1 MiB. Larger scripts return an empty list.
     """
-    if len(source.encode()) > max_module_bytes:
+    # Enforce the public extractor budget before parsing literals.
+    module_bytes = len(source.encode())
+    if module_bytes > max_module_bytes:
         return []
     return _literal_documents(source)
 
@@ -163,13 +165,15 @@ def _literal_documents(
 
     Args:
         source: Script text already checked against the module size limit.
-        literal_pattern: Pattern whose first group contains a quoted GraphQL literal.
-        max_documents: Maximum number of candidate literals to parse.
-        max_tokens: Parser token limit per candidate.
+        literal_pattern: Pattern with a quoted literal in group one, default GRAPHQL_LITERAL.
+        max_documents: Nonnegative candidate limit, default 100.
+        max_tokens: Positive parser token limit per candidate, default 20,000.
     """
+    # Count malformed candidates against the same budget as valid ones.
     result = []
     candidates = literal_pattern.finditer(source)
-    for match in islice(candidates, max_documents):
+    bounded_candidates = islice(candidates, max_documents)
+    for match in bounded_candidates:
         raw = match.group(1)
         try:
             if raw.startswith("`"):
@@ -224,58 +228,78 @@ class FrontendContracts:
     def drain(self, *, max_module_bytes: int = MAX_MODULE_BYTES, max_source_bytes: int = MAX_SOURCE_BYTES) -> None:
         """Read bounded completed scripts and export literal named GraphQL declarations.
 
-        Track declaration locations separately from observed executions; oversized, encoded
-        or unreadable modules increment omissions rather than becoming verified contracts.
-        Read bodies here because body commands inside network callbacks can stall requests.
+        Record masked fetch hints separately from observed traffic. Count an omission
+        for each unreadable, encoded or oversized module without retrying it.
 
         Args:
-            max_module_bytes: Maximum size of one script.
-            max_source_bytes: Combined byte limit for inspected scripts.
+            max_module_bytes: Nonnegative byte limit per script, default 1 MiB.
+            max_source_bytes: Nonnegative cumulative byte limit across drains, default 8 MiB.
         """
+        # Read outside network callbacks because synchronous commands can stall requests.
         completed, self.ready = self.ready, []
         for identifier, url in completed:
             try:
-                body = self.connection.call("Network.getResponseBody", {"requestId": identifier})
-                source = body.get("body", "")
-                if body.get("base64Encoded") or not isinstance(source, str):
-                    raise ValueError()
-                module_bytes = len(source.encode())
-                total_bytes = self.bytes_read + module_bytes
-                if module_bytes > max_module_bytes or total_bytes > max_source_bytes:
-                    raise ValueError()
-                self.bytes_read = total_bytes
-
-                script_url = safe_address(url)
-                location, _, _ = script_url.partition("?")
-                references = unresolved_urls(source, location)
-                self.discovery.unresolved_urls.update(references)
-                operations = list(self._declared_operations(source, url, module_bytes))
-                self.modules.append({"url": script_url, "operations": operations})
+                source = self._read_script(identifier, max_module_bytes, max_source_bytes)
+                self._record_script(source, url)
             except Exception:
                 self.omitted += 1
 
-    def _declared_operations(
-        self,
-        source: str,
-        url: str,
-        module_bytes: int,
-        *,
-        max_document_bytes: int = MAX_MODULE_BYTES,
-    ) -> Iterator[dict[str, object]]:
-        """Yield named GraphQL declarations and record each exportable document’s source URL.
+    def _read_script(self, identifier: str, max_module_bytes: int, max_source_bytes: int) -> str:
+        """Read one browser response and charge its UTF-8 size to the cumulative budget.
 
-        Skip scripts above the document extraction limit, anonymous definitions and
-        unsupported operations. No request is sent.
+        Propagate browser errors and raise ValueError for encoded, nontext or oversized bodies.
 
         Args:
-            source: Script previously read from the browser.
-            url: Original script URL retained for later source sanitization.
-            module_bytes: UTF-8 size already measured while checking the capture budget.
-            max_document_bytes: Largest script accepted by the document extractor.
+            identifier: Browser request ID for a completed same-origin script.
+            max_module_bytes: Nonnegative size limit for this response in bytes.
+            max_source_bytes: Nonnegative total byte limit for accepted responses.
         """
-        if module_bytes > max_document_bytes:
-            return
-        for text in _literal_documents(source):
+        # Encoded bodies cannot be inspected as JavaScript text.
+        body = self.connection.call("Network.getResponseBody", {"requestId": identifier})
+        source = body.get("body", "")
+        unreadable = body.get("base64Encoded") or not isinstance(source, str)
+        if unreadable:
+            raise ValueError("Expected a text script")
+
+        # Charge only accepted modules and use the same budget for both extractors.
+        module_bytes = len(source.encode())
+        total_bytes = self.bytes_read + module_bytes
+        exceeds_budget = module_bytes > max_module_bytes or total_bytes > max_source_bytes
+        if exceeds_budget:
+            raise ValueError("Script exceeds the capture budget")
+        self.bytes_read = total_bytes
+        return source
+
+    def _record_script(self, source: str, url: str) -> None:
+        """Save masked fetch hints and unexecuted GraphQL declarations for one module.
+
+        Args:
+            source: Text accepted by the script budget.
+            url: Original script URL, sanitized before export.
+        """
+        # Hints need a source location without query values.
+        script_url = safe_address(url)
+        location, _, _ = script_url.partition("?")
+        references = unresolved_urls(source, location)
+        self.discovery.unresolved_urls.update(references)
+
+        # Keep declarations separate from operations seen on the network.
+        declarations = self._declared_operations(source, url)
+        operations = list(declarations)
+        self.modules.append({"url": script_url, "operations": operations})
+
+    def _declared_operations(self, source: str, url: str) -> Iterator[dict[str, object]]:
+        """Yield named GraphQL declarations and record each exportable document's source URL.
+
+        Skip anonymous definitions and unsupported operations without sending requests.
+
+        Args:
+            source: Script already checked against both byte limits.
+            url: Original script URL retained for later source sanitization.
+        """
+        # Parse only static literals. The caller has already enforced the module limit.
+        documents = _literal_documents(source)
+        for text in documents:
             definitions = parse(text).definitions
             operations = (definition for definition in definitions if definition.kind == "operation_definition")
             names = (definition.name.value for definition in operations if definition.name is not None)
@@ -284,6 +308,7 @@ class FrontendContracts:
                 if not declaration:
                     continue
 
+                # A recognized operation can still lack an exportable document.
                 document = declaration["document"]
                 if document:
                     document_bytes = document.encode()

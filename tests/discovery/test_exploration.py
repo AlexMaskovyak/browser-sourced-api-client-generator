@@ -7,7 +7,7 @@ import pytest
 
 from website_client.browser import BrowserError
 from website_client.cli import main
-from website_client.contracts import FrontendContracts, _form_encoding, extract_documents
+from website_client.contracts import MAX_MODULE_BYTES, FrontendContracts, _form_encoding, extract_documents
 from website_client.discovery import Discovery
 from website_client.exploration import SiteExplorer, validate_exploration
 from website_client.exploration_policy import clean_navigation, graphql_read, request_allowed, safe_address
@@ -152,6 +152,29 @@ def test_frontend_declarations_are_separate_from_observed_endpoints():
     assert discovery.documents
     assert not discovery.endpoints
     assert "mutation Save" in discovery.files("browser")["operations.graphql"]
+
+
+def test_raised_script_limit_preserves_declarations_and_masked_fetch_hints() -> None:
+    """Apply the configured script budget equally to GraphQL declarations and unverified fetch calls."""
+    # Include a declaration after enough padding to exceed the default module limit.
+    script = " " * MAX_MODULE_BYTES + 'gql`query Orders { orders { id } }`; fetch("/api/orders")'
+    script_size = len(script.encode())
+    connection = Mock()
+    connection.call.return_value = {"body": script}
+    discovery = Discovery()
+    frontend = FrontendContracts(connection, discovery, ("example.test", 443))
+    url = "https://example.test/orders.js"
+    frontend.event("Network.responseReceived", {"requestId": "orders", "type": "Script", "response": {"url": url}})
+    frontend.event("Network.loadingFinished", {"requestId": "orders"})
+
+    frontend.drain(max_module_bytes=script_size, max_source_bytes=script_size)
+
+    # Neither source of static evidence is an observed operation.
+    assert frontend.omitted == 0, "A script exactly at both configured limits must be accepted"
+    assert discovery.documents, "Raising the module limit must also allow extraction of the query"
+    patterns = {reference.pattern for reference in discovery.unresolved_urls}
+    assert patterns == {"/api/{segment}"}, f"Expected a masked fetch hint, got {patterns}"
+    assert not discovery.endpoints, "Source code alone cannot establish an observed endpoint"
 
 
 def test_interception_records_write_shape_without_values():
