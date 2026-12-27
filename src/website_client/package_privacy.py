@@ -1,148 +1,281 @@
-"""Prepare local API definitions for publication without changing the original evidence."""
+"""Prepare definitions for package publication while keeping the original inputs for hashing."""
 
 import re
-from typing import Any
+from collections.abc import Iterator
+from typing import TypeAlias
 from urllib.parse import unquote
 
-from graphql import DirectiveNode, DocumentNode, StringValueNode, VariableDefinitionNode, Visitor, parse, print_ast, visit
+from graphql import (
+    ArgumentNode,
+    DirectiveNode,
+    DocumentNode,
+    InputValueDefinitionNode,
+    IntValueNode,
+    StringValueNode,
+    VariableDefinitionNode,
+    Visitor,
+    parse,
+    print_ast,
+    visit,
+)
 from graphql.language import Node
 
 from .browser import BrowserError
 from .definitions import openapi_document
+from .discovery_manifest.wire_format import JSONValue
+from .private_fields import private_field
+
+Definition: TypeAlias = dict[str, JSONValue]
+Parent: TypeAlias = Node | tuple[Node, ...]
 
 
-def package_openapi(source: str) -> dict[str, Any]:
-    """Return a validated package definition without sample records or private annotations.
+def package_openapi(source: str) -> Definition:
+    """Return the validated OpenAPI document to share between SDK and documentation generation.
 
     Args:
-        source: Original JSON or YAML used separately for the generation report.
+        source: Original OpenAPI 3.0 or 3.1 JSON or YAML with bundled references.
+
+    Raises:
+        BrowserError: Validation fails or removing private data would change the request.
     """
-    definition = openapi_document(source)
-    prepared = prepare_value(definition, definition)
+    # Validate both copies so removing an annotation cannot leave a broken reference.
+    original = openapi_document(source)
+    prepared = prepare_object(original, original)
     return openapi_document(prepared)
 
 
-def prepare_value(value: Any, root: dict[str, Any], *, named_entries: bool = False, field: str = "") -> Any:
-    """Copy a definition subtree without interpreting wire names as annotation keywords.
+def prepare_object(definition: Definition, root: Definition, field: str = "") -> Definition:
+    """Copy an OpenAPI object after rejecting unsafe constraints and dropping sample annotations.
 
     Args:
-        value: Parsed OpenAPI scalar, array or object.
-        root: Validated document for resolving local schema references.
-        named_entries: Whether the object maps user-defined names to definitions.
-        field: Wire name associated with a schema or server variable.
+        definition: Object whose keys are OpenAPI keywords.
+        root: Validated document used for local references.
+        field: Wire or component name from the enclosing map. Empty for unnamed objects.
     """
-    if isinstance(value, list):
-        return [prepare_value(item, root) for item in value]
-    if not isinstance(value, dict):
-        if isinstance(value, str) and private_text(value):
-            raise BrowserError("Remove private values from the OpenAPI contract before generation.")
-        return value
-    if named_entries:
-        return {name: prepare_value(item, root, field=name) for name, item in value.items()}
+    # A parameter names itself, while a property gets its name from its parent map.
+    declared_name = definition.get("name")
+    name = declared_name if isinstance(declared_name, str) else field
+    carries_private_data = private_field(name) or definition.get("format") in ("password", "email")
+    if carries_private_data:
+        check_private_constraints(definition, root)
 
-    if isinstance(value.get("name"), str):
-        field = value["name"]
-    if private_field(field) or value.get("format") in {"password", "email"}:
-        check_private_constraints(value, root)
+    # A link can carry literal request data outside any parameter schema.
+    is_link = "operationRef" in definition or ("operationId" in definition and "responses" not in definition)
+    if is_link:
+        check_link_inputs(definition)
+
+    # Skip entire examples before inspecting their contents as contract values.
+    entries = definition.items()
+    retained = ((key, value) for key, value in entries if keep_keyword(key, value))
     result = {}
-    for key, item in value.items():
-        if key in {"example", "examples", "contact", "$comment"}:
-            continue
-        if isinstance(key, str) and key.startswith("x-") and not discovery_annotation(key, item):
-            continue
-        if key == "security" and isinstance(item, list):
-            result[key] = [prepare_value(requirement, root, named_entries=True) for requirement in item]
-            continue
-        if key in {"default", "const", "enum"}:
-            values = item if key == "enum" else [item]
-            if any(isinstance(entry, (dict, list)) for entry in values):
-                raise BrowserError("Remove record values from OpenAPI defaults and constraints before generation.")
-        if key in {"description", "summary", "title", "x-discovery-limitations"} and isinstance(item, str) and private_text(item):
-            result[key] = "API documentation omitted."
-            continue
-        result[key] = prepare_value(item, root, named_entries=is_name_map(key, item))
+    for key, value in retained:
+        is_request_data = is_link and key in {"parameters", "requestBody"}
+        result[key] = value if is_request_data else prepare_keyword(key, value, root)
     return result
 
 
-def discovery_annotation(key: str, item: Any) -> bool:
-    """Keep the inference flags and documentation used by the generated client.
+def check_private_constraints(schema: Definition, root: Definition) -> None:
+    """Raise BrowserError if a private input embeds a default, allowed value or pattern.
 
     Args:
-        key: OpenAPI extension name.
-        item: Extension payload to check against the expected scalar type.
+        schema: Definition for a private name or format.
+        root: Original validated definition containing referenced components.
     """
-    if key == "x-discovery-limitations":
-        return isinstance(item, str)
-    return key in {"x-discovery-inferred", "x-discovery-request-body-unmodeled"} and isinstance(item, bool)
-
-
-def private_field(name: str) -> bool:
-    """Recognize credential and account fields without treating status or type names as records.
-
-    Args:
-        name: Declared parameter, property, component or server variable name.
-    """
-    return bool(
-        re.search(
-            r"(?i)(?:password|secret|token|cookie|session(?:[-_]?id)?|(?:api|access|private)[-_]?key|authorization|email|"
-            r"(?:account|customer|employee|tenant|user)(?:[-_]?(?:id|name|number))?)$",
-            name,
-        )
-    )
-
-
-def check_private_constraints(schema: dict[str, Any], root: dict[str, Any]) -> None:
-    """Reject embedded values even when a private input uses composed or recursive schemas.
-
-    Args:
-        schema: Definition associated with a private wire name or format.
-        root: Original validated definition containing any referenced components.
-    """
+    # A recursive schema can refer back to an object already on this path.
     pending = [schema]
-    visited = set()
+    visited: set[int] = set()
     while pending:
         current = pending.pop()
-        if not isinstance(current, dict) or id(current) in visited:
+        identity = id(current)
+        if identity in visited:
             continue
-        visited.add(id(current))
-        if {"default", "const", "enum"}.intersection(current):
+        visited.add(identity)
+
+        # Deleting a constraint would change which requests the client accepts.
+        constraints = {"default", "const", "enum", "pattern"}.intersection(current)
+        if constraints:
             raise BrowserError("Remove private defaults and constraints from the OpenAPI contract before generation.")
-        if "$ref" in current:
-            pending.append(local_schema(root, current["$ref"]))
-        for key in ("schema", "items", "additionalProperties", "not", "if", "then", "else", "contains"):
-            if key in current:
-                pending.append(current[key])
-        for key in ("oneOf", "anyOf", "allOf", "prefixItems"):
-            pending.extend(current.get(key, []))
-        for key in ("properties", "patternProperties", "content"):
-            pending.extend(current.get(key, {}).values())
+        pending.extend(input_schemas(current, root))
 
 
-def local_schema(root: dict[str, Any], reference: str) -> Any:
-    """Resolve a bundled JSON pointer or fail without disclosing the reference.
+def input_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
+    """Yield schemas for the same input, or nothing for a scalar without references.
 
     Args:
-        root: Parsed OpenAPI document.
-        reference: Local fragment checked by the definition validator.
+        schema: Current private input or one of its alternatives.
+        root: Validated document for resolving bundled references. Invalid pointers raise BrowserError.
     """
-    target: Any = root
+    # A referenced or composed schema still controls the same private value.
+    reference = schema.get("$ref")
+    if isinstance(reference, str):
+        yield local_schema(root, reference)
+
+    # Named object properties have independent meanings. prepare_object checks each by name.
+    for key in ("schema", "items", "additionalProperties", "not", "if", "then", "else", "contains"):
+        child = schema.get(key)
+        if isinstance(child, dict):
+            yield child
+
+    # Alternatives and media types can each supply a separate constraint.
+    for key in ("oneOf", "anyOf", "allOf", "prefixItems", "content", "patternProperties"):
+        children = schema.get(key, [])
+        candidates = children.values() if isinstance(children, dict) else children
+        yield from (item for item in candidates if isinstance(item, dict))
+
+
+def local_schema(root: Definition, reference: str) -> Definition:
+    """Return a bundled schema object or raise BrowserError without printing a broken pointer.
+
+    Args:
+        root: Original OpenAPI document.
+        reference: Local JSON pointer beginning with #/.
+    """
+    # Decode the URI fragment before interpreting JSON Pointer's escaped path separators.
+    pointer = unquote(reference.removeprefix("#/"))
+    segments = pointer.split("/")
+    keys = (part.replace("~1", "/").replace("~0", "~") for part in segments)
+    target: JSONValue = root
     try:
-        for part in unquote(reference[2:]).split("/"):
-            key = part.replace("~1", "/").replace("~0", "~")
-            target = target[int(key)] if isinstance(target, list) else target[key]
-        return target
-    except (IndexError, KeyError, TypeError, ValueError):
-        raise BrowserError("Check the bundled OpenAPI schema references before generation.") from None
+        for key in keys:
+            if isinstance(target, list):
+                target = target[int(key)]
+            elif isinstance(target, dict):
+                target = target[key]
+            else:
+                raise ValueError
+        if isinstance(target, dict):
+            return target
+    except (IndexError, KeyError, ValueError):
+        pass
+    raise BrowserError("Check the bundled OpenAPI schema references before generation.")
 
 
-def is_name_map(key: str, value: Any) -> bool:
-    """Identify OpenAPI maps whose keys are names, including keys such as example and default.
+def check_link_inputs(link: Definition) -> None:
+    """Reject stored request data in a response link without printing the value.
 
     Args:
-        key: Parent keyword of a possible map.
-        value: Definition value, which can also be an array of parameters or tags.
+        link: OpenAPI link whose parameters and request body may use runtime expressions.
     """
-    return isinstance(value, dict) and key in {
+    # Link values are data, so names such as example must never trigger annotation removal.
+    for key in ("parameters", "requestBody"):
+        if key in link:
+            check_link_value(link[key])
+
+
+def check_link_value(value: JSONValue, field: str = "") -> None:
+    """Raise BrowserError for private link literals while preserving runtime references.
+
+    Args:
+        value: Nested link data or scalar request expression.
+        field: Enclosing request name, empty for the top-level payload.
+    """
+    # Runtime expressions refer to a future exchange and contain no recorded value.
+    if isinstance(value, str) and value.startswith(("$request.", "$response.")):
+        return
+    if private_field(field):
+        raise BrowserError("Remove private request values from OpenAPI links before generation.")
+
+    # Check every named input, including records inside arrays.
+    if isinstance(value, dict):
+        for name, item in value.items():
+            check_link_value(item, name)
+    elif isinstance(value, list):
+        for item in value:
+            check_link_value(item)
+    elif isinstance(value, str) and private_text(value):
+        raise BrowserError("Remove private request values from OpenAPI links before generation.")
+
+
+def keep_keyword(key: str, value: JSONValue) -> bool:
+    """Return whether to keep an OpenAPI keyword or a recognized discovery extension.
+
+    Args:
+        key: OpenAPI keyword outside a map of user-defined names.
+        value: Payload to check against the extension's expected scalar type.
+    """
+    # Only the generator's inference flags and documentation have known extension formats.
+    if key.startswith("x-"):
+        if key == "x-discovery-limitations":
+            return isinstance(value, str)
+        known_flag = key in {"x-discovery-inferred", "x-discovery-request-body-unmodeled"}
+        return known_flag and isinstance(value, bool)
+    return key not in {"example", "examples", "contact", "$comment"}
+
+
+def prepare_keyword(key: str, value: JSONValue, root: Definition) -> JSONValue:
+    """Return the publishable keyword value or raise BrowserError for private request data.
+
+    Args:
+        key: Retained OpenAPI keyword.
+        value: Its scalar, array or object payload.
+        root: Validated document for resolving local references.
+    """
+    # Documentation can be replaced. Request constraints must keep their meaning.
+    is_documentation = key in {"description", "summary", "title", "x-discovery-limitations"}
+    if is_documentation and isinstance(value, str):
+        return public_description(value)
+    if key in {"default", "const", "enum"}:
+        check_record_values(key, value)
+
+    # Security requirements are a list of maps keyed by scheme names.
+    if key == "security" and isinstance(value, list):
+        return [prepare_named_entries(requirement, root) for requirement in value]
+    if isinstance(value, dict) and is_name_map(key):
+        return prepare_named_entries(value, root)
+    return prepare_value(value, root)
+
+
+def public_description(text: str) -> str:
+    """Return safe documentation unchanged or a neutral replacement for private text.
+
+    Args:
+        text: Decoded OpenAPI or GraphQL annotation, possibly empty.
+    """
+    return "API documentation omitted." if private_text(text) else text
+
+
+def private_text(text: str) -> bool:
+    """Return whether text contains recognizable credentials, examples or identifiers.
+
+    Args:
+        text: Decoded contract text. Empty text has no match.
+    """
+    # Basic is also an ordinary adjective. Require a token with base64 credential syntax.
+    authorization = r"\bbearer\s+\S+|\bbasic\s+(?:[A-Za-z0-9+/]{4})+(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?(?=\s|$)"
+    credential = r"(?:authorization|cookie|password|secret|session(?:[-_ ]?id)?|token|(?:api|access|private)[-_ ]?key)\s*(?:[:=]|\bis\s+)"
+    credential_value = r"\b(?:session[-_ ]?(?:token|id)|api[-_ ]?key|password|secret)\s+\S*[0-9_-]\S*"
+
+    # Record labels also occur in camel case, such as accountId.
+    label = r"\b(?:sample|example|account|customer|employee|email|name|address|phone|user|record)(?:[-_ ]?(?:id|number|name|record))?\s*[:=]"
+    example = r"\b(?:example|sample)\s+(?:record|value|account)\b|\{\s*[\"']"
+    identifier = r"(?<=\S)@\S|\b[a-f0-9]{24,}\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b\d{3}-\d{2}-\d{4}\b"
+    patterns = (authorization, credential, credential_value, label, example, identifier)
+    matches = (re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
+    return any(matches)
+
+
+def check_record_values(keyword: str, value: JSONValue) -> None:
+    """Raise BrowserError if a constraint would publish an entire record or list.
+
+    Args:
+        keyword: One of default, const or enum.
+        value: Literal constraint or list of allowed enum values.
+    """
+    # The outer enum array describes alternatives, not a sample record.
+    alternatives = value if keyword == "enum" and isinstance(value, list) else [value]
+    record_checks = (isinstance(entry, (dict, list)) for entry in alternatives)
+    embeds_records = any(record_checks)
+    if embeds_records:
+        raise BrowserError("Remove record values from OpenAPI defaults and constraints before generation.")
+
+
+def is_name_map(key: str) -> bool:
+    """Return whether an object maps wire names to definitions rather than keywords.
+
+    Args:
+        key: OpenAPI keyword containing the object.
+    """
+    return key in {
         "properties",
         "patternProperties",
         "$defs",
@@ -164,49 +297,65 @@ def is_name_map(key: str, value: Any) -> bool:
     }
 
 
-def private_text(text: str) -> bool:
-    """Identify credential syntax, record examples and personal identifiers in free text.
+def prepare_named_entries(entries: Definition, root: Definition) -> Definition:
+    """Preserve names like example or x-auth and prepare their definitions for publication.
 
     Args:
-        text: Decoded annotation or contract string, independent of its field name.
+        entries: Wire names and their associated values. An empty map stays empty.
+        root: Original document for checking references and private constraints.
     """
-    return bool(
-        re.search(
-            r"(?ix)\b(?:bearer|basic)\s+\S+|(?:authorization|cookie|password|secret|session(?:[-_ ]?id)?|token|(?:api|access|private)[-_ ]?key)\s*(?:[:=]|\bis\s+)"
-            r"|\b(?:sample|example|account|customer|employee|email|name|address|phone|user|record)(?:[-_ ](?:id|number|name|record))?\s*[:=]"
-            r"|\b(?:session[-_ ]?(?:token|id)|api[-_ ]?key|password|secret)\s+[^\s]*[0-9_-]\S*|\b(?:example|sample)\s+(?:record|value|account)\b"
-            r"|(?<=\S)@\S|\{\s*[\"']|\b[a-f0-9]{24,}\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b\d{3}-\d{2}-\d{4}\b",
-            text,
-        )
-    )
+    return {name: prepare_value(item, root, field=name) for name, item in entries.items()}
+
+
+def prepare_value(value: JSONValue, root: Definition, *, field: str = "") -> JSONValue:
+    """Copy a value recursively or raise BrowserError if a scalar contains private data.
+
+    Args:
+        value: Scalar, array or object in the OpenAPI definition.
+        root: Validated document for resolving references.
+        field: Name supplied by an enclosing map, empty for an unnamed value.
+    """
+    # Keep arrays ordered and apply keyword rules only inside definition objects.
+    if isinstance(value, list):
+        return [prepare_value(item, root) for item in value]
+    if isinstance(value, dict):
+        return prepare_object(value, root, field)
+
+    # Rewriting executable text would change the generated request.
+    if isinstance(value, str) and private_text(value):
+        raise BrowserError("Remove private values from the OpenAPI contract before generation.")
+    return value
 
 
 def package_schema(schema: str) -> str:
-    """Return printable SDL with private documentation removed before SDK generation.
+    """Return printable GraphQL schema text, raising BrowserError on unsafe embedded values.
 
     Args:
-        schema: Validated, normalized GraphQL schema.
+        schema: Complete, validated schema in GraphQL's schema definition language.
     """
-    return print_ast(visit(parse(schema), PackageValues(schema=True))) + "\n"
+    # Sanitize the syntax tree before either the generator or the published copy sees it.
+    document = parse(schema)
+    prepared = visit(document, PackageValues(schema=True))
+    return print_ast(prepared) + "\n"
 
 
 def check_operation_values(document: DocumentNode) -> None:
-    """Reject embedded data before publishing a request that needs runtime variables.
+    """Raise BrowserError for embedded data without rewriting the captured request.
 
     Args:
-        document: Parsed operation definitions and fragments.
+        document: Parsed GraphQL operations and their fragments.
     """
     visit(document, PackageValues(schema=False))
 
 
 class PackageValues(Visitor):
-    """Keep safe schema documentation and require callers to supply private data at runtime."""
+    """Distinguish replaceable schema documentation from executable GraphQL values."""
 
     def __init__(self, *, schema: bool) -> None:
-        """Enable documentation directives only when preparing schema definitions.
+        """Select which kind of GraphQL document the visitor checks.
 
         Args:
-            schema: Whether the visitor may replace annotations in the returned tree.
+            schema: True for schema definitions, False for executable operations.
         """
         super().__init__()
         self.schema = schema
@@ -215,34 +364,68 @@ class PackageValues(Visitor):
         self,
         node: Node,
         key: str | int | None,
-        parent: Node | tuple[Node, ...] | None,
+        parent: Parent | None,
         path: list[str | int],
-        ancestors: list[Node | tuple[Node, ...]],
+        ancestors: list[Parent],
     ) -> StringValueNode | None:
-        """Replace private descriptions and reject literal data that cannot be safely rewritten.
+        """Return a replacement for private documentation or None to keep a node unchanged.
 
         Args:
-            node: Syntax node encountered by the GraphQL visitor.
-            key: Parent field name or array index.
-            parent: Enclosing syntax node or list of nodes.
-            path: Location in the document.
-            ancestors: Syntax nodes above the parent.
+            node: Current GraphQL syntax node.
+            key: Parent field name or array index, absent at the root.
+            parent: Enclosing syntax node or node sequence, absent at the root.
+            path: Visitor path from the root, unused to avoid exposing document data.
+            ancestors: Nodes and sequences above the parent, empty at the root.
 
-        Returns:
-            A replacement description or None to leave safe documentation unchanged.
+        Raises:
+            BrowserError: The value could expose request data and cannot be safely replaced.
         """
+        # Only integer pagination settings can be published as numbers.
         if node.kind in {"int_value", "float_value"}:
-            name = getattr(parent, "name", None)
-            if isinstance(parent, VariableDefinitionNode):
-                name = parent.variable.name
-            if name and name.value in {"limit", "offset", "first", "last", "page", "pageSize"}:
-                return None
-            raise BrowserError("Supply GraphQL numeric input through variables instead of embedding record values.")
+            is_page_setting = isinstance(node, IntValueNode) and pagination_input(parent)
+            if not is_page_setting:
+                raise BrowserError("Supply GraphQL numeric input through variables instead of embedding record values.")
+            return None
         if not isinstance(node, StringValueNode):
             return None
-        directive = ancestors[-2] if self.schema and len(ancestors) > 1 else None
-        if key == "description" or (isinstance(directive, DirectiveNode) and directive.name.value == "deprecated"):
-            return StringValueNode(value="API documentation omitted.") if private_text(node.value) else None
-        if isinstance(directive, DirectiveNode) and directive.name.value == "specifiedBy" and not private_text(node.value):
+
+        # Only schema documentation may be rewritten. Operations retain their exact syntax.
+        directive = enclosing_directive(ancestors) if self.schema else None
+        is_documentation = self.schema and (key == "description" or directive == "deprecated")
+        if is_documentation:
+            description = public_description(node.value)
+            return None if description == node.value else StringValueNode(value=description)
+        safe_link = directive == "specifiedBy" and not private_text(node.value)
+        if safe_link:
             return None
         raise BrowserError("Remove embedded GraphQL string values and supply request data through variables.")
+
+
+def pagination_input(parent: Parent | None) -> bool:
+    """Return whether an integer belongs to a page argument or a declared Int default.
+
+    Args:
+        parent: Syntax containing the number. Missing parents and list elements are unsupported.
+    """
+    # Direct arguments carry no declaration. Defaults also have an explicit type to check.
+    if isinstance(parent, ArgumentNode):
+        name = parent.name.value
+    elif isinstance(parent, (VariableDefinitionNode, InputValueDefinitionNode)):
+        declared_type = print_ast(parent.type)
+        if declared_type not in {"Int", "Int!"}:
+            return False
+        name = parent.variable.name.value if isinstance(parent, VariableDefinitionNode) else parent.name.value
+    else:
+        return False
+    return name in {"limit", "offset", "first", "last", "page", "pageSize"}
+
+
+def enclosing_directive(ancestors: list[Parent]) -> str | None:
+    """Return the nearest directive name or None outside a directive.
+
+    Args:
+        ancestors: Visitor ancestors from the root through the containing argument list.
+    """
+    directives = (ancestor for ancestor in reversed(ancestors) if isinstance(ancestor, DirectiveNode))
+    nearest = next(directives, None)
+    return nearest.name.value if nearest else None
