@@ -1392,6 +1392,8 @@ def prepare_server_url(url: str, server: Definition, *, max_combinations: int = 
     prepare_openapi_url(url, allows_template=lambda name: name in variables)
     for expanded in server_url_expansions(url, variables, max_combinations=max_combinations):
         prepare_openapi_url(expanded)
+        if private_sample_text(unquote(expanded)):
+            raise BrowserError("Remove private values from OpenAPI URLs before generation.")
     return url
 
 
@@ -1963,10 +1965,19 @@ def private_text(text: str) -> bool:
 
     # Record labels also occur in camel case, such as accountId.
     label = r"\b(?:sample|example|account|customer|employee|email|name|address|phone|tenant|user|record)(?:[-_ ]?(?:id|number|name|record))?\s*[:=]"
-    example = r"\b(?:example|sample)\s+(?:record|value|account)\b|\{\s*[\"']"
-    patterns = (label, example)
-    matches = (re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
-    return any(matches)
+    has_record_label = re.search(label, text, re.IGNORECASE) is not None
+    return has_record_label or private_sample_text(text)
+
+
+def private_sample_text(text: str) -> bool:
+    """Return whether a value includes sample prose or the start of a serialized record.
+
+    Args:
+        text: Decoded documentation or server URI. Empty text does not match.
+    """
+    # Serialized records are private even when the surrounding URI supplies no field label.
+    sample = r"\b(?:example|sample)\s+(?:record|value|account)\b|\{\s*[\"']"
+    return re.search(sample, text, re.IGNORECASE) is not None
 
 
 def private_credential_text(text: str, *, label_separators: str = ":=") -> bool:

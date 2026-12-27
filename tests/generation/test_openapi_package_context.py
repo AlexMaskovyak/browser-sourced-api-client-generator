@@ -2652,3 +2652,18 @@ def test_public_server_variables_keep_host_and_path_choices(tmp_path: Path, loca
 
     # URL inspection must leave the selectable values available to callers.
     assert published == definition, "Generation changed the server template or its public variable choices."
+
+
+def test_serialized_record_in_server_variable_stops_generation(tmp_path: Path) -> None:
+    """Reject a JSON record stored as a server variable default without echoing the sample.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+    """
+    # Only the serialized object identifies the otherwise ordinary value as a record.
+    sample = "opaque-q2Z"
+    variable = {"default": json.dumps({"status": sample})}
+    server = {"url": "https://example.test/{region}", "variables": {"region": variable}}
+    definition = record_with_server("document", server)
+
+    assert_private_input_rejected(tmp_path, json.dumps(definition), sample)
