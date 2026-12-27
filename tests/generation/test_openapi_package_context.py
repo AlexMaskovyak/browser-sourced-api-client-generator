@@ -2,6 +2,8 @@
 
 import importlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,17 @@ from website_client.browser import BrowserError
 from website_client.discovery_manifest.wire_format import JSONValue
 from website_client.generation import generate_openapi_client
 from website_client.package_privacy import package_openapi
+
+
+def test_openapi_definitions_import_without_loading_the_manifest() -> None:
+    """Import the OpenAPI reader in a fresh process without initializing discovery."""
+    # A fresh interpreter exposes import-order dependencies that pytest can otherwise mask.
+    probe = "import sys; from website_client.definitions import openapi_document; " "print('website_client.discovery_manifest' in sys.modules)"
+
+    result = subprocess.run([sys.executable, "-c", probe], text=True, capture_output=True, check=False)
+
+    assert result.returncode == 0, "A fresh interpreter must be able to import the OpenAPI definitions module."
+    assert result.stdout == "False\n", "OpenAPI definition validation must not import the discovery manifest at runtime."
 
 
 @pytest.mark.parametrize("composition", ["allOf", "anyOf", "reference"])

@@ -1,15 +1,20 @@
 """Validate real service definitions without resolving external references."""
 
+from __future__ import annotations
+
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 from graphql import build_client_schema, build_schema, print_schema, validate_schema
 from openapi_spec_validator import validate as validate_openapi
 
 from .browser import BrowserError
-from .discovery_manifest.wire_format import JSONValue
+
+if TYPE_CHECKING:
+    from .discovery_manifest.wire_format import JSONValue
 
 MAX_API_DOCUMENT_BYTES = 8 * 1024 * 1024
 # Bound recursive reference inspection before calling the schema validator.
