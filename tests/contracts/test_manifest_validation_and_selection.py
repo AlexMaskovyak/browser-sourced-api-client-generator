@@ -434,7 +434,7 @@ def _manifest_with_link(required: str, marker: str, name: str | None, version: s
 
     Args:
         required: Genuine field requirement to put under the named property.
-        marker: Synthetic value that appears only in Link data.
+        marker: Synthetic value in Link data and, in 3.1, an unknown schema annotation.
         name: Property to hold the real schema, or None to retain the original schema.
         version: OpenAPI version used when checking the test document.
     """
@@ -491,4 +491,36 @@ def test_schema_disputes_follow_header_names_and_embedded_content_schemas() -> N
 
     expected = r"Disputed required fields: firstContentField, firstHeaderField, secondContentField, secondHeaderField$"
     with pytest.raises(BrowserError, match=expected):
+        merge_manifests(tuple(manifests))
+
+
+@pytest.mark.parametrize("version", ["3.0.3", "3.1.0"])
+def test_reusable_x_prefixed_responses_are_distinct_from_operation_extensions(version: str) -> None:
+    """Report required fields in named reusable responses and skip response-map extensions.
+
+    Args:
+        version: OpenAPI version used to validate both response maps.
+    """
+    original = openapi_manifest()
+    (artifact,) = original.artifacts
+    (service,) = original.services
+    manifests = []
+    for genuine in ("id", "title"):
+        spec = json.loads(artifact.content)
+        spec["openapi"] = version
+        operation = spec["paths"]["/items/{item_id}"]["get"]
+
+        # The same key has different meanings in Components and in operation responses.
+        required_schema = {"required": [genuine]}
+        reusable = {"description": "Reusable response", "content": {"application/json": {"schema": required_schema}}}
+        spec["components"] = {"responses": {"x-result": reusable}}
+        extension_schema = {"required": [f"synthetic_{genuine}"]}
+        operation["responses"]["x-result"] = {"content": {"application/json": {"schema": extension_schema}}}
+
+        validated = openapi_document(spec)
+        updated = Artifact.create("responses.json", "openapi", json.dumps(validated), "external")
+        updated_service = replace(service, schema_artifact=updated.id)
+        manifests.append(Manifest.create((updated,), (updated_service,)))
+
+    with pytest.raises(BrowserError, match=r"Disputed required fields: id, title$"):
         merge_manifests(tuple(manifests))
