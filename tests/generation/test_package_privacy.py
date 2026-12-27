@@ -104,7 +104,9 @@ def manifest_arguments(directory: Path, query: str) -> list[str]:
     return ["--manifest", str(manifest)]
 
 
-def assert_private_rejection(status: int, capsys: pytest.CaptureFixture[str], output: Path, sample: str, guidance: str) -> None:
+def assert_private_rejection(
+    status: int, capsys: pytest.CaptureFixture[str], output: Path, sample: str, guidance: str, *, encoded_sample: str | None = None
+) -> None:
     """Require a failed command, a useful private diagnostic and no published files.
 
     Args:
@@ -113,10 +115,14 @@ def assert_private_rejection(status: int, capsys: pytest.CaptureFixture[str], ou
         output: Requested project directory.
         sample: Synthetic value forbidden in both streams.
         guidance: Expected recovery instruction in standard error.
+        encoded_sample: Additional URL spelling to exclude from both streams, absent by default.
     """
     # Avoid printing either stream if it contains the sample.
     streams = capsys.readouterr()
-    disclosed = sample in streams.out + streams.err
+    samples = (sample, encoded_sample) if encoded_sample else (sample,)
+    diagnostics = streams.out + streams.err
+    disclosures = (value in diagnostics for value in samples)
+    disclosed = any(disclosures)
     has_guidance = guidance in streams.err
     assert not disclosed, "The generator disclosed a private value in its output."
     assert status != 0, "Generation should fail for embedded private data."
@@ -353,3 +359,26 @@ def test_graphql_keeps_public_executable_names(tmp_path: Path, with_schema: bool
     if with_schema:
         schema = (output / "schema.graphql").read_text()
         assert "publicStatus: String" in schema, "Generation removed the unused public field."
+
+
+@pytest.mark.parametrize("identifier", [True, False], ids=["encoded-account", "encoded-label"])
+def test_private_scalar_documentation_url_stops_generation(tmp_path: Path, capsys: pytest.CaptureFixture[str], identifier: bool) -> None:
+    """Reject private data hidden by percent escapes in a GraphQL scalar URL.
+
+    Args:
+        tmp_path: Temporary parent for the schema, operation and requested client.
+        capsys: Capture both command streams to check diagnostic privacy.
+        identifier: True to encode a private identifier or False to encode the label separator.
+    """
+    # A private value appears only in the scalar definition, outside the public operation.
+    escaped_bytes = (f"%{byte:02X}" for byte in PRIVATE_GRAPHQL_NAME.encode())
+    segment = "".join(escaped_bytes) if identifier else "accountId%3Aopaque-q2Z"
+    definition = f'scalar Code @specifiedBy(url: "https://example.test/{segment}") type Query {{ record: String }}'
+    inputs = schema_arguments(tmp_path, "query Read { record }", definition=definition)
+    output = tmp_path / "client"
+
+    status = main(["generate", *inputs, "--output", str(output)])
+
+    # Neither encoded nor decoded text may appear in command diagnostics.
+    sample = PRIVATE_GRAPHQL_NAME if identifier else "opaque-q2Z"
+    assert_private_rejection(status, capsys, output, sample, "scalar documentation URLs", encoded_sample=segment)

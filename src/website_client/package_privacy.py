@@ -6,6 +6,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from itertools import chain
 from typing import Literal, TypeAlias, TypeGuard
 from urllib.parse import unquote
 
@@ -91,6 +92,15 @@ class NumericBound:
     inclusive: bool
 
 
+@dataclass(frozen=True)
+class NumericRange:
+    """Carry the numeric kind and tightest bounds of one value along a schema branch."""
+
+    kind: NumericKind = "number"
+    lower: NumericBound | None = None
+    upper: NumericBound | None = None
+
+
 def package_openapi(source: str) -> Definition:
     """Return the validated OpenAPI document to share between SDK and documentation generation.
 
@@ -118,6 +128,11 @@ def prepare_object(definition: Definition, root: Definition, field: str = "", *,
     Raises:
         BrowserError: The object contains a private value that cannot be omitted safely.
     """
+    # Dynamic references can change targets with scope and cannot use ordinary local resolution.
+    has_dynamic_reference = context == "schema" and "$dynamicRef" in definition
+    if has_dynamic_reference:
+        raise BrowserError("Replace unsupported OpenAPI dynamic references before generation.")
+
     # A schema annotation cannot override the wire name or erase inherited privacy.
     privacy = effective_privacy(definition, root, field)
     if privacy != "public":
@@ -277,25 +292,28 @@ def has_private_numeric_value(schema: Definition, root: Definition, *, credentia
         root: Validated document used for bundled references.
         credential_container: True to include named members of a credential.
     """
-    # Reuse the current type for alternative schemas of the same value. Members have their own types.
-    pending: list[tuple[Definition, NumericKind]] = [(schema, "number")]
-    visited: set[tuple[int, NumericKind]] = set()
+    # Same-value branches inherit bounds. Independent member values start without them.
+    pending = [(schema, NumericRange())]
+    visited: set[tuple[int, NumericRange]] = set()
     while pending:
-        current, inherited_kind = pending.pop()
-        identity = (id(current), inherited_kind)
+        current, inherited = pending.pop()
+        identity = (id(current), inherited)
         if identity in visited:
             continue
         visited.add(identity)
 
         # A reference and each allOf branch constrain the same value. Optional branches are separate.
         definitions = tuple(walk_input_schemas(current, root, children=required_value_schemas))
-        kind = numeric_kind(definitions, inherited_kind)
-        has_singleton = kind != "nonnumeric" and has_single_numeric_value(definitions, kind)
-        if has_singleton:
+        resolved = numeric_range(definitions, inherited)
+        if has_single_numeric_value(resolved):
             return True
-        pending.extend((child, kind) for child in same_private_value_schemas(current, root))
+        pending.extend((child, resolved) for child in same_value_schemas(current, root))
+
+        # Predicates inspect a value but do not add their bounds to the surrounding branch.
+        predicate_range = NumericRange(kind=resolved.kind)
+        pending.extend((test, predicate_range) for test in private_value_tests(current))
         members = nested_input_schemas(current, credential_container=credential_container)
-        pending.extend((member, "number") for member in members)
+        pending.extend((member, NumericRange()) for member in members)
     return False
 
 
@@ -314,23 +332,37 @@ def numeric_kind(definitions: tuple[Definition, ...], inherited: NumericKind) ->
     return "integer" if inherited == "integer" or any(integer_types) else "number"
 
 
-def has_single_numeric_value(definitions: tuple[Definition, ...], kind: NumericKind) -> bool:
-    """Return whether the schema's unconditional bounds admit one number.
+def numeric_range(definitions: tuple[Definition, ...], inherited: NumericRange) -> NumericRange:
+    """Return the tightest numeric interval for this branch.
 
     Args:
         definitions: Unconditionally applicable schemas for the same value.
-        kind: Numeric type against which the interval is evaluated.
+        inherited: Type and bounds already imposed on the enclosing value.
     """
     # Use the strictest lower and upper bounds, including openness at equal endpoints.
     lower_bounds = (bound for item in definitions for bound in numeric_bounds(item, "minimum", "exclusiveMinimum"))
     upper_bounds = (bound for item in definitions for bound in numeric_bounds(item, "maximum", "exclusiveMaximum"))
-    lower = max(lower_bounds, key=lambda bound: (bound.value, not bound.inclusive), default=None)
-    upper = min(upper_bounds, key=lambda bound: (bound.value, bound.inclusive), default=None)
-    if lower is None or upper is None:
+    inherited_lower = () if inherited.lower is None else (inherited.lower,)
+    inherited_upper = () if inherited.upper is None else (inherited.upper,)
+    lower = max(chain(inherited_lower, lower_bounds), key=lambda bound: (bound.value, not bound.inclusive), default=None)
+    upper = min(chain(inherited_upper, upper_bounds), key=lambda bound: (bound.value, bound.inclusive), default=None)
+    return NumericRange(kind=numeric_kind(definitions, inherited.kind), lower=lower, upper=upper)
+
+
+def has_single_numeric_value(bounds: NumericRange) -> bool:
+    """Return whether the applicable endpoints admit one numeric value.
+
+    Args:
+        bounds: Effective kind and limits for one value in one branch.
+    """
+    lower = bounds.lower
+    upper = bounds.upper
+    can_check = bounds.kind != "nonnumeric" and lower is not None and upper is not None
+    if not can_check:
         return False
 
     # Integer endpoints can leave a single value even when their written bounds differ.
-    if kind == "integer":
+    if bounds.kind == "integer":
         first = math.ceil(lower.value) if lower.inclusive else math.floor(lower.value) + 1
         last = math.floor(upper.value) if upper.inclusive else math.ceil(upper.value) - 1
         return first == last
@@ -430,6 +462,15 @@ def same_private_value_schemas(schema: Definition, root: Definition) -> Iterator
     """
     # References and conditional tests still describe the enclosing value rather than a member.
     yield from same_value_schemas(schema, root)
+    yield from private_value_tests(schema)
+
+
+def private_value_tests(schema: Definition) -> Iterator[Definition]:
+    """Yield conditional tests applied to the same value without imposing their bounds.
+
+    Args:
+        schema: Current schema, possibly declaring if or not.
+    """
     for key in ("not", "if"):
         child = schema.get(key)
         if isinstance(child, dict):
@@ -904,7 +945,7 @@ def link_property_evaluated(schema: Definition, root: Definition, member: str) -
     """
     # Optional alternatives may not run, so only an allOf member or a reference can establish coverage.
     schemas = walk_input_schemas(schema, root, children=required_value_schemas)
-    member_checks = (has_link_property_rule(candidate, member) for candidate in schemas)
+    member_checks = (has_link_property_rule(candidate, member, includes_fallback=candidate is not schema) for candidate in schemas)
     return any(member_checks)
 
 
@@ -922,15 +963,18 @@ def required_value_schemas(schema: Definition, root: Definition) -> Iterator[Def
         yield from (candidate for candidate in alternatives if isinstance(candidate, dict))
 
 
-def has_link_property_rule(schema: Definition, member: str) -> bool:
+def has_link_property_rule(schema: Definition, member: str, *, includes_fallback: bool) -> bool:
     """Return whether one schema alone applies a definite property rule to a Link key.
 
     Args:
         schema: A schema known to apply to the enclosing object.
         member: Literal object property name.
+        includes_fallback: True for required descendants whose own fallback can evaluate the key.
     """
     # An explicit additionalProperties rule covers any name outside its own declarations.
-    has_direct_rule = "additionalProperties" in schema or member in schema.get("properties", {})
+    child_fallback = schema.get("unevaluatedProperties")
+    has_child_fallback = includes_fallback and (child_fallback is True or isinstance(child_fallback, dict))
+    has_direct_rule = has_child_fallback or "additionalProperties" in schema or member in schema.get("properties", {})
     if has_direct_rule:
         return True
     patterns = schema.get("patternProperties", {})
@@ -1109,13 +1153,19 @@ def prepare_keyword(key: str, value: JSONValue, root: Definition, *, context: Ob
     if is_url:
         return prepare_openapi_url(value)
 
+    # Actual references carry pointer names rather than prose. Annotation payloads remain literal data.
+    is_local_pointer = context != "schema_annotation" and key == "$ref" and isinstance(value, str)
+    if is_local_pointer:
+        check_public_wire_keys(local_pointer_keys(value), location="reference names")
+        return value
+
     # Opaque annotations retain the literal checks above without acquiring schema semantics.
     if context == "schema_annotation":
         is_opaque_name_map = isinstance(value, dict) and (key == "patternProperties" or is_name_map(key))
         if is_opaque_name_map:
             key_check = private_pattern_key if key == "patternProperties" else None
             return prepare_named_entries(value, root, context=context, is_private_key=key_check)
-        return prepare_value(value, root, context=context)
+        return prepare_value(value, root, field=key, context=context)
 
     # Server URLs can contain variables declared on each server object.
     is_server_list = key == "servers" and isinstance(value, list)
@@ -2035,13 +2085,15 @@ def prepare_value(value: JSONValue, root: Definition, *, field: str = "", contex
     """
     # Keep arrays ordered and apply keyword rules only inside definition objects.
     if isinstance(value, list):
-        return [prepare_value(item, root, context=context) for item in value]
+        item_field = field if context == "schema_annotation" else ""
+        return [prepare_value(item, root, field=item_field, context=context) for item in value]
     if isinstance(value, dict):
         return prepare_object(value, root, field, context=context)
 
     # Rewriting executable text would change the generated request.
     contains_private_text = isinstance(value, str) and private_text(value)
-    if contains_private_text:
+    is_private_annotation_value = context == "schema_annotation" and private_field(field)
+    if contains_private_text or is_private_annotation_value:
         raise BrowserError("Remove private values from the OpenAPI contract before generation.")
     return value
 
@@ -2141,8 +2193,9 @@ class PackageValues(Visitor):
         if is_documentation:
             description = public_description(node.value)
             return None if description == node.value else StringValueNode(value=description)
-        safe_link = directive == "specifiedBy" and not private_text(node.value)
-        if safe_link:
+        if directive == "specifiedBy":
+            if private_url(node.value):
+                raise BrowserError("Remove private values from GraphQL scalar documentation URLs before generation.")
             return None
         raise BrowserError("Remove embedded GraphQL string values and supply request data through variables.")
 

@@ -1814,15 +1814,17 @@ def test_account_link_preserves_a_query_object_declared_by_media_type(tmp_path: 
 
 
 @pytest.mark.parametrize("keyword", ["allOf", "$ref"])
-def test_link_keeps_a_public_member_evaluated_by_a_required_schema(tmp_path: Path, keyword: str) -> None:
+@pytest.mark.parametrize("coverage", ["properties", "unevaluatedProperties"])
+def test_link_keeps_a_public_member_evaluated_by_a_required_schema(tmp_path: Path, keyword: str, coverage: str) -> None:
     """Preserve a public status when a required schema evaluates it before the password fallback.
 
     Args:
         tmp_path: Temporary parent for the generated project.
         keyword: allOf for an inline branch or $ref for a local schema reference.
+        coverage: Child keyword evaluating the status explicitly or as an otherwise unevaluated member.
     """
     # The enclosing schema supplies no properties of its own.
-    source = composed_link_source(keyword, "status", "active")
+    source = composed_link_source(keyword, "status", "active", coverage=coverage)
     expected = json.loads(source)
 
     published = published_definition(tmp_path, source)
@@ -1831,19 +1833,21 @@ def test_link_keeps_a_public_member_evaluated_by_a_required_schema(tmp_path: Pat
     assert published == expected, "Generation changed the public status or its composed schema."
 
 
-def composed_link_source(keyword: str, field: str, value: str) -> str:
+def composed_link_source(keyword: str, field: str, value: str, *, coverage: str = "properties") -> str:
     """Return a linked request with a password fallback for unevaluated members.
 
     Args:
         keyword: allOf or $ref to require the status schema, anyOf to make its application uncertain.
         field: Name of the sole member in the linked request body.
         value: Literal supplied for that member.
+        coverage: Use properties by default or unevaluatedProperties for a child fallback.
     """
     # The target combines a public status declaration with a private fallback in OpenAPI 3.1.
     definition = json.loads(component_link_source("Record", {field: value}))
     definition["openapi"] = "3.1.0"
     schemas = definition["components"]["schemas"]
-    public = {"type": "object", "properties": {"status": {"type": "string"}}}
+    rule = {"status": {"type": "string"}} if coverage == "properties" else {"type": "string"}
+    public = {"type": "object", coverage: rule}
     target = {"type": "object", "unevaluatedProperties": {"type": "string", "format": "password"}}
     schemas["Record"] = target
 
@@ -1936,19 +1940,21 @@ def test_public_schema_keyword_survives_generation(tmp_path: Path) -> None:
     assert published == expected, "Generation changed a public schema keyword."
 
 
-@pytest.mark.parametrize("form", ["direct", "allOf", "exclusive", "reference"])
+@pytest.mark.parametrize("form", ["direct", "allOf", "anyOf", "oneOf", "exclusive", "reference"])
 def test_singleton_account_range_stops_generation(tmp_path: Path, form: str) -> None:
     """Reject numeric bounds that disclose one account identifier.
 
     Args:
         tmp_path: Temporary parent for the requested client.
-        form: Equal bounds, allOf branches, an exclusive lower endpoint or a local reference.
+        form: Direct, composed, exclusive or referenced bounds defining a single integer.
     """
     # An exclusive lower endpoint one integer below the maximum leaves only that maximum.
     account = 7291042
     bounds = {
         "direct": {"minimum": account, "maximum": account},
         "allOf": {"allOf": [{"minimum": account}, {"maximum": account}]},
+        "anyOf": {"minimum": account, "anyOf": [{"maximum": account}]},
+        "oneOf": {"minimum": account, "oneOf": [{"maximum": account}]},
         "exclusive": {"exclusiveMinimum": account - 1, "maximum": account},
         "reference": {"$ref": "#/components/schemas/LowerBound", "maximum": account},
     }
@@ -2360,3 +2366,122 @@ def test_opaque_annotation_keeps_public_named_entries(tmp_path: Path, keyword: s
     published = published_definition(tmp_path, source)
 
     assert published == expected, "Generation changed the public annotation's names or values."
+
+
+@pytest.mark.parametrize("keyword", ["anyOf", "oneOf"])
+@pytest.mark.parametrize("scenario", ["separate", "range", "public"])
+def test_numeric_alternatives_preserve_safe_ranges(tmp_path: Path, keyword: str, scenario: str) -> None:
+    """Keep distinct alternatives independent and allow public or multivalue bounds.
+
+    Args:
+        tmp_path: Temporary parent for the generated client.
+        keyword: anyOf or oneOf for the alternative bounds.
+        scenario: Separate branches, a multivalue account range or a fixed public page size.
+    """
+    # Combining limits from mutually alternative branches would invent a singleton.
+    constraints = {
+        "separate": {keyword: [{"minimum": 25}, {"maximum": 25}]},
+        "range": {"minimum": 24, keyword: [{"maximum": 25}]},
+        "public": {"minimum": 25, keyword: [{"maximum": 25}]},
+    }
+    field = "pageSize" if scenario == "public" else "accountId"
+    source = response_property_source(field, {"type": "integer", **constraints[scenario]})
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # The exact branches determine which numbers callers may send.
+    assert published == expected, "Generation changed safe bounds or combined separate alternatives."
+
+
+def test_dynamic_reference_stops_generation_without_exposing_a_default(tmp_path: Path) -> None:
+    """Reject an unsupported dynamic reference before publishing its inherited credential.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+    """
+    # The password format exists only on the dynamic target.
+    sample = "opaque-t9Z"
+    pointer = "#/components/schemas/SecretValue"
+    source = response_property_source("details", {"type": "string", "$dynamicRef": pointer, "default": sample})
+    definition = json.loads(source)
+    definition["components"] = {"schemas": {"SecretValue": {"type": "string", "format": "password"}}}
+
+    assert_private_input_rejected(tmp_path, json.dumps(definition), sample, pointer, reason_fragment="dynamic")
+
+
+@pytest.mark.parametrize("location", ["direct", "properties", "parameters"])
+def test_private_annotation_field_stops_generation(tmp_path: Path, location: str) -> None:
+    """Reject a stored credential recognized solely by its annotation field name.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        location: Direct entry or a nested properties or parameters name map.
+    """
+    # The string contains no recognizable private identifier on its own.
+    sample = "opaque-t9Z"
+    entry = {"session_token": sample}
+    annotation = entry if location == "direct" else {location: entry}
+    source = response_property_source("details", {"type": "string", "customAnnotation": annotation})
+
+    assert_private_input_rejected(tmp_path, source, sample)
+
+
+def test_public_annotation_and_real_credential_schema_survive_generation(tmp_path: Path) -> None:
+    """Keep a public annotation beside a credential field declaration without a stored value.
+
+    Args:
+        tmp_path: Temporary parent for the generated client.
+    """
+    # A schema declares a field type, while the neighboring annotation contains public data.
+    schema = {"type": "object", "properties": {"session_token": {"type": "string"}}, "customAnnotation": {"status": "active"}}
+    source = response_property_source("details", schema)
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # Preserve both the type and the public annotation.
+    assert published == expected, "Generation changed the declared token or public annotation."
+
+
+def test_local_reference_preserves_a_colon_property_name() -> None:
+    """Keep the exact name of a public property in a local schema reference."""
+    # The SDK cannot render this nested property pointer, so check the validated definition.
+    source = property_reference_source("record:status", annotation=False)
+    expected = json.loads(source)
+
+    prepared = package_openapi(source)
+
+    # Both the target and pointer must retain their original spelling.
+    assert prepared == expected, "Preparation changed a local pointer to a public property."
+
+
+def property_reference_source(name: str, *, annotation: bool) -> str:
+    """Return OpenAPI JSON referring to one property of a local component.
+
+    Args:
+        name: Unescaped property name without slashes or tildes.
+        annotation: True to place the pointer inside custom data or False to reference the schema directly.
+    """
+    # Keep a real target even in annotation cases to avoid unrelated reference failures.
+    reference = {"$ref": f"#/components/schemas/Details/properties/{name}"}
+    schema = {"type": "string", "customAnnotation": reference} if annotation else reference
+    definition = json.loads(response_property_source("state", schema))
+    target = {"type": "object", "properties": {name: {"type": "string"}}}
+    definition["components"] = {"schemas": {"Details": target}}
+    return json.dumps(definition)
+
+
+@pytest.mark.parametrize("annotation", [False, True], ids=["identifier", "opaque-label"])
+def test_private_reference_data_stops_generation(tmp_path: Path, annotation: bool) -> None:
+    """Reject an identifying property pointer or a private label inside opaque data.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        annotation: True for labeled annotation data or False for an identifying schema pointer.
+    """
+    # Only a genuine schema pointer can use the public colon property exemption.
+    name = "record:status" if annotation else "c13dce65efde49fc87c2f9b00294fe0e"
+    source = property_reference_source(name, annotation=annotation)
+
+    assert_private_input_rejected(tmp_path, source, name)
