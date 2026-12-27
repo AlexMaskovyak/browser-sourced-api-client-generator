@@ -58,7 +58,8 @@ class ExportReview:
             return
 
         # Restrict diagnostics even when a caller constructs the record directly.
-        valid_refusal = self._digest is None and self.finding in set(_Finding)
+        allowed_findings = (finding.value for finding in _Finding)
+        valid_refusal = self._digest is None and self.finding in allowed_findings
         if not valid_refusal:
             raise ValueError("Invalid review finding.")
 
@@ -75,7 +76,8 @@ class ExportReview:
             content: Complete serialized manifest, including all attachments.
         """
         # Compare the original bytes, including whitespace and key order.
-        if not self.approved or not _supported_candidate(filename, content):
+        can_compare = self.approved and _supported_candidate(filename, content)
+        if not can_compare:
             return False
         candidate_digest = hashlib.sha256(content).digest()
         return candidate_digest == self._digest
@@ -185,16 +187,19 @@ def _public_manifest(document: ManifestJSON, public_text: frozenset[str]) -> boo
     Returns:
         False for any unreviewed field, unsupported attachment or empty export.
     """
-    # Review the envelope separately so new fields require an explicit policy.
+    # Review top-level fields separately so new fields require an explicit policy.
     supported = {"format", "version", "stage", "createdAt", "producer", "artifacts", "services", "sourceBundles", "normalization"}
-    known_envelope = document.keys() <= supported and _bounded_timestamp(document["createdAt"])
-    if not known_envelope or not _public_producer(document["producer"], public_text):
+    known_manifest = document.keys() <= supported and _bounded_timestamp(document["createdAt"])
+    if not known_manifest:
+        return False
+    if not _public_producer(document["producer"], public_text):
         return False
 
     # Include files that no service selected for generation.
     artifacts = document["artifacts"]
     public_files = (_public_artifact(item, public_text) for item in artifacts)
-    if not artifacts or not all(public_files):
+    complete_files = bool(artifacts) and all(public_files)
+    if not complete_files:
         return False
 
     # Every service and every contributing capture must pass independently.
@@ -234,7 +239,8 @@ def _public_producer(producer: ProducerJSON, public_text: frozenset[str], *, def
     if producer == default:
         return True
     expected_fields = producer.keys() == default.keys()
-    return expected_fields and set(producer.values()) <= public_text
+    public_terms = (term in public_text for term in producer.values())
+    return expected_fields and all(public_terms)
 
 
 def _public_artifact(item: ArtifactJSON, public_text: frozenset[str]) -> bool:
@@ -254,7 +260,9 @@ def _public_artifact(item: ArtifactJSON, public_text: frozenset[str]) -> bool:
         return False
     name, kind, content = item["name"], item["kind"], item["content"]
     known_file = name in public_text and kind in {"openapi", "har", "report"}
-    if not known_file or not _public_provenance(item["provenance"], public_text):
+    if not known_file:
+        return False
+    if not _public_provenance(item["provenance"], public_text):
         return False
 
     # A free-form ID could contain private information even with a valid checksum.
@@ -294,22 +302,32 @@ def _public_provenance(provenance: ProvenanceJSON, public_text: frozenset[str]) 
     return all(public_tools)
 
 
-def _public_openapi(value: JSONValue, public_text: frozenset[str], *, path: tuple[str, ...] = ()) -> bool:
+class _Section(StrEnum):
+    """Distinguish declaration names from the keywords inside each declaration."""
+
+    DOCUMENT = "document"
+    COMPONENTS = "components"
+    SCHEMA_NAMES = "schema names"
+    COMPONENT_NAMES = "component names"
+    SCHEMA = "schema"
+    OTHER = "other"
+
+
+def _public_openapi(value: JSONValue, public_text: frozenset[str], *, section: _Section = _Section.DOCUMENT) -> bool:
     """Return whether every key and value in a validated OpenAPI definition is public.
 
     Args:
         value: Definition or nested member. Empty objects and arrays contain no samples.
         public_text: Independently vetted documentation, field names and schema terms.
-        path: Enclosing JSON names. The default empty tuple starts at the document root.
+        section: Role of the current value. Defaults to the root of the definition.
     """
-    # A schema can declare properties without explicitly setting its type to object.
+    # Keep a schema's role across arrays of alternatives such as oneOf.
     if isinstance(value, dict):
-        declaration_map = path[-1:] == ("properties",) or path in {("components", "schemas"), ("components", "parameters")}
         members = value.items()
-        public_members = (_public_member(key, member, public_text, path=path, declaration_map=declaration_map) for key, member in members)
+        public_members = (_public_member(key, member, public_text, section=section) for key, member in members)
         return all(public_members)
     if isinstance(value, list):
-        public_items = (_public_openapi(item, public_text, path=path) for item in value)
+        public_items = (_public_openapi(item, public_text, section=section) for item in value)
         return all(public_items)
 
     # Numeric samples stay private. Booleans include schema flags such as required.
@@ -318,33 +336,76 @@ def _public_openapi(value: JSONValue, public_text: frozenset[str], *, path: tupl
     return value is None or isinstance(value, bool)
 
 
-def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, path: tuple[str, ...], declaration_map: bool) -> bool:
-    """Return whether a named OpenAPI member and its descendants can be shared.
+def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, section: _Section) -> bool:
+    """Return whether an OpenAPI member and its descendants can be shared.
 
     Args:
         key: Exact wire name or document keyword.
-        member: Value associated with the name.
+        member: Associated value, including an empty collection or null.
         public_text: Independently vetted names and documentation.
-        path: Names leading to the containing object, empty at the root.
-        declaration_map: Whether the parent maps wire or component names to declarations.
+        section: Role of the containing object in the validated definition.
     """
-    # A declared wire name such as password does not supply a credential.
+    # The role of a declaration never depends on its spelling, even for a name like properties.
     if key not in public_text:
         return False
-    member_path = (*path, key)
-    if declaration_map:
+    if section in {_Section.SCHEMA_NAMES, _Section.COMPONENT_NAMES}:
         if not isinstance(member, dict):
             return False
-        return _public_openapi(member, public_text, path=member_path)
+        declaration = _Section.SCHEMA if section is _Section.SCHEMA_NAMES else _Section.OTHER
+        return _public_openapi(member, public_text, section=declaration)
 
-    # Extensions can carry arbitrary data outside the validated schema vocabulary.
-    unsupported_member = key.casefold().startswith("x-") or _unverified_evidence(key, member)
-    if unsupported_member:
+    # Schema validation alone permits custom keywords and arbitrary extension data.
+    if not _supported_keyword(key, member, section=section):
+        return False
+    child_section = _member_section(section, key)
+    return _public_openapi(member, public_text, section=child_section)
+
+
+def _supported_keyword(key: str, member: JSONValue, *, section: _Section) -> bool:
+    """Return whether a keyword is understood and does not supply a private value.
+
+    Args:
+        key: Keyword outside a declaration name map.
+        member: Associated value. Null carries no sample.
+        section: Enclosing document or schema section.
+    """
+    # External validators accept arbitrary extension and observation metadata.
+    unsupported = key.casefold().startswith("x-") or _unverified_evidence(key, member)
+    if unsupported:
         return False
     contains_sample = _sample_field(key) and member is not None
     if contains_sample:
         return False
-    return _public_openapi(member, public_text, path=member_path)
+
+    # OpenAPI 3.1 allows vocabulary extensions inside schemas. Review only known positions.
+    if section is not _Section.SCHEMA:
+        return True
+    schema_keywords = {
+        "$ref",
+        "title",
+        "description",
+        "type",
+        "format",
+        "nullable",
+        "deprecated",
+        "readOnly",
+        "writeOnly",
+        "required",
+        "uniqueItems",
+        "properties",
+        "items",
+        "additionalProperties",
+        "allOf",
+        "anyOf",
+        "oneOf",
+        "not",
+        "prefixItems",
+        "contains",
+        "if",
+        "then",
+        "else",
+    }
+    return key in schema_keywords
 
 
 def _unverified_evidence(key: str, member: JSONValue) -> bool:
@@ -376,6 +437,33 @@ def _sample_field(key: str) -> bool:
     return key.casefold() in value_keywords or private_field(key)
 
 
+def _member_section(parent: _Section, key: str) -> _Section:
+    """Return the role of a checked keyword's value, defaulting to ordinary OpenAPI data.
+
+    Args:
+        parent: Section holding the keyword, never a map of declaration names.
+        key: Supported document or schema keyword.
+    """
+    # Only the root components object introduces reusable declarations.
+    starts_components = parent is _Section.DOCUMENT and key == "components"
+    if starts_components:
+        return _Section.COMPONENTS
+    if parent is _Section.COMPONENTS:
+        if key == "schemas":
+            return _Section.SCHEMA_NAMES
+        if key in {"parameters", "headers", "securitySchemes"}:
+            return _Section.COMPONENT_NAMES
+
+    # Inline schemas and nested schemas use the same value restrictions.
+    if key == "schema":
+        return _Section.SCHEMA
+    if parent is _Section.SCHEMA:
+        if key == "properties":
+            return _Section.SCHEMA_NAMES
+        return _Section.SCHEMA
+    return _Section.OTHER
+
+
 def _public_archive(document: dict[str, JSONValue], public_text: frozenset[str]) -> bool:
     """Return whether a HAR has only an empty traffic list and public documentation.
 
@@ -384,7 +472,8 @@ def _public_archive(document: dict[str, JSONValue], public_text: frozenset[str])
         public_text: Independently vetted keys and documentation.
     """
     # Only the log can contain archive metadata. Extra top-level data is unresolved.
-    if document.keys() != {"log"} or "log" not in public_text:
+    supported_archive = document.keys() == {"log"} and "log" in public_text
+    if not supported_archive:
         return False
     log = document["log"]
     if not isinstance(log, dict):
@@ -406,16 +495,28 @@ def _public_report(document: dict[str, JSONValue], public_text: frozenset[str]) 
         public_text: Vetted names and text, never permission to export an account record.
     """
     # A field name and a sample can both be public words in unrelated documentation.
+    fields = document.items()
+    public_fields = (_public_report_field(key, value, public_text) for key, value in fields)
+    return all(public_fields)
+
+
+def _public_report_field(key: str, value: JSONValue, public_text: frozenset[str]) -> bool:
+    """Return whether a report field contains only supported public information.
+
+    Args:
+        key: Exact report member name.
+        value: Documentation text or an empty list of unresolved URLs.
+        public_text: Vetted field names and documentation.
+    """
+    if key not in public_text:
+        return False
+    if key == "unresolvedUrls":
+        return value == []
+
+    # Public words do not establish the meaning of arbitrary record fields.
     documentation_fields = {"summary", "description", "title", "version"}
-    for key, value in document.items():
-        if key not in public_text:
-            return False
-        if key == "unresolvedUrls" and value == []:
-            continue
-        is_documentation = key in documentation_fields and isinstance(value, str)
-        if not is_documentation or value not in public_text:
-            return False
-    return True
+    is_documentation = key in documentation_fields and isinstance(value, str)
+    return is_documentation and value in public_text
 
 
 def _public_service(item: ServiceJSON, public_text: frozenset[str]) -> bool:
@@ -439,6 +540,7 @@ def _public_service(item: ServiceJSON, public_text: frozenset[str]) -> bool:
         "operationNames",
         "exchanges",
     }
+
     # Exchange IDs cannot be verified while populated traffic remains private.
     known_metadata = item.keys() <= supported and not item.get("exchanges", [])
     if not known_metadata:
@@ -454,8 +556,9 @@ def _public_service(item: ServiceJSON, public_text: frozenset[str]) -> bool:
 
     # Raw services omit status. Any unresolved issue keeps a normalized service private.
     resolved = item.get("status", "ready") == "ready" and not item.get("issues", [])
-    operation_names = set(item.get("operationNames", []))
-    return resolved and operation_names <= public_text
+    operation_names = item.get("operationNames", [])
+    public_names = (name in public_text for name in operation_names)
+    return resolved and all(public_names)
 
 
 def _public_source(source: SourceManifestJSON, public_text: frozenset[str]) -> bool:
@@ -483,4 +586,6 @@ def _public_normalization(normalization: NormalizationJSON | None, public_text: 
     if normalization.keys() != {"policyVersion", "unassignedArtifacts", "notes"}:
         return False
     all_assigned = not normalization["unassignedArtifacts"]
-    return all_assigned and set(normalization["notes"]) <= public_text
+    notes = normalization["notes"]
+    public_notes = (note in public_text for note in notes)
+    return all_assigned and all(public_notes)

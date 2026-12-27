@@ -398,9 +398,12 @@ def _credential_definition(location: str, *, include_pattern: bool) -> bytes:
     """Return UTF-8 manifest bytes for a generated OpenAPI credential declaration.
 
     Args:
-        location: Inline property, parameter or reference to a reusable schema.
+        location: "property", "parameter" or "reference". Other values raise ValueError.
         include_pattern: Whether to include the synthetic value constraint.
     """
+    if location not in {"property", "parameter", "reference"}:
+        raise ValueError("Expected property, parameter or reference.")
+
     # Keep the schema identical across inline and referenced declarations.
     schema = {"type": "string"}
     if include_pattern:
@@ -418,3 +421,68 @@ def _credential_definition(location: str, *, include_pattern: bool) -> bytes:
     artifact = Artifact.create("api.json", "openapi", json.dumps(definition), "external")
     manifest = Manifest.create((artifact,))
     return _manifest_bytes(manifest)
+
+
+@pytest.mark.parametrize(
+    ("components", "expected_approval"),
+    [
+        pytest.param({"schemas": {"Login": {"firstName": "Public"}}}, False, id="unrecognized-account-member"),
+        pytest.param({"schemas": {"Login": {"sample": "Public"}}}, False, id="unrecognized-sample"),
+        pytest.param({"schemas": {"properties": {"example": {"title": "Public"}}}}, False, id="component-example"),
+        pytest.param({"schemas": {"properties": {"default": {"title": "Public"}}}}, False, id="component-default"),
+        pytest.param({"schemas": {"Login": {"properties": {"properties": {"example": {"title": "Public"}}}}}}, False, id="field-example"),
+        pytest.param({"schemas": {"Login": {"properties": {"properties": {"type": "string"}}}}}, True, id="field-named-properties"),
+        pytest.param({"headers": {"X-API-Key": {"schema": {"type": "string"}}}}, True, id="credential-header"),
+        pytest.param({"securitySchemes": {"ApiKey": {"type": "apiKey", "name": "X-API-Key", "in": "header"}}}, True, id="security-scheme"),
+    ],
+)
+def test_openapi_declaration_names_do_not_change_value_review(components: dict[str, object], expected_approval: bool) -> None:
+    """Distinguish component and wire names from keywords that introduce values.
+
+    Args:
+        components: Synthetic OpenAPI schema, header or security scheme definitions.
+        expected_approval: True for declarations without private or unsupported values.
+    """
+    # Every token is trusted independently, so only its position can determine the result.
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "components",
+            "schemas",
+            "Login",
+            "firstName",
+            "sample",
+            "Public",
+            "properties",
+            "example",
+            "default",
+            "type",
+            "string",
+            "headers",
+            "X-API-Key",
+            "schema",
+            "securitySchemes",
+            "ApiKey",
+            "apiKey",
+            "name",
+            "in",
+            "header",
+        }
+    )
+    definition = {"openapi": "3.1.0", "info": {"title": "Inventory", "version": "1"}, "paths": {}, "components": components}
+    artifact = Artifact.create("api.json", "openapi", json.dumps(definition), "external")
+    manifest = Manifest.create((artifact,))
+    candidate = _manifest_bytes(manifest)
+
+    # Check the complete manifest so the normal OpenAPI validator runs first.
+    decision = review_export("manifest.json", candidate, public_text=vocabulary)
+
+    assert decision.approved is expected_approval, "Review confused an OpenAPI declaration with its value"
