@@ -35,9 +35,10 @@ from .private_fields import credential_field, private_field
 
 Definition: TypeAlias = dict[str, JSONValue]
 Parent: TypeAlias = Node | tuple[Node, ...]
-ObjectContext: TypeAlias = Literal["document", "components", "security_scheme", "oauth_flows", "oauth_flow", "callback", "nested"]
+ObjectContext: TypeAlias = Literal["document", "components", "security_scheme", "oauth_flows", "oauth_flow", "callback", "response", "link", "nested"]
 InputPrivacy: TypeAlias = Literal["credential", "account", "public"]
 PatternApplicability: TypeAlias = Literal["match", "possible", "no_match"]
+MAX_LINK_PATTERN_LENGTH = 256
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,7 @@ def prepare_object(definition: Definition, root: Definition, field: str = "", *,
         definition: Object whose keys are OpenAPI keywords.
         root: Validated document used for local references.
         field: Wire or component name from the enclosing map. Defaults to an empty name.
-        context: Document root, reusable components, a security object, a callback, or a nested object (default).
+        context: Document root, reusable components, a security object, callback, response, Link or nested object (default).
 
     Raises:
         BrowserError: The object contains a private value that cannot be omitted safely.
@@ -87,7 +88,7 @@ def prepare_object(definition: Definition, root: Definition, field: str = "", *,
         check_public_wire_keys(callback_urls, location="callback URLs", is_private_key=private_callback_url)
 
     # A link can carry literal request data outside any parameter schema.
-    is_link = "operationRef" in definition or ("operationId" in definition and "responses" not in definition)
+    is_link = context == "link"
     if is_link:
         check_link_inputs(definition, root)
 
@@ -522,7 +523,9 @@ def linked_media_schemas(definition: Definition) -> Iterator[Definition]:
     Args:
         definition: Validated OpenAPI object with an optional content map.
     """
-    media_types = definition.get("content", {})
+    media_types = definition.get("content")
+    if not isinstance(media_types, dict):
+        return
     media_objects = (media for media in media_types.values() if isinstance(media, dict))
     media_schemas = (media.get("schema") for media in media_objects)
     yield from (schema for schema in media_schemas if isinstance(schema, dict))
@@ -548,10 +551,7 @@ def check_link_value(
     # Runtime expressions refer to a future exchange and contain no recorded value.
     if public_link_expression(value):
         return
-    classifications = (effective_privacy(schema, root, field) for schema in schemas)
-    has_private_schema = any(privacy != "public" for privacy in classifications)
-    contains_private_input = private_field(field) or has_private_schema
-    if contains_private_input:
+    if private_link_input(value, field, root, schemas):
         raise BrowserError("Remove private request values from OpenAPI links before generation.")
 
     # Check every named input, including records inside arrays.
@@ -569,6 +569,56 @@ def check_link_value(
         unsafe_literal = contains_private_text or not target_known
         if unsafe_literal:
             raise BrowserError("Remove private request values from OpenAPI links before generation.")
+
+
+def private_link_input(value: JSONValue, field: str, root: Definition, schemas: tuple[Definition, ...]) -> bool:
+    """Return whether the entire Link value is private, before checking its individual members.
+
+    Args:
+        value: Literal Link input that is not a complete runtime expression.
+        field: Wire name, possibly empty for a request body.
+        root: Validated document used for local schema references.
+        schemas: Applicable target definitions, possibly empty.
+    """
+    # Every member of a credential is private. Each field of an account object has its own meaning.
+    if credential_field(field):
+        return True
+    is_account_name = private_field(field)
+    is_object_value = isinstance(value, dict)
+    for schema in schemas:
+        privacy = effective_privacy(schema, root, field)
+        if privacy == "credential":
+            return True
+        needs_account_check = privacy == "account"
+        if needs_account_check:
+            is_declared_account_object = is_object_value and link_declares_object(schema, root)
+            if not is_declared_account_object:
+                return True
+    return is_account_name and not schemas
+
+
+def link_declares_object(schema: Definition, root: Definition) -> bool:
+    """Return whether a target schema can describe an account object.
+
+    Args:
+        schema: Applicable target definition or wrapper, possibly containing a local reference.
+        root: Validated document used to resolve bundled references.
+    """
+    # Parameter Objects can define the value in a media type instead of a schema field.
+    location = schema.get("in")
+    is_parameter = location in ("path", "query", "header", "cookie") and isinstance(schema.get("name"), str)
+    shape_schemas = (schema, *linked_media_schemas(schema)) if is_parameter else (schema,)
+    candidates = (candidate for entry in shape_schemas for candidate in walk_input_schemas(entry, root, children=same_value_schemas))
+
+    # A scalar's properties annotation cannot classify its value as an object.
+    for candidate in candidates:
+        declared_type = candidate.get("type")
+        allows_object_type = isinstance(declared_type, list) and "object" in declared_type
+        has_untyped_properties = declared_type is None and isinstance(candidate.get("properties"), dict)
+        declares_object = declared_type == "object" or allows_object_type or has_untyped_properties
+        if declares_object:
+            return True
+    return False
 
 
 def link_value_schemas(schemas: tuple[Definition, ...], root: Definition, member: str | int) -> tuple[Definition, ...]:
@@ -637,35 +687,85 @@ def link_array_members(schema: Definition, index: int) -> Iterator[Definition]:
         yield item
 
 
-def link_property_match(pattern: str, name: str) -> PatternApplicability:
-    """Return whether a Link body key matches a pattern or the result is uncertain.
+def link_property_match(pattern: str, name: str, *, max_pattern_length: int = MAX_LINK_PATTERN_LENGTH) -> PatternApplicability:
+    """Classify a Link body key as matching, not matching or possibly matching a pattern.
 
     Args:
         pattern: The target schema's property-name regex.
         name: Wire name in the Link request body.
+        max_pattern_length: Maximum number of pattern characters to inspect. Defaults to 256.
+
+    Returns:
+        A possible match keeps both the pattern and fallback privacy checks in scope.
     """
-    # Compare engines' character-class choices so ambiguous results keep fallback rules.
-    try:
-        matches_ascii = re.search(pattern, name, re.ASCII) is not None
-        matches_unicode = re.search(pattern, name) is not None
-    except re.error:
-        # A pattern outside Python's regex syntax can still apply in an OpenAPI consumer.
+    # A name with line terminators can differ between regex engines even on anchors.
+    if len(pattern) > max_pattern_length:
+        return "possible"
+    terminators = (character in "\r\n\u2028\u2029" for character in name)
+    if any(terminators):
         return "possible"
 
-    # The engines' whitespace sets are different for some non-ASCII characters.
-    has_unicode_name = not name.isascii()
-    uses_whitespace_class = "\\s" in pattern or "\\S" in pattern
-    may_disagree_on_whitespace = has_unicode_name and uses_whitespace_class
-    # Anchors and dot can disagree at line terminators even when both Python modes agree.
-    terminators = (character in "\r\n\u2028\u2029" for character in name)
-    has_line_terminator = any(terminators)
-    # Exact fallback decisions use the common regex syntax. Other constructs are only evidence of a possible match.
-    special_escapes = re.finditer(r"\\([A-Za-z0-9])", pattern)
-    other_escapes = (escape.group(1) not in "dDsSwW" for escape in special_escapes)
-    uses_other_escape = any(other_escapes)
-    uses_extension_group = re.search(r"\(\?(?!:)", pattern) is not None
-    uncertain = may_disagree_on_whitespace or has_line_terminator or matches_ascii != matches_unicode or uses_other_escape or uses_extension_group
-    if uncertain:
+    # JSON input may represent the same character as one code point or a surrogate pair.
+    if has_uncertain_utf16_width(name):
+        return "possible"
+
+    # String comparisons cover exact names and common literal alternatives with no regex evaluation.
+    exact = exact_pattern_name(pattern)
+    if exact is not None:
+        return "match" if name == exact else "no_match"
+    is_anchored_group = pattern.startswith("^(?:") and pattern.endswith(")$")
+    if is_anchored_group:
+        alternatives = pattern[4:-2].split("|")
+        literals = tuple(literal_pattern_text(alternative) for alternative in alternatives)
+        if all(literal is not None for literal in literals):
+            return "match" if name in literals else "no_match"
+    literal = literal_pattern_text(pattern)
+    if literal is not None:
+        return "match" if literal in name else "no_match"
+
+    # Execute only one allowlisted atom with at most one repetition. Other syntax stays uncertain.
+    is_anchored = pattern.startswith("^") and pattern.endswith("$")
+    if not is_anchored:
+        return "possible"
+    atom = pattern[1:-1]
+    return bounded_atom_match(atom, name)
+
+
+def has_uncertain_utf16_width(name: str) -> bool:
+    """Return whether Python and ECMAScript can count the key's characters differently.
+
+    Args:
+        name: Property key, possibly including surrogate code points from escaped JSON.
+    """
+    # A surrogate may represent half a character. Other non-BMP characters use two UTF-16 units.
+    first_surrogate = 0xD800
+    last_surrogate = 0xDFFF
+    largest_single_unit = 0xFFFF
+    codepoints = (ord(character) for character in name)
+    variable_width = (first_surrogate <= codepoint <= last_surrogate or codepoint > largest_single_unit for codepoint in codepoints)
+    return any(variable_width)
+
+
+def bounded_atom_match(atom: str, name: str) -> PatternApplicability:
+    """Evaluate an anchored single atom of the safe regex subset, or return possible.
+
+    Args:
+        atom: Pattern between the anchors, possibly outside the allowlisted grammar.
+        name: Property key with no line terminators.
+    """
+    # A single dot, shorthand or simple character class has no nested backtracking.
+    safe_atom = re.fullmatch(r"(?:\.|\\[dDsSwW]|\[\^?[A-Za-z0-9_-]+\])[*+?]?", atom)
+    if safe_atom is None:
+        return "possible"
+    may_disagree_on_whitespace = not name.isascii() and atom.startswith(("\\s", "\\S"))
+    if may_disagree_on_whitespace:
+        return "possible"
+    try:
+        matches_ascii = re.fullmatch(atom, name, re.ASCII) is not None
+        matches_unicode = re.fullmatch(atom, name) is not None
+    except re.error:
+        return "possible"
+    if matches_ascii != matches_unicode:
         return "possible"
     return "match" if matches_ascii else "no_match"
 
@@ -771,11 +871,12 @@ def prepare_keyword_object(key: str, value: Definition, root: Definition, *, con
         return prepare_paths(value, root)
 
     # Components can name a reusable response with the same prefix as an extension.
-    is_operation_response_map = context != "components" and key == "responses"
-    if is_operation_response_map:
+    if key == "responses":
+        if context == "components":
+            return prepare_named_entries(value, root, context="response")
         retained_responses = ((status, response) for status, response in value.items() if not status.startswith("x-"))
         responses = dict(retained_responses)
-        return prepare_named_entries(responses, root)
+        return prepare_named_entries(responses, root, context="response")
 
     # OAuth maps scope identifiers to prose. Security requirements still use the original names.
     is_security_scheme_map = context == "components" and key == "securitySchemes"
@@ -790,18 +891,40 @@ def prepare_keyword_object(key: str, value: Definition, root: Definition, *, con
     if is_oauth_scope_map:
         return prepare_scope_descriptions(value)
 
+    # Only entries in a Link map can send literal request data.
+    is_link_map = key == "links" and context in {"response", "components"}
+    if is_link_map:
+        return prepare_named_entries(value, root, context="link")
+
     # Callback names lead to expression maps, whose URL keys have their own check.
     if key == "callbacks":
         return prepare_named_entries(value, root, context="callback")
 
     # Pattern property keys describe a class of names. A generic email pattern carries no address.
     if key == "patternProperties":
-        return prepare_named_entries(value, root, is_private_key=private_pattern_key)
+        return prepare_pattern_properties(value, root)
 
     # Names in these maps are wire identifiers, even when they resemble annotations.
     if is_name_map(key):
         return prepare_named_entries(value, root)
     return prepare_object(value, root)
+
+
+def prepare_pattern_properties(entries: Definition, root: Definition) -> Definition:
+    """Prepare regex-keyed properties while retaining their original pattern spellings.
+
+    Args:
+        entries: Validated map from property-name patterns to schemas.
+        root: Validated document used for local schema references.
+    """
+    # An exact pattern such as ^session_token$ names the same field as a literal property key.
+    check_public_wire_keys(entries, location="named entries", is_private_key=private_pattern_key)
+    result = {}
+    for pattern, schema in entries.items():
+        exact_name = exact_pattern_name(pattern)
+        field = pattern if exact_name is None else exact_name
+        result[pattern] = prepare_value(schema, root, field=field)
+    return result
 
 
 def prepare_scope_descriptions(scopes: Definition) -> Definition:
@@ -966,6 +1089,37 @@ def private_pattern_key(pattern: str) -> bool:
     return any(private_runs)
 
 
+def exact_pattern_name(pattern: str) -> str | None:
+    """Return the wire name matched by a fully anchored literal regex, or None.
+
+    Args:
+        pattern: OpenAPI property-name regex, possibly with operators or literal escapes.
+    """
+    # Only two anchors and literal characters describe one exact property.
+    fully_anchored = pattern.startswith("^") and pattern.endswith("$")
+    if not fully_anchored:
+        return None
+    return literal_pattern_text(pattern[1:-1])
+
+
+def literal_pattern_text(pattern: str) -> str | None:
+    """Return decoded text for a literal-only regex, or None when it has matching operators.
+
+    Args:
+        pattern: Regex text without enclosing anchors, possibly empty.
+    """
+    position = 0
+    parts = []
+    for token in regex_tokens(pattern):
+        literal = literal_regex_token(token.group())
+        if literal is None:
+            return None
+        parts.extend((pattern[position : token.start()], literal))
+        position = token.end()
+    parts.append(pattern[position:])
+    return "".join(parts)
+
+
 def regex_literals(pattern: str) -> Iterator[str]:
     """Yield consecutive literal text in a property-name pattern, excluding regex operators.
 
@@ -973,10 +1127,9 @@ def regex_literals(pattern: str) -> Iterator[str]:
         pattern: Original OpenAPI regex. Empty or wholly variable patterns can yield nothing.
     """
     # Literal escapes and singleton character classes can extend the surrounding text.
-    syntax = r"\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)|\[(?:\\.|[^\]\\])*\]|[.^$*+?{}()|]"
     position = 0
     parts: list[str] = []
-    operators = re.finditer(syntax, pattern)
+    operators = regex_tokens(pattern)
     for operator in operators:
         parts.append(pattern[position : operator.start()])
         literal = literal_regex_token(operator.group())
@@ -994,6 +1147,17 @@ def regex_literals(pattern: str) -> Iterator[str]:
     final_run = "".join(parts)
     if final_run:
         yield final_run
+
+
+def regex_tokens(pattern: str) -> Iterator[re.Match[str]]:
+    """Yield escapes, character classes and operators from regex source text.
+
+    Args:
+        pattern: Original regex text. The source is inspected without executing it.
+    """
+    # A final unmatched backslash or bracket cannot contribute to an exact literal name.
+    syntax = r"\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)|\[(?:\\.|[^\]\\])*\]|[\\\[\].^$*+?{}()|]"
+    yield from re.finditer(syntax, pattern)
 
 
 def literal_regex_token(token: str) -> str | None:
@@ -1199,10 +1363,8 @@ def is_name_map(key: str) -> bool:
         "schemas",
         "parameters",
         "headers",
-        "responses",
         "requestBodies",
         "securitySchemes",
-        "links",
         "callbacks",
         "webhooks",
         "pathItems",

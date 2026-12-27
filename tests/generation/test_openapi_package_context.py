@@ -2,13 +2,17 @@
 
 import importlib
 import json
+import re
 import subprocess
 import sys
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from tests.support.package_privacy import assert_excludes_samples, assert_project_excludes_samples, record_definition
+from website_client import package_privacy
 from website_client.browser import BrowserError
 from website_client.discovery_manifest.wire_format import JSONValue
 from website_client.generation import generate_openapi_client
@@ -788,17 +792,22 @@ def test_runtime_link_values_survive_on_a_private_parameter(tmp_path: Path, expr
     assert published == expected, "Generation altered the token parameter or its runtime expression."
 
 
-def token_link_source(value: str) -> str:
+def token_link_source(value: str, *, reusable: bool = False) -> str:
     """Return OpenAPI JSON with a link supplying a declared session_token parameter.
 
     Args:
         value: Exact link value, including any text around a runtime expression.
+        reusable: True to reference components.links, False by default for an inline response link.
     """
     # Point the response link back to the same lookup with the next token.
     definition = record_definition()
     operation = definition["paths"]["/record"]["get"]
     operation["parameters"][0]["name"] = "session_token"
     link = {"operationId": "get_record", "parameters": {"session_token": value}}
+    # The response may declare its own link or refer to a reusable definition.
+    if reusable:
+        definition["components"] = {"links": {"NextRecord": link}}
+        link = {"$ref": "#/components/links/NextRecord"}
     operation["responses"]["200"]["links"] = {"next": link}
     return json.dumps(definition)
 
@@ -1390,6 +1399,7 @@ def test_link_body_uses_ecmascript_digit_rules_for_password_properties(tmp_path:
     [
         pytest.param(r"^\d+$", "١", id="non-ascii-digit"),
         pytest.param("^.$", "\r", id="carriage-return"),
+        pytest.param("^.$", "🦊", id="emoji"),
         pytest.param("^active$", "active\n", id="trailing-newline"),
     ],
 )
@@ -1399,7 +1409,7 @@ def test_link_body_applies_password_fallback_outside_the_public_pattern(tmp_path
     Args:
         tmp_path: Temporary parent for the requested project.
         pattern: ECMAScript expression selecting public property names.
-        key: Non-ASCII digit or key containing a line terminator outside the public pattern.
+        key: Non-ASCII digit, emoji or key containing a line terminator outside the public pattern.
     """
     # ECMAScript leaves these keys to the additionalProperties schema.
     sample = "opaque-t9Z"
@@ -1428,7 +1438,8 @@ def password_fallback_link_source(pattern: str, key: str, value: str) -> str:
     body = {"details": {"value": {key: value}}}
     response = definition["paths"]["/record"]["get"]["responses"]["200"]
     response["links"] = {"next": {"operationId": "submit_record", "requestBody": body}}
-    return json.dumps(definition)
+    # Keep non-BMP characters intact because the YAML reader treats escaped surrogate pairs as two characters.
+    return json.dumps(definition, ensure_ascii=False)
 
 
 @pytest.mark.parametrize(
@@ -1456,3 +1467,284 @@ def test_link_body_preserves_a_public_value_matching_the_pattern(tmp_path: Path,
 
     # Keep the link and the password fallback for other keys intact.
     assert published == expected, "Generation changed the public key, link value or fallback schema."
+
+
+def test_operation_without_responses_removes_its_request_example() -> None:
+    """Remove a request sample even when the operation omits the optional responses map."""
+    # OpenAPI 3.1 accepts this operation, but the upstream SDK requires responses.
+    sample = "entry-54Xf"
+    operation = submission_without_responses()
+    media = operation["requestBody"]["content"]["application/json"]
+    media["example"] = sample
+    definition = record_definition()
+    definition["openapi"] = "3.1.0"
+    definition["paths"]["/submit"] = {"post": operation}
+
+    prepared = package_openapi(json.dumps(definition))
+
+    # Keep the operation and input schema while removing the entire example.
+    published = json.dumps(prepared).encode()
+    assert_excludes_samples(published, (sample.encode(),), "prepared operation without responses")
+    submitted = prepared["paths"]["/submit"]["post"]
+    assert submitted == submission_without_responses(), "The prepared operation must retain its request schema without the example."
+
+
+def submission_without_responses() -> dict[str, JSONValue]:
+    """Return a fresh named POST operation with a string input and no declared responses."""
+    # Both operations and links can have operationId and requestBody.
+    media = {"schema": {"type": "string"}}
+    return {"operationId": "submit_record", "requestBody": {"content": {"application/json": media}}}
+
+
+def test_operation_without_responses_rejects_a_private_parameter_default() -> None:
+    """Reject a credential stored in an operation parameter even when responses are absent."""
+    # Only the parameter name reveals that the default is private.
+    operation = submission_without_responses()
+    schema = {"type": "string", "default": "opaque-q2Z"}
+    operation["parameters"] = [{"name": "session_token", "in": "query", "schema": schema}]
+    definition = record_definition()
+    definition["openapi"] = "3.1.0"
+    definition["paths"]["/submit"] = {"post": operation}
+
+    # Require a privacy failure rather than a refusal to validate the operation.
+    with pytest.raises(BrowserError, match="private defaults"):
+        package_openapi(json.dumps(definition))
+
+
+@pytest.mark.parametrize("pattern", ["^session_token$", "^accountId$"])
+def test_exact_private_property_pattern_blocks_a_stored_default(tmp_path: Path, pattern: str) -> None:
+    """Apply private field rules when anchors select exactly one credential or account name.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        pattern: Anchored expression naming a session token or account identifier.
+    """
+    # The property's schema contains no independent signal that the value is private.
+    sample = "opaque-q2Z"
+    patterns = {pattern: {"type": "string", "default": sample}}
+    source = response_property_source("details", {"type": "object", "patternProperties": patterns})
+
+    assert_private_input_rejected(tmp_path, source, sample)
+
+
+@pytest.mark.parametrize("pattern", ["^account_status$", "^session_token$"])
+def test_exact_property_pattern_preserves_safe_declarations(tmp_path: Path, pattern: str) -> None:
+    """Keep the published anchors, a public status default and a credential declaration without data.
+
+    Args:
+        tmp_path: Temporary parent for the generated client.
+        pattern: Exact property name expression for a public status or a session token.
+    """
+    # Only the public field has a stored value.
+    schema = {"type": "string"}
+    if pattern == "^account_status$":
+        schema["default"] = "active"
+    source = response_property_source("details", {"type": "object", "patternProperties": {pattern: schema}})
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # Deriving a field name for privacy must leave the regex unchanged.
+    assert published == expected, "The exact property expression or its safe schema changed."
+
+
+@pytest.mark.parametrize("component", ["Account", "Record"])
+def test_account_link_preserves_a_public_status_member(tmp_path: Path, component: str) -> None:
+    """Keep the same public status in links targeting account and neutral object schemas.
+
+    Args:
+        tmp_path: Temporary parent for the generated client.
+        component: Account or Record component name for the same object shape.
+    """
+    # An account can contain a public status without disclosing a record identifier.
+    source = component_link_source(component, {"status": "active"})
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # Check both the target reference and the literal member supplied by the link.
+    assert published == expected, "Generation changed the public status link or its target."
+
+
+def component_link_source(component: str, body: JSONValue) -> str:
+    """Return an OpenAPI document with a link posting a body to a referenced input schema.
+
+    Args:
+        component: AccountId for a string or Account, Record or SessionToken for an object.
+        body: JSON value supplied by the link, matching the selected component shape.
+    """
+    # Only the component name determines whether the entire body is a credential.
+    definition = record_definition()
+    fields = {"status": {"type": "string"}, "accountId": {"type": "string"}}
+    schema = {"type": "string"} if component == "AccountId" else {"type": "object", "properties": fields}
+    definition["components"] = {"schemas": {component: schema}}
+
+    # Link the lookup to a submission whose request body uses the component directly.
+    reference = {"$ref": f"#/components/schemas/{component}"}
+    request = {"content": {"application/json": {"schema": reference}}}
+    submission = {"operationId": "submit_record", "requestBody": request, "responses": {"200": {"description": "Received"}}}
+    definition["paths"]["/submit"] = {"post": submission}
+    response = definition["paths"]["/record"]["get"]["responses"]["200"]
+    response["links"] = {"next": {"operationId": "submit_record", "requestBody": body}}
+    return json.dumps(definition)
+
+
+@pytest.mark.parametrize("component", ["AccountId", "Account", "SessionToken"])
+def test_account_link_blocks_private_scalars_members_and_credentials(tmp_path: Path, component: str) -> None:
+    """Reject a private scalar, a private account member or a literal inside a credential object.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        component: AccountId for a scalar, Account for a private member or SessionToken for a credential.
+    """
+    # A credential object protects even a member whose name would otherwise be public.
+    sample = "opaque-q2Z"
+    bodies = {"AccountId": sample, "Account": {"accountId": sample}, "SessionToken": {"status": sample}}
+    source = component_link_source(component, bodies[component])
+
+    assert_private_input_rejected(tmp_path, source, sample)
+
+
+def test_account_link_rejects_a_mapping_for_a_private_string_schema(tmp_path: Path) -> None:
+    """Reject a literal mapping when Account declares a string despite listing object properties.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+    """
+    # Change only the declared type from the public Account object control.
+    sample = "active"
+    definition = json.loads(component_link_source("Account", {"status": sample}))
+    definition["components"]["schemas"]["Account"]["type"] = "string"
+
+    assert_private_input_rejected(tmp_path, json.dumps(definition), sample)
+
+
+def test_uncertain_property_pattern_keeps_the_private_fallback() -> None:
+    """Retain password checks when a complex expression cannot establish a definite public match."""
+    # A short matching key tests conservative handling without timing a pathological search.
+    sample = "opaque-q2Z"
+    source = password_fallback_link_source("^(ab+)+$", "ab", sample)
+
+    # A possible match cannot exclude the private additionalProperties schema.
+    with pytest.raises(BrowserError, match="private request values"):
+        package_openapi(source)
+
+
+def test_linear_property_pattern_preserves_a_public_link_value(tmp_path: Path) -> None:
+    """Allow a definite match on a linear expression to select the public property schema.
+
+    Args:
+        tmp_path: Temporary parent for the generated client.
+    """
+    # Keep the same short key and fallback as the uncertain expression case.
+    source = password_fallback_link_source("^[ab]+$", "ab", "active")
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # Confirm the public link and password fallback are both retained.
+    assert published == expected, "The supported expression lost its public link value or fallback schema."
+
+
+def test_nested_link_pattern_stays_uncertain_without_regex_execution(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject dispatch of nested repetition to either regex engine entry point.
+
+    Args:
+        monkeypatch: Temporarily guard the privacy module's search and fullmatch functions.
+    """
+    # Guard both spellings because the matcher can remove anchors before checking an atom.
+    expression = "^(ab+)+$"
+    forbidden = {expression, expression[1:-1]}
+    guarded_search = partial(match_static_pattern, re.search, forbidden)
+    guarded_fullmatch = partial(match_static_pattern, re.fullmatch, forbidden)
+
+    # Limit the patches to the matcher call because other modules share Python's re module.
+    with monkeypatch.context() as patches:
+        patches.setattr(package_privacy.re, "search", guarded_search)
+        patches.setattr(package_privacy.re, "fullmatch", guarded_fullmatch)
+        result = package_privacy.link_property_match(expression, "ab")
+
+    # An uncertain result keeps both the matched schema and fallback checks in scope.
+    assert result == "possible", "Nested repetition must remain uncertain without running the supplied regex."
+
+
+def match_static_pattern(
+    original: Callable[[str, str, int], re.Match[str] | None], forbidden: set[str], pattern: str, string: str, flags: int = 0
+) -> re.Match[str] | None:
+    """Fail before matching the supplied expression and delegate static checks to the original function.
+
+    Args:
+        original: Unpatched search or fullmatch function returning a match or None.
+        forbidden: Original and unanchored forms of the nested expression.
+        pattern: Expression passed to the patched function.
+        string: Text the matcher wants to inspect.
+        flags: Python regex flags, defaulting to zero for ordinary matching.
+    """
+    # Check before delegation so the test can detect unsafe execution without performing it.
+    if pattern in forbidden:
+        pytest.fail("The matcher attempted to execute a nested schema expression.")
+    return original(pattern, string, flags)
+
+
+def test_component_link_keeps_a_runtime_token_reference(tmp_path: Path) -> None:
+    """Keep a reusable response link that obtains its token at runtime.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+    """
+    # The response references a component instead of declaring the link inline.
+    source = token_link_source("$url", reusable=True)
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # Keep the original pointer as well as the link it selects.
+    assert published == expected, "The reusable link or its runtime token reference changed."
+
+
+def test_component_link_rejects_a_stored_token(tmp_path: Path) -> None:
+    """Apply private parameter checks to links defined in components.links.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+    """
+    # Only the value differs from the safe reusable link.
+    sample = "opaque-q2Z"
+    source = token_link_source(sample, reusable=True)
+
+    assert_private_input_rejected(tmp_path, source, sample)
+
+
+@pytest.mark.parametrize("key", ["🦊", "\ud83e\udd8a"], ids=["codepoint", "surrogates"])
+def test_single_dot_match_is_uncertain_for_an_emoji(key: str) -> None:
+    """Keep fallback constraints when a property key requires two UTF-16 code units.
+
+    Args:
+        key: An emoji represented as one code point or a pair of escaped surrogates.
+    """
+    # The parsed spelling can differ while the wire key denotes the same character.
+    result = package_privacy.link_property_match("^.$", key)
+
+    # A definite match would skip the additionalProperties password check.
+    assert result == "possible", "The single dot cannot safely classify an emoji as a public property."
+
+
+def test_account_link_preserves_a_query_object_declared_by_media_type(tmp_path: Path) -> None:
+    """Keep the public status when a linked account query parameter carries a JSON object.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+    """
+    # The media type supplies the parameter schema instead of a direct schema keyword.
+    definition = record_definition()
+    operation = definition["paths"]["/record"]["get"]
+    schema = {"type": "object", "properties": {"status": {"type": "string"}}}
+    content = {"application/json": {"schema": schema}}
+    operation["parameters"][0] = {"name": "account", "in": "query", "content": content}
+    link = {"operationId": "get_record", "parameters": {"account": {"status": "active"}}}
+    operation["responses"]["200"]["links"] = {"next": link}
+
+    published = published_definition(tmp_path, json.dumps(definition))
+
+    # The published link and its typed query parameter must agree with the original contract.
+    assert published == definition, "Generation changed the JSON account parameter or its linked status."
