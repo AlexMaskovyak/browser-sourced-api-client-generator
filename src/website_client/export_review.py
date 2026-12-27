@@ -308,7 +308,11 @@ class _Section(StrEnum):
     DOCUMENT = "document"
     COMPONENTS = "components"
     SCHEMA_NAMES = "schema names"
-    COMPONENT_NAMES = "component names"
+    SECURITY_SCHEME_NAMES = "security scheme names"
+    SECURITY_SCHEME = "security scheme"
+    FLOWS = "OAuth flows"
+    FLOW = "OAuth flow"
+    SCOPE_DESCRIPTIONS = "scope descriptions"
     PATHS = "paths"
     PATH_ITEM_NAMES = "reusable path items"
     PATH_ITEM = "path item"
@@ -368,7 +372,7 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
         return False
     declaration_maps = {
         _Section.SCHEMA_NAMES: _Section.SCHEMA,
-        _Section.COMPONENT_NAMES: _Section.OTHER,
+        _Section.SECURITY_SCHEME_NAMES: _Section.SECURITY_SCHEME,
         _Section.PATHS: _Section.PATH_ITEM,
         _Section.PATH_ITEM_NAMES: _Section.PATH_ITEM,
         _Section.PARAMETER_OR_HEADER_NAMES: _Section.PARAMETER_OR_HEADER,
@@ -380,6 +384,18 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
         _Section.CALLBACK_NAMES: _Section.CALLBACK,
         _Section.CALLBACK: _Section.PATH_ITEM,
     }
+    # OpenAPI validation already enforces the version-specific schema shape.
+    boolean_schema = section is _Section.SCHEMA_NAMES and isinstance(member, bool)
+    if boolean_schema:
+        return True
+
+    # A reference inside a callback is distinct from an expression naming a path item.
+    callback_ref = section is _Section.CALLBACK and key == "$ref"
+    if callback_ref:
+        return isinstance(member, str) and member.startswith("#/") and member in public_text
+    if section is _Section.SCOPE_DESCRIPTIONS:
+        return isinstance(member, str) and member in public_text
+
     if section in declaration_maps:
         # The OpenAPI validator accepts arbitrary content keys. Check the media type and optional parameters of the vetted key.
         invalid_media_name = section is _Section.MEDIA_NAMES and not _supported_media_range(key)
@@ -400,6 +416,12 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
             return False
         public_scopes = (isinstance(scope, str) and scope in public_text for scope in member)
         return all(public_scopes)
+
+    if section is _Section.FLOWS:
+        flow_section = _member_section(section, key)
+        if flow_section is not _Section.FLOW:
+            return False
+        return _public_openapi(member, public_text, section=flow_section)
 
     # Schema validation alone permits custom keywords and arbitrary extension data.
     if not _supported_keyword(key, member, section=section):
@@ -522,9 +544,18 @@ def _member_section(parent: _Section, key: str) -> _Section:
             "requestBodies": _Section.BODY_NAMES,
             "parameters": _Section.PARAMETER_OR_HEADER_NAMES,
             "headers": _Section.PARAMETER_OR_HEADER_NAMES,
-            "securitySchemes": _Section.COMPONENT_NAMES,
+            "securitySchemes": _Section.SECURITY_SCHEME_NAMES,
         }
         return component_sections.get(key, _Section.OTHER)
+
+    # OAuth flow definitions map public scope names to documentation.
+    if parent is _Section.SECURITY_SCHEME and key == "flows":
+        return _Section.FLOWS
+    flow_names = {"implicit", "password", "clientCredentials", "authorizationCode"}
+    if parent is _Section.FLOWS and key in flow_names:
+        return _Section.FLOW
+    if parent is _Section.FLOW and key == "scopes":
+        return _Section.SCOPE_DESCRIPTIONS
 
     # Inline maps have the same child definitions as their reusable counterparts.
     operation_methods = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}

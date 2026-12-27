@@ -812,3 +812,137 @@ def _parameter_or_header_document(location: str, content: dict[str, object]) -> 
         "encoding": {"components": {"requestBodies": {"item": {"content": {"multipart/form-data": multipart}}}}},
     }
     return {"openapi": "3.1.0", "info": {"title": "Inventory", "version": "1"}, "paths": {}, **locations[location]}
+
+
+@pytest.mark.parametrize(
+    ("components", "expected"),
+    [
+        ({"schemas": {"PublicAlias": True}}, True),
+        ({"schemas": {"PublicAlias": {"properties": {"user": False}}}}, True),
+        ({"callbacks": {"PublicCallback": {}, "PublicAlias": {"$ref": "#/components/callbacks/PublicCallback"}}}, True),
+        ({"callbacks": {"PublicCallback": {}, "PublicAlias": {"$ref": "#/components/callbacks/PublicCallback", "x-extra": "Public"}}}, False),
+        ({"parameters": {"user": True}}, False),
+    ],
+)
+def test_schema_booleans_and_callback_references(components: dict[str, object], expected: bool) -> None:
+    """Review boolean schemas and local callback aliases in their respective positions.
+
+    Args:
+        components: Vetted declaration names with synthetic schemas or callback references.
+        expected: Whether the declaration kind permits the supplied structure.
+    """
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "components",
+            "callbacks",
+            "PublicCallback",
+            "PublicAlias",
+            "$ref",
+            "#/components/callbacks/PublicCallback",
+            "schemas",
+            "properties",
+            "user",
+            "parameters",
+            "x-extra",
+            "Public",
+        }
+    )
+    definition = {"openapi": "3.1.0", "info": {"title": "Inventory", "version": "1"}, "paths": {}, "components": components}
+    decision = review_export("manifest.json", _definition_bytes(definition), public_text=vocabulary)
+
+    assert decision.approved is expected, "Schema or callback review accepted the wrong value shape"
+
+
+@pytest.mark.parametrize(
+    ("scope", "description", "expected"), [("read", "Public", True), ("user", "Public", True), ("email", "Public", True), ("user", "Unreviewed", False)]
+)
+def test_oauth_scope_names_require_reviewed_descriptions(scope: str, description: str, expected: bool) -> None:
+    """Treat scope keys as names and check the associated documentation.
+
+    Args:
+        scope: Public OAuth scope name.
+        description: Public or unreviewed description.
+        expected: Whether review should approve the complete document.
+    """
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "components",
+            "securitySchemes",
+            "Login",
+            "type",
+            "oauth2",
+            "flows",
+            "implicit",
+            "authorizationUrl",
+            "https://inventory.test/auth",
+            "scopes",
+            "read",
+            "email",
+            "user",
+            "Public",
+        }
+    )
+    flow = {"authorizationUrl": "https://inventory.test/auth", "scopes": {scope: description}}
+    scheme = {"type": "oauth2", "flows": {"implicit": flow}}
+    definition = {"openapi": "3.1.0", "info": {"title": "Inventory", "version": "1"}, "paths": {}, "components": {"securitySchemes": {"Login": scheme}}}
+    decision = review_export("manifest.json", _definition_bytes(definition), public_text=vocabulary)
+
+    assert decision.approved is expected, "OAuth scope documentation received the wrong decision"
+
+
+def test_operation_callback_can_reference_a_vetted_callback() -> None:
+    """Approve an operation callback referencing a checked local component."""
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "/items",
+            "get",
+            "responses",
+            "200",
+            "description",
+            "Public",
+            "components",
+            "callbacks",
+            "PublicCallback",
+            "PublicAlias",
+            "$ref",
+            "#/components/callbacks/PublicCallback",
+        }
+    )
+    alias = {"$ref": "#/components/callbacks/PublicCallback"}
+    operation = {"responses": {"200": {"description": "Public"}}, "callbacks": {"PublicAlias": alias}}
+    definition = {
+        "openapi": "3.1.0",
+        "info": {"title": "Inventory", "version": "1"},
+        "paths": {"/items": {"get": operation}},
+        "components": {"callbacks": {"PublicCallback": {}}},
+    }
+    decision = review_export("manifest.json", _definition_bytes(definition), public_text=vocabulary)
+
+    assert decision.approved, "Review refused a vetted operation callback reference"
