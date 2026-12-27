@@ -664,3 +664,54 @@ def test_public_names_are_reviewed_in_their_declaration_context(section: str, de
     decision = review_export("manifest.json", candidate, public_text=vocabulary)
 
     assert decision.approved is expected, "The review confused a declaration name with data inside its definition"
+
+
+@pytest.mark.parametrize("sample", [False, True], ids=["declaration", "private-example"])
+def test_multipart_encoding_headers_use_header_declarations(sample: bool) -> None:
+    """Review multipart encoding headers with the same rules as response headers.
+
+    Args:
+        sample: Whether the header supplies a literal example.
+    """
+    # The encoding entry identifies a field of the multipart request body.
+    header = {"schema": {"type": "string"}}
+    if sample:
+        header["example"] = "Public"
+    media = {"schema": {"type": "object", "properties": {"file": {"type": "string"}}}, "encoding": {"file": {"headers": {"X-API-Key": header}}}}
+    body = {"content": {"multipart/form-data": media}}
+    definition = {"openapi": "3.1.0", "info": {"title": "Inventory", "version": "1"}, "paths": {}, "components": {"requestBodies": {"user": body}}}
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "components",
+            "requestBodies",
+            "user",
+            "content",
+            "multipart/form-data",
+            "schema",
+            "type",
+            "object",
+            "properties",
+            "file",
+            "string",
+            "encoding",
+            "headers",
+            "X-API-Key",
+            "example",
+            "Public",
+        }
+    )
+    candidate = _definition_bytes(definition)
+
+    decision = review_export("manifest.json", candidate, public_text=vocabulary)
+
+    expected_approval = not sample
+    assert decision.approved is expected_approval, "Multipart review confused a header name with its example"

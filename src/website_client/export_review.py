@@ -314,6 +314,12 @@ class _Section(StrEnum):
     PATH_ITEM = "path item"
     OPERATION = "operation"
     RESPONSES = "operation responses"
+    BODY_NAMES = "request body names"
+    BODY = "request body"
+    MEDIA_NAMES = "media types"
+    MEDIA = "media type"
+    ENCODING_NAMES = "encoded property names"
+    ENCODING = "encoding"
     RESPONSE_NAMES = "reusable responses"
     RESPONSE = "response"
     CALLBACK_NAMES = "named callbacks"
@@ -363,6 +369,9 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
         _Section.COMPONENT_NAMES: _Section.OTHER,
         _Section.PATHS: _Section.PATH_ITEM,
         _Section.PATH_ITEM_NAMES: _Section.PATH_ITEM,
+        _Section.BODY_NAMES: _Section.BODY,
+        _Section.MEDIA_NAMES: _Section.MEDIA,
+        _Section.ENCODING_NAMES: _Section.ENCODING,
         _Section.RESPONSES: _Section.RESPONSE,
         _Section.RESPONSE_NAMES: _Section.RESPONSE,
         _Section.CALLBACK_NAMES: _Section.CALLBACK,
@@ -489,7 +498,7 @@ def _member_section(parent: _Section, key: str) -> _Section:
             "responses": _Section.RESPONSE_NAMES,
             "callbacks": _Section.CALLBACK_NAMES,
             "pathItems": _Section.PATH_ITEM_NAMES,
-            "requestBodies": _Section.COMPONENT_NAMES,
+            "requestBodies": _Section.BODY_NAMES,
             "parameters": _Section.COMPONENT_NAMES,
             "headers": _Section.COMPONENT_NAMES,
             "securitySchemes": _Section.COMPONENT_NAMES,
@@ -502,11 +511,22 @@ def _member_section(parent: _Section, key: str) -> _Section:
     if is_operation:
         return _Section.OPERATION
     if parent is _Section.OPERATION:
+        if key == "requestBody":
+            return _Section.BODY
         if key == "responses":
             return _Section.RESPONSES
         if key == "callbacks":
             return _Section.CALLBACK_NAMES
-    is_header_map = parent is _Section.RESPONSE and key == "headers"
+    # Multipart encodings describe headers for individual parts.
+    media_sections = {
+        (_Section.BODY, "content"): _Section.MEDIA_NAMES,
+        (_Section.RESPONSE, "content"): _Section.MEDIA_NAMES,
+        (_Section.MEDIA, "encoding"): _Section.ENCODING_NAMES,
+    }
+    media_section = media_sections.get((parent, key))
+    if media_section is not None:
+        return media_section
+    is_header_map = parent in {_Section.RESPONSE, _Section.ENCODING} and key == "headers"
     if is_header_map:
         return _Section.COMPONENT_NAMES
 
