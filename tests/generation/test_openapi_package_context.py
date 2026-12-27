@@ -59,17 +59,20 @@ def assert_private_input_rejected(directory: Path, source: str, sample: str, enc
     assert not output.exists(), "A rejected OpenAPI input must leave the output directory absent."
 
 
+@pytest.mark.parametrize("hyphenated", [False, True], ids=["hex", "uuid"])
 @pytest.mark.parametrize("encoded", [False, True], ids=["literal", "percent-encoded"])
-def test_private_literal_route_stops_generation(tmp_path: Path, encoded: bool) -> None:
+def test_private_literal_route_stops_generation(tmp_path: Path, encoded: bool, hyphenated: bool) -> None:
     """Reject a route containing a private account identifier instead of publishing or rewriting it.
 
     Args:
         tmp_path: Temporary parent for the requested project.
         encoded: True to escape every byte of the identifier in the URL.
+        hyphenated: True for a standard UUID, False for the same identifier as plain hexadecimal.
     """
     # Embed the identifier in the path key, outside descriptions and parameter definitions.
     definition = record_definition()
-    account = "c13dce65efde49fc87c2f9b00294fe0e"
+    identifier = "c13dce65-efde-49fc-87c2-f9b00294fe0e"
+    account = identifier if hyphenated else identifier.replace("-", "")
     escaped_bytes = (f"%{byte:02X}" for byte in account.encode())
     segment = "".join(escaped_bytes) if encoded else account
     paths = definition["paths"]
@@ -78,17 +81,18 @@ def test_private_literal_route_stops_generation(tmp_path: Path, encoded: bool) -
     assert_private_input_rejected(tmp_path, json.dumps(definition), account, segment)
 
 
-def test_public_route_preserves_a_safe_composed_default(tmp_path: Path) -> None:
+@pytest.mark.parametrize("path", ["/records/%63urrent", "/record:search"], ids=["encoded-segment", "public-action"])
+def test_public_route_preserves_a_safe_composed_default(tmp_path: Path, path: str) -> None:
     """Keep an ordinary route and filter default when allOf supplies a public string type.
 
     Args:
         tmp_path: Temporary parent for the generated project.
+        path: Public route containing either an encoded letter or a colon before an action.
     """
     # Match the private cases except for the safe path segment and schema format.
     definition = record_definition()
     definition["openapi"] = "3.1.0"
     paths = definition["paths"]
-    path = "/records/%63urrent"
     paths[path] = paths.pop("/record")
     parameter = paths[path]["get"]["parameters"][0]
     parameter["schema"] = {"allOf": [{"type": "string"}], "default": "active"}
@@ -201,9 +205,7 @@ def test_oauth_scope_descriptions_hide_credentials_and_keep_scope_names(tmp_path
     definition = record_definition()
     credential = "opaque-t9Z"
     scopes = {"example": f"Authorization: Bearer {credential}", "x-read": "Read records."}
-    flow = {"tokenUrl": "https://example.test/token", "scopes": scopes}
-    scheme = {"type": "oauth2", "flows": {"clientCredentials": flow}}
-    definition["components"] = {"securitySchemes": {"auth": scheme}}
+    definition["components"] = oauth_components(scopes)
     requirements = [{"auth": list(scopes)}]
     definition["security"] = requirements
 
@@ -217,6 +219,39 @@ def test_oauth_scope_descriptions_hide_credentials_and_keep_scope_names(tmp_path
     assert published_scopes["example"] == "API documentation omitted.", "The private scope description needs a neutral replacement."
     assert published_scopes["x-read"] == scopes["x-read"], "The public scope explanation changed."
     assert published["security"] == requirements, "The scopes required for authentication changed."
+
+
+def oauth_components(scopes: dict[str, str]) -> dict[str, JSONValue]:
+    """Return the OpenAPI components declaring one OAuth client credentials scheme.
+
+    Args:
+        scopes: Scope names mapped to their descriptions. An empty map declares no scopes.
+    """
+    # Declaring a scope does not require clients to request it.
+    flow = {"tokenUrl": "https://example.test/token", "scopes": scopes}
+    scheme = {"type": "oauth2", "flows": {"clientCredentials": flow}}
+    return {"securitySchemes": {"auth": scheme}}
+
+
+@pytest.mark.parametrize("location", ["unused-scope", "media-profile"])
+def test_private_identifiers_in_scope_and_media_keys_stop_generation(tmp_path: Path, location: str) -> None:
+    """Reject a private identifier present only in an OAuth scope name or media type parameter.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        location: Use unused-scope for an unrequested OAuth scope or media-profile for a response media type.
+    """
+    # None of the associated values or security requirements contains the identifier.
+    definition = record_definition()
+    account = "c13dce65efde49fc87c2f9b00294fe0e"
+    if location == "unused-scope":
+        definition["components"] = oauth_components({account: "Read records."})
+    else:
+        response = definition["paths"]["/record"]["get"]["responses"]["200"]
+        media_type = f"application/json; profile={account}"
+        response["content"][media_type] = {"schema": {"type": "string"}}
+
+    assert_private_input_rejected(tmp_path, json.dumps(definition), account)
 
 
 @pytest.mark.parametrize("keyword", ["default", "const"])
@@ -312,3 +347,116 @@ def test_referenced_path_item_named_example_survives_preparation() -> None:
     # Both the reference and its target are part of the public contract.
     assert prepared["paths"] == definition["paths"], "The path item reference changed."
     assert prepared["components"] == definition["components"], "The referenced path item named example disappeared."
+
+
+@pytest.mark.parametrize("allowed", [True, False], ids=["accept-any", "reject-all"])
+def test_local_boolean_schema_reference_keeps_its_original_value(allowed: bool) -> None:
+    """Preserve both the reference and the Boolean rule for an optional response property.
+
+    Args:
+        allowed: True accepts any payload value. False forbids the property.
+    """
+    # OpenAPI 3.1 allows a Boolean schema even though the upstream SDK cannot render it.
+    definition = record_definition()
+    definition["openapi"] = "3.1.0"
+    definition["components"] = {"schemas": {"Payload": allowed}}
+    response = definition["paths"]["/record"]["get"]["responses"]["200"]
+    properties = response["content"]["application/json"]["schema"]["properties"]
+    reference = {"$ref": "#/components/schemas/Payload"}
+    properties["payload"] = reference
+    source = json.dumps(definition)
+
+    prepared = package_openapi(source)
+
+    # Keep the literal Boolean distinct from an empty schema or a missing component.
+    schemas = prepared["components"]["schemas"]
+    assert schemas.get("Payload") is allowed, "Preparation changed the Boolean payload rule."
+    prepared_response = prepared["paths"]["/record"]["get"]["responses"]["200"]
+    prepared_properties = prepared_response["content"]["application/json"]["schema"]["properties"]
+    assert prepared_properties.get("payload") == reference, "The response lost its reference to the Boolean rule."
+
+
+@pytest.mark.parametrize("location", ["callbacks", "webhooks"])
+def test_private_notification_route_stops_generation(tmp_path: Path, location: str) -> None:
+    """Reject a literal record identifier in a notification address before publishing the SDK.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        location: Operation callbacks or top-level webhooks.
+    """
+    # Use a recognizable identifier in the key while leaving the request body empty.
+    account = "c13dce65efde49fc87c2f9b00294fe0e"
+    source = notification_source(location, account)
+
+    assert_private_input_rejected(tmp_path, source, account)
+
+
+def notification_source(location: str, segment: str) -> str:
+    """Return OpenAPI 3.1 JSON with a notification route on the record service.
+
+    Args:
+        location: Use callbacks for a runtime URL expression or webhooks for a named webhook.
+        segment: Final path segment of the notification address.
+    """
+    # Use the same receiving operation for both supported notification maps.
+    definition = record_definition()
+    definition["openapi"] = "3.1.0"
+    path_item = {"post": {"responses": {"200": {"description": "Received"}}}}
+    if location == "callbacks":
+        operation = definition["paths"]["/record"]["get"]
+        address = "{$request.query.z-last}/records/" + segment
+        operation["callbacks"] = {"notify": {address: path_item}}
+    else:
+        definition["webhooks"] = {f"records/{segment}": path_item}
+    return json.dumps(definition)
+
+
+@pytest.mark.parametrize("location", ["callbacks", "webhooks"])
+def test_safe_notification_route_survives_generation(tmp_path: Path, location: str) -> None:
+    """Retain safe notification names, callback expressions and receiving operations.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+        location: Operation callbacks or top-level webhooks.
+    """
+    # The synthetic document contains no annotations that need removal.
+    source = notification_source(location, "updated")
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # Compare the full contract so silently deleting the callback or webhook also fails.
+    assert published == expected, "The public notification address or receiving operation changed."
+
+
+def test_credential_container_rejects_a_neutral_child_default(tmp_path: Path) -> None:
+    """Reject a stored token inside a property whose name alone does not identify credentials.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+    """
+    # Only the surrounding property identifies this value as a credential.
+    sample = "opaque-t9Z"
+    child = {"type": "string", "default": sample}
+    source = response_property_source("session_token", {"type": "object", "properties": {"value": child}})
+
+    assert_private_input_rejected(tmp_path, source, sample)
+
+
+def test_account_container_preserves_a_public_status_default(tmp_path: Path) -> None:
+    """Keep status choices and a default that describe the account model.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+    """
+    # A status field has its own public meaning even when the surrounding object is an account.
+    status = {"type": "string", "enum": ["active", "inactive"], "default": "active"}
+    source = response_property_source("Account", {"type": "object", "properties": {"status": status}})
+
+    published = published_definition(tmp_path, source)
+
+    # Check the exact property contract after SDK generation.
+    response = published["paths"]["/record"]["get"]["responses"]["200"]
+    fields = response["content"]["application/json"]["schema"]["properties"]
+    account = fields["Account"]
+    assert account["properties"].get("status") == status, "The public account status choices or default changed."

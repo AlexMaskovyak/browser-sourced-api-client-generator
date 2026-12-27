@@ -3,7 +3,7 @@
 import base64
 import binascii
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Literal, TypeAlias
 from urllib.parse import unquote
 
@@ -30,11 +30,11 @@ from graphql.language import Node
 from .browser import BrowserError
 from .definitions import openapi_document
 from .discovery_manifest.wire_format import JSONValue
-from .private_fields import private_field
+from .private_fields import credential_field, private_field
 
 Definition: TypeAlias = dict[str, JSONValue]
 Parent: TypeAlias = Node | tuple[Node, ...]
-ObjectContext: TypeAlias = Literal["document", "components", "oauth_flows", "oauth_flow", "nested"]
+ObjectContext: TypeAlias = Literal["document", "components", "security_scheme", "oauth_flows", "oauth_flow", "callback", "nested"]
 
 
 def package_openapi(source: str) -> Definition:
@@ -59,7 +59,7 @@ def prepare_object(definition: Definition, root: Definition, field: str = "", *,
         definition: Object whose keys are OpenAPI keywords.
         root: Validated document used for local references.
         field: Wire or component name from the enclosing map. Defaults to an empty name.
-        context: Document root, reusable component groups, OAuth flows or an ordinary nested object (default).
+        context: Document root, reusable components, a security object, a callback, or a nested object (default).
 
     Raises:
         BrowserError: The object contains a private value that cannot be omitted safely.
@@ -70,7 +70,12 @@ def prepare_object(definition: Definition, root: Definition, field: str = "", *,
     private_declared_name = isinstance(declared_name, str) and private_field(declared_name)
     carries_private_data = private_wire_name or private_declared_name or has_private_format(definition, root)
     if carries_private_data:
-        check_private_constraints(definition, root)
+        credential_name = credential_field(field) or (isinstance(declared_name, str) and credential_field(declared_name))
+        check_private_constraints(definition, root, credential_container=credential_name)
+
+    # A callback's expression keys can name literal URLs.
+    if context == "callback":
+        check_public_wire_keys(definition, location="callback URLs")
 
     # A link can carry literal request data outside any parameter schema.
     is_link = "operationRef" in definition or ("operationId" in definition and "responses" not in definition)
@@ -113,7 +118,10 @@ def same_value_schemas(schema: Definition, root: Definition) -> Iterator[Definit
     # References and parameter wrappers delegate the schema for the whole value.
     reference = schema.get("$ref")
     if isinstance(reference, str):
-        yield local_schema(root, reference)
+        target = local_schema(root, reference)
+        # Boolean schemas accept or reject a value without embedding one.
+        if isinstance(target, dict):
+            yield target
     for key in ("schema", "then", "else"):
         child = schema.get(key)
         if isinstance(child, dict):
@@ -127,15 +135,18 @@ def same_value_schemas(schema: Definition, root: Definition) -> Iterator[Definit
             yield from schemas
 
 
-def check_private_constraints(schema: Definition, root: Definition) -> None:
+def check_private_constraints(schema: Definition, root: Definition, *, credential_container: bool) -> None:
     """Raise BrowserError if a private input embeds a default, allowed value or pattern.
 
     Args:
         schema: Definition for a private name or format.
         root: Original validated definition containing referenced components.
+        credential_container: True to also check named properties of a credential object.
+            False for private account objects whose unrelated properties can have public constraints.
     """
     # Deleting a constraint would change which requests the client accepts.
-    candidates = walk_input_schemas(schema, root, children=input_schemas)
+    children = credential_schemas if credential_container else input_schemas
+    candidates = walk_input_schemas(schema, root, children=children)
     embedded_constraints = (bool({"default", "const", "enum", "pattern"}.intersection(candidate)) for candidate in candidates)
     has_embedded_constraints = any(embedded_constraints)
     if has_embedded_constraints:
@@ -190,8 +201,23 @@ def input_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
         yield from child_schemas
 
 
-def local_schema(root: Definition, reference: str) -> Definition:
-    """Return a bundled schema object or raise BrowserError without printing a broken pointer.
+def credential_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
+    """Yield child schemas whose values are part of the same credential.
+
+    Args:
+        schema: Credential object or one of its alternatives.
+        root: Validated document used to resolve bundled references.
+    """
+    # A named member such as value holds credential data within a credential object.
+    yield from input_schemas(schema, root)
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        members = (member for member in properties.values() if isinstance(member, dict))
+        yield from members
+
+
+def local_schema(root: Definition, reference: str) -> Definition | bool:
+    """Return a bundled object or boolean schema, hiding any invalid reference in the error.
 
     Args:
         root: Original OpenAPI document.
@@ -212,7 +238,7 @@ def local_schema(root: Definition, reference: str) -> Definition:
                 target = target[key]
             else:
                 raise ValueError
-        if isinstance(target, dict):
+        if isinstance(target, (dict, bool)):
             return target
     except (IndexError, KeyError, ValueError):
         pass
@@ -324,17 +350,28 @@ def prepare_keyword_object(key: str, value: Definition, root: Definition, *, con
     # Components can name a reusable response with the same prefix as an extension.
     is_operation_response_map = context != "components" and key == "responses"
     if is_operation_response_map:
-        responses = {status: response for status, response in value.items() if not status.startswith("x-")}
+        retained_responses = ((status, response) for status, response in value.items() if not status.startswith("x-"))
+        responses = dict(retained_responses)
         return prepare_named_entries(responses, root)
 
     # OAuth maps scope identifiers to prose. Security requirements still use the original names.
-    if key == "flows":
+    is_security_scheme_map = context == "components" and key == "securitySchemes"
+    if is_security_scheme_map:
+        return prepare_named_entries(value, root, context="security_scheme")
+    is_oauth_flows = context == "security_scheme" and key == "flows"
+    if is_oauth_flows:
         return prepare_object(value, root, context="oauth_flows")
     if context == "oauth_flows":
         return prepare_object(value, root, context="oauth_flow")
     is_oauth_scope_map = context == "oauth_flow" and key == "scopes"
     if is_oauth_scope_map:
-        return prepare_scope_descriptions(value, root)
+        return prepare_scope_descriptions(value)
+
+    # Callback names lead to expression maps. Media types and webhook names can carry literal values.
+    if key == "callbacks":
+        return prepare_named_entries(value, root, context="callback")
+    if key in {"content", "webhooks"}:
+        check_public_wire_keys(value, location=key)
 
     # Names in these maps are wire identifiers, even when they resemble annotations.
     if is_name_map(key):
@@ -342,15 +379,16 @@ def prepare_keyword_object(key: str, value: Definition, root: Definition, *, con
     return prepare_object(value, root)
 
 
-def prepare_scope_descriptions(scopes: Definition, root: Definition) -> Definition:
+def prepare_scope_descriptions(scopes: Definition) -> Definition:
     """Return the OAuth scope map with private documentation replaced.
 
     Args:
         scopes: Scope identifiers mapped to descriptions, possibly empty.
-        root: Validated document used for any non-string value outside the OAuth contract.
     """
     # Scope names are request data. Only their descriptions are replaceable.
-    return {name: public_description(text) if isinstance(text, str) else prepare_value(text, root, field=name) for name, text in scopes.items()}
+    check_public_wire_keys(scopes, location="OAuth scopes")
+    descriptions = ((name, text) for name, text in scopes.items() if isinstance(text, str))
+    return {name: public_description(text) for name, text in descriptions}
 
 
 def prepare_paths(paths: Definition, root: Definition) -> Definition:
@@ -363,13 +401,24 @@ def prepare_paths(paths: Definition, root: Definition) -> Definition:
     Raises:
         BrowserError: A path contains recognizable private text.
     """
-    # Check decoded URL text, but keep the original path spelling for requests.
+    # Strip specification extensions separately from checking literal routes.
     route_names = (path for path in paths if path.startswith("/"))
-    private_routes = (private_text(unquote(path)) for path in route_names)
-    has_private_route = any(private_routes)
-    if has_private_route:
-        raise BrowserError("Remove private values from OpenAPI paths before generation.")
+    check_public_wire_keys(route_names, location="paths")
     return prepare_object(paths, root)
+
+
+def check_public_wire_keys(names: Iterable[str], *, location: str) -> None:
+    """Reject recognizable private values in OpenAPI keys without rewriting them.
+
+    Args:
+        names: Path spellings or other executable keys, possibly empty or percent-encoded.
+        location: Public description of the map, supplied by the caller for the diagnostic.
+    """
+    # A colon can be part of a safe action path, such as /record:search.
+    private_names = (private_literal_text(unquote(name)) for name in names)
+    contains_private_names = any(private_names)
+    if contains_private_names:
+        raise BrowserError(f"Remove private values from OpenAPI {location} before generation.")
 
 
 def public_description(text: str) -> str:
@@ -387,18 +436,34 @@ def private_text(text: str) -> bool:
     Args:
         text: Decoded contract text. Empty text has no match.
     """
-    # Basic is also an ordinary adjective. Check for encoded credentials before removing prose.
-    if contains_basic_credentials(text):
+    # Free-form annotations can label samples without using a recognizable identifier.
+    if private_literal_text(text):
         return True
-    authorization = r"\bbearer\s+\S+"
     credential = r"(?:authorization|cookie|password|secret|session(?:[-_ ]?id)?|token|(?:api|access|private)[-_ ]?key)\s*(?:[:=]|\bis\s+)"
     credential_value = r"\b(?:session[-_ ]?(?:token|id)|api[-_ ]?key|password|secret)\s+\S*[0-9_-]\S*"
 
     # Record labels also occur in camel case, such as accountId.
     label = r"\b(?:sample|example|account|customer|employee|email|name|address|phone|user|record)(?:[-_ ]?(?:id|number|name|record))?\s*[:=]"
     example = r"\b(?:example|sample)\s+(?:record|value|account)\b|\{\s*[\"']"
+    patterns = (credential, credential_value, label, example)
+    matches = (re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
+    return any(matches)
+
+
+def private_literal_text(text: str) -> bool:
+    """Return whether a string contains a recognizable credential or private identifier.
+
+    Args:
+        text: Decoded text or wire key. An empty string has no match.
+    """
+    # Authorization syntax and identifier shapes apply to keys as well as prose.
+    if contains_basic_credentials(text):
+        return True
+    authorization = r"\bbearer\s+\S+"
+    assignment = r"(?:^|[?&])(?:token|password|secret|(?:api|access|private)[-_]?key|session[-_]?(?:id|token))=\S+"
     identifier = r"(?<=\S)@\S|\b[a-f0-9]{24,}\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b\d{3}-\d{2}-\d{4}\b"
-    patterns = (authorization, credential, credential_value, label, example, identifier)
+    uuid = r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"
+    patterns = (authorization, assignment, identifier, uuid)
     matches = (re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
     return any(matches)
 
@@ -437,17 +502,18 @@ def check_record_values(keyword: str, value: JSONValue) -> None:
         raise BrowserError("Remove record values from OpenAPI defaults and constraints before generation.")
 
 
-def prepare_named_entries(entries: Definition, root: Definition) -> Definition:
+def prepare_named_entries(entries: Definition, root: Definition, *, context: ObjectContext = "nested") -> Definition:
     """Preserve names like example or x-auth and prepare their definitions for publication.
 
     Args:
         entries: Wire names and their associated values. An empty map stays empty.
         root: Original document for checking references and private constraints.
+        context: Context of each entry object. Defaults to an ordinary nested object.
 
     Raises:
         BrowserError: A named entry contains an unsafe constraint or private scalar.
     """
-    return {name: prepare_value(item, root, field=name) for name, item in entries.items()}
+    return {name: prepare_value(item, root, field=name, context=context) for name, item in entries.items()}
 
 
 def is_name_map(key: str) -> bool:
@@ -480,19 +546,20 @@ def is_name_map(key: str) -> bool:
     }
 
 
-def prepare_value(value: JSONValue, root: Definition, *, field: str = "") -> JSONValue:
+def prepare_value(value: JSONValue, root: Definition, *, field: str = "", context: ObjectContext = "nested") -> JSONValue:
     """Copy a value recursively or raise BrowserError if a scalar contains private data.
 
     Args:
         value: Scalar, array or object in the OpenAPI definition.
         root: Validated document for resolving references.
         field: Name supplied by an enclosing map. Defaults to an empty name.
+        context: Context of an object value. Defaults to an ordinary nested object.
     """
     # Keep arrays ordered and apply keyword rules only inside definition objects.
     if isinstance(value, list):
         return [prepare_value(item, root) for item in value]
     if isinstance(value, dict):
-        return prepare_object(value, root, field)
+        return prepare_object(value, root, field, context=context)
 
     # Rewriting executable text would change the generated request.
     contains_private_text = isinstance(value, str) and private_text(value)
