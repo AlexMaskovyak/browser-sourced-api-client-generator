@@ -90,7 +90,7 @@ class _CapturedRequest(TypedDict):
 
 
 class _PendingCaptureEntry(TypedDict):
-    """Pending request and any response fields received, with timing and body byte counts."""
+    """Pending request and available response fields, with timing and body byte counts."""
 
     request: _CapturedRequest
     response: _CapturedResponse
@@ -113,8 +113,7 @@ class NetworkCapture:
 
         Args:
             session: Browser session that supplies page origin and protocol events.
-            max_entries: Maximum sanitized HAR entries to retain, from 1 to 10,000.
-                Defaults to 1,000 entries.
+            max_entries: Maximum number of sanitized HAR entries to retain.
             defer_bodies: Wait for drain before reading completed response bodies.
         """
         self.session = session
@@ -139,8 +138,8 @@ class NetworkCapture:
             output_stream: Destination for the capture prompt. Omit to use standard error.
 
         Returns:
-            The recorder's Discovery. Its entries list contains sanitized HTTP
-            Archive (HAR) entries and is empty if no traffic was retained.
+            The recorder's Discovery. Its entries list contains the sanitized
+            HTTP Archive (HAR) entries and is empty if none were kept.
             Its endpoints mapping uses (origin, path, HTTP method, operation
             name) tuples of strings as keys. The operation name is empty if no
             GraphQL operation was identified. Each value contains an observation
@@ -283,7 +282,7 @@ class NetworkCapture:
 
         Args:
             identifier: Request ID still present in the pending queue.
-            response: Redirect response metadata. Missing status becomes 0 and missing media type becomes None.
+            response: Redirect response supplying its status and media type.
         """
         previous = self.pending.pop(identifier)
         self.pending_bytes -= previous.pop("_bytes", 0)
@@ -325,9 +324,7 @@ class NetworkCapture:
             self.reading_finished = False
 
     def _record_finished(self, identifier: str, ended: float, failed: bool) -> None:
-        """Release pending storage and record the finished request with any response fields.
-
-        Skip unknown request IDs. Failed loads retain available metadata and count as capture failures.
+        """Record the finished request and available response fields and release pending storage.
 
         Args:
             identifier: Request ID from the completion event.

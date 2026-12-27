@@ -109,7 +109,7 @@ poetry run website-client generate --manifest ./captures/walk/normalized.json \
   --service "$api_id" --name site-client --output ./clients/site-client
 ```
 
-**Inferred REST service.** Open the `openapi-inferred-*.json` file in `captures/walk/` whose `servers` address matches the selected service. Compare its methods, paths, inputs and response shapes with the captured HTTP request/response pairs in `capture.har`. Decide whether the observed coverage is enough for your operation. If you accept the inferred definition, enter its service ID and pass `--allow-inferred`.
+**Inferred REST service.** Open the `openapi-inferred-*.json` file in `captures/walk/` whose `servers` address matches the selected service. Compare its methods, paths, inputs and response shapes with the captured HTTP request/response pairs in `captures/walk/capture.har`. Decide whether the observed coverage is enough for your operation. If you accept the inferred definition, enter its service ID and pass `--allow-inferred`.
 
 ```sh
 printf 'API ID for the reviewed inferred service: '

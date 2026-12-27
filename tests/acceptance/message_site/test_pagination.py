@@ -6,7 +6,6 @@ import os
 import ssl
 import subprocess
 from hashlib import sha256
-from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
@@ -200,39 +199,22 @@ def save_consumer_proof(path, interface, expected_records, actual_pages, request
     path.write_text("\n".join(lines) + "\n")
 
 
-def assert_pagination_capture(project: Path) -> None:
-    """Check the sanitized HAR entries for the first page and the continuation request.
-
-    Args:
-        project: Generated project directory containing the capture.har file.
-    """
-    # Keep only requests to the collection and check their argument order.
+def assert_pagination_capture(project):
+    """Check the sanitized HAR entries for the first page and the continuation request."""
     capture = json.loads((project / "capture.har").read_text())
     entries = [entry for entry in capture["log"]["entries"] if urlsplit(entry["request"]["url"]).path == "/messages"]
     assert len(entries) == 2, "Capture lost a browser pagination request/response pair."
-    query_names_by_request = [{item["name"] for item in entry["request"]["queryString"]} for entry in entries]
-    assert query_names_by_request == [set(), {"cursor"}], "Only the second captured request must have a cursor argument."
-
-    # Verify both page bodies before inspecting the continuation values.
-    page_bodies = []
+    assert [{item["name"] for item in entry["request"]["queryString"]} for entry in entries] == [set(), {"cursor"}]
     for entry in entries:
-        assert entry["request"]["method"] == "GET", "Each captured page request must use GET."
-        assert entry["response"]["status"] == HTTPStatus.OK, "Each page response must retain HTTP 200."
-        assert entry["response"]["content"]["mimeType"] == "application/json", "Both page responses must identify their content as JSON."
+        assert entry["request"]["method"] == "GET"
+        assert entry["response"]["status"] == 200
+        assert entry["response"]["content"]["mimeType"] == "application/json"
         body = json.loads(entry["response"]["content"]["text"])
-        assert isinstance(body, dict), "Each page response body must be a JSON object."
-        page_bodies.append(body)
-        items = body.get("items")
-        has_page_items = isinstance(items, list) and bool(items)
-        assert has_page_items, "Each response must retain a nonempty items list."
-        first_item = items[0]
-        sender = first_item.get("sender") if isinstance(first_item, dict) else None
-        assert isinstance(sender, dict), "Each first page item must retain its sender object."
-        sender_fields = set(sender)
-        assert sender_fields == {"name", "address"}, "The first item must retain the nested sender fields."
-    first_body, last_body = page_bodies
-    assert isinstance(first_body["next_cursor"], str), "The first page must supply a string cursor."
-    assert last_body["next_cursor"] is None, "The last page must have no continuation cursor."
+        assert isinstance(body["items"], list) and body["items"]
+        assert set(body["items"][0]["sender"]) == {"name", "address"}
+    first_body, last_body = [json.loads(entry["response"]["content"]["text"]) for entry in entries]
+    assert isinstance(first_body["next_cursor"], str)
+    assert last_body["next_cursor"] is None
 
 
 def assert_pagination_inference(project):

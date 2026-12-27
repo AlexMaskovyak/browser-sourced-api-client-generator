@@ -117,9 +117,9 @@ Identical saved manifests and generator versions must produce identical output.
 
 ## Pair browser events during capture
 
-The browser includes a request ID in its network events. `NetworkCapture` uses it to pair requests, response metadata and completion events in memory. It limits pending requests and bytes. A failed body read keeps the endpoint metadata and counts the gap. Controlled exploration can defer body reads until the browser has delivered its queued events.
+`NetworkCapture` uses the browser request ID to pair requests, response metadata and completion events in memory. It limits pending requests and bytes. A failed body read keeps the endpoint metadata and counts the gap. Controlled exploration can defer body reads until the browser has delivered its queued events.
 
-During sign-in, `LoginCapture` admits eligible same-origin GET requests. If a redirect reuses an ID for an excluded request, the listener discards its pending entry before a response can attach to it. At confirmation, it sends sanitized HAR entries for eligible GETs with successful JSON object responses to offline inference. If inference yields no operations, generation keeps the login client.
+During sign-in, `LoginCapture` admits eligible same-origin GET requests. If a redirect reuses an ID for an excluded request, the listener discards its pending entry before a response can attach to it. At confirmation, it passes sanitized, successful JSON object responses to offline inference. Without an eligible request and response, generation keeps the login client.
 
 ## One captured JSON read
 

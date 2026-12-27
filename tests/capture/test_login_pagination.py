@@ -46,7 +46,7 @@ def test_missing_list_or_string_continuation_yields_no_collection(body: dict[str
 
     selected = collection_target(entries)
 
-    assert selected is None, "Pagination must skip a response without a list and a string cursor."
+    assert selected is None
 
 
 def test_two_collection_candidates_are_ambiguous() -> None:
@@ -55,7 +55,7 @@ def test_two_collection_candidates_are_ambiguous() -> None:
 
     selected = collection_target(entries)
 
-    assert selected is None, "Pagination must skip two competing collection URLs."
+    assert selected is None
 
 
 def test_sanitized_list_and_continuation_select_the_observed_collection() -> None:
@@ -64,7 +64,7 @@ def test_sanitized_list_and_continuation_select_the_observed_collection() -> Non
 
     selected = collection_target(entries)
 
-    assert selected == "https://example.test/messages", "Pagination must select the sole matching collection URL."
+    assert selected == "https://example.test/messages"
 
 
 def continuation_request() -> Mock:
@@ -276,7 +276,7 @@ def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch
     follow_next(session, capture)
 
     connection.call.assert_any_call("Fetch.failRequest", {"requestId": "write", "errorReason": "BlockedByClient"})
-    assert capture.discovery.entries == original_entries, "Blocking the write must preserve the previously captured reads."
+    assert capture.discovery.entries == original_entries
     context.unroute.assert_not_called()
 
 
@@ -344,5 +344,5 @@ def test_socket_observed_during_preparation_prevents_click(event_stage: Literal[
 
     listener.follow_next()
 
-    assert listener.channel_seen is True, "The listener must record that a socket appeared during setup."
+    assert listener.channel_seen is True
     selected.click.assert_not_called()

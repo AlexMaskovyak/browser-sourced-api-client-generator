@@ -22,7 +22,7 @@ def test_redirect_cannot_attach_cross_origin_response_to_allowed_request() -> No
 
     _complete_request(capture)
 
-    assert capture.capture.discovery.entries == [], "The excluded redirect must leave no HAR entry behind."
+    assert capture.capture.discovery.entries == []
     connection.call.assert_not_called()
 
 
