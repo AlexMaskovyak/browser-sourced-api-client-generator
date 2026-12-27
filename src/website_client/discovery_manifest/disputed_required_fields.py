@@ -76,7 +76,16 @@ MAP_CHILDREN = {
 EXTENSIBLE_MAPS = frozenset({"paths", "responses", "callback"})
 REFERENCE_CONTEXTS = frozenset({"parameter", "request_body", "response", "callback"})
 FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}")
-_Name = TypeVar("_Name", str, tuple[str, str])
+
+
+class ParameterIdentity(NamedTuple):
+    """Identify an inline parameter by its request location and comparison name."""
+
+    location: str
+    name: str
+
+
+_Name = TypeVar("_Name", str, ParameterIdentity)
 
 
 class _SchemaDialects(NamedTuple):
@@ -181,7 +190,7 @@ def _parameter_differences(existing: list[object], candidate: list[object], *, d
         yield from _differences(existing_parameters[identity], candidate_parameters[identity], dialects=dialects, context="parameter")
 
 
-def _named_parameters(parameters: list[object]) -> Iterator[tuple[tuple[str, str], object]]:
+def _named_parameters(parameters: list[object]) -> Iterator[tuple[ParameterIdentity, object]]:
     """Yield inline declarations keyed by location and name, folding header case only.
 
     Args:
@@ -198,7 +207,8 @@ def _named_parameters(parameters: list[object]) -> Iterator[tuple[tuple[str, str
         if not has_identity:
             continue
         normalized = _header_name(name) if location == "header" else name
-        yield (location, normalized), parameter
+        identity = ParameterIdentity(location=location, name=normalized)
+        yield identity, parameter
 
 
 def _header_differences(existing: Mapping[object, object], candidate: Mapping[object, object], *, dialects: _SchemaDialects) -> Iterator[str]:
