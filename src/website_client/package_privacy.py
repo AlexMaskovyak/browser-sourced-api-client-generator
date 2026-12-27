@@ -188,7 +188,8 @@ def check_link_value(value: JSONValue, field: str = "") -> None:
     # Runtime expressions refer to a future exchange and contain no recorded value.
     if isinstance(value, str):
         runtime_expression = re.fullmatch(r"\$(?:request|response)\.(?:body(?:#/\S*)?|(?:header|query|path)\.[\w.-]+)", value)
-        if runtime_expression and not private_text(value):
+        safe_expression = runtime_expression is not None and not private_text(value)
+        if safe_expression:
             return
     if private_field(field):
         raise BrowserError("Remove private request values from OpenAPI links before generation.")
@@ -446,7 +447,8 @@ class PackageValues(Visitor):
         # Record uses as well as defaults because a variable can feed several arguments.
         if isinstance(node, VariableNode):
             is_use = not isinstance(parent, VariableDefinitionNode)
-            if is_use and not pagination_input(parent):
+            non_page_use = is_use and not pagination_input(parent)
+            if non_page_use:
                 self.non_page_variables.add(node.name.value)
             return None
         if node.kind in {"int_value", "float_value"}:
@@ -483,17 +485,6 @@ class PackageValues(Visitor):
             self.numeric_defaults.add(parent.variable.name.value)
 
 
-def enclosing_directive(ancestors: list[Parent]) -> str | None:
-    """Return the nearest directive name or None outside a directive.
-
-    Args:
-        ancestors: Visitor ancestors from the root through the containing argument list.
-    """
-    directives = (ancestor for ancestor in reversed(ancestors) if isinstance(ancestor, DirectiveNode))
-    nearest = next(directives, None)
-    return nearest.name.value if nearest else None
-
-
 def pagination_input(parent: Parent | None) -> bool:
     """Return whether an integer belongs to a page argument or a declared Int default.
 
@@ -511,3 +502,14 @@ def pagination_input(parent: Parent | None) -> bool:
     else:
         return False
     return name in {"limit", "offset", "first", "last", "page", "pageSize"}
+
+
+def enclosing_directive(ancestors: list[Parent]) -> str | None:
+    """Return the nearest directive name or None outside a directive.
+
+    Args:
+        ancestors: Visitor ancestors from the root through the containing argument list.
+    """
+    directives = (ancestor for ancestor in reversed(ancestors) if isinstance(ancestor, DirectiveNode))
+    nearest = next(directives, None)
+    return nearest.name.value if nearest else None

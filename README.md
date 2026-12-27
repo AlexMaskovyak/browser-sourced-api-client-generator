@@ -415,9 +415,11 @@ guide](docs/discovery-pipeline.md).
 
 ### Prepare definitions for packaging
 
-Remove private records and credentials from your inputs. Generation omits OpenAPI examples, contact details and most vendor extensions. It replaces documentation that looks like credentials or account data and rejects suspect defaults or constraints that could change a request. The report hashes the original input. Review the generated project before sharing it. Text checks cannot identify every private value in ordinary prose.
+Remove credentials and private records before you generate a client. The generator omits OpenAPI examples, contact details and most vendor extensions. It replaces descriptions that appear to contain credentials or account data. Review the generated project before sharing it because text checks cannot identify every private value.
 
-Use GraphQL variables for string and numeric record values. Generation rejects embedded strings and most numeric literals, including in defaults. Numeric pagination arguments such as `limit` and `offset` remain supported. Remove private schema defaults before generating a package.
+If generation rejects an OpenAPI pattern, default or link, remove the embedded data from the source and try again. The generator stops when deleting the value could change a request. The generation report identifies the original input by its hash.
+
+For GraphQL, pass record values through variables, as in the [operation example](#generate-from-graphql-operations). Remove embedded strings and numeric record defaults from the schema and operations. Integer pagination settings such as `limit` and `offset` remain supported. With a schema, generation also checks the argument type.
 
 ### Generate directly from OpenAPI
 

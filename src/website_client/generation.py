@@ -414,7 +414,15 @@ def add_browser_login(project: GeneratedProject, website: str | None, name: str)
     readme.write_text(instructions + "\n" + endpoint_guide)
 
 
-def validated_graphql_operations(schema: GraphQLSchema, operations_path: Path) -> tuple[DocumentNode, list[OperationDefinitionNode]]:
+@dataclass(frozen=True)
+class ValidatedOperations:
+    """A checked document and its named queries and mutations in source order."""
+
+    document: DocumentNode
+    operations: list[OperationDefinitionNode]
+
+
+def validated_graphql_operations(schema: GraphQLSchema, operations_path: Path) -> ValidatedOperations:
     """Return a validated document with its named queries and mutations in source order.
 
     Args:
@@ -438,7 +446,7 @@ def validated_graphql_operations(schema: GraphQLSchema, operations_path: Path) -
         cannot_generate = not selected or any(unsupported_operations)
         if cannot_generate:
             raise ValueError()
-        return document, selected
+        return ValidatedOperations(document=document, operations=selected)
     except Exception:
         raise BrowserError("GraphQL operations must be named, valid against the schema, " "and queries or mutations.") from None
 
@@ -511,13 +519,13 @@ def generate_graphql_project(stage: Path, name: str, package: str, source: str, 
     normalized_schema = graphql_schema(source)
     schema_sdl = package_schema(normalized_schema)
     schema = build_schema(schema_sdl)
-    document, selected = validated_graphql_operations(schema, operations_path)
-    check_operation_values(document, schema=schema)
+    validated = validated_graphql_operations(schema, operations_path)
+    check_operation_values(validated.document, schema=schema)
 
     # Only validated public inputs can reach the backend and the published copies.
     project = stage / "project"
     project.mkdir()
-    configuration_path = write_graphql_configuration(stage, project, package, schema_sdl, document)
+    configuration_path = write_graphql_configuration(stage, project, package, schema_sdl, validated.document)
     run_generator(
         "ariadne_codegen",
         ["--config", str(configuration_path)],
@@ -525,13 +533,13 @@ def generate_graphql_project(stage: Path, name: str, package: str, source: str, 
     )
 
     # Attach documentation only to methods emitted for the selected operations.
-    operations = graphql_operation_metadata(selected)
+    operations = graphql_operation_metadata(validated.operations)
     from .schema_session_generation import document_sdk_methods
 
-    document_sdk_methods(project / package / "client.py", selected, operations)
+    document_sdk_methods(project / package / "client.py", validated.operations, operations)
     (project / "pyproject.toml").write_text(render_template("graphql_pyproject.toml.tmpl", name=name, package=package))
     (project / "schema.graphql").write_text(schema_sdl)
-    (project / "operations.graphql").write_text(print_ast(document) + "\n")
+    (project / "operations.graphql").write_text(print_ast(validated.document) + "\n")
     return GeneratedProject(project, package, operations, "ariadne-codegen")
 
 
