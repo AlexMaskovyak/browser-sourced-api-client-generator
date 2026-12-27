@@ -345,10 +345,11 @@ def test_capture_transport_and_api_selection_exchange_records(tmp_path: Path) ->
 
 def test_legacy_services_round_trip_without_inventing_counts() -> None:
     """Services from before exchange inventories retain their exact serialized fields."""
+    # Older files omit the list entirely, so preserve that distinction from zero.
     legacy = example_manifest()
-
     restored = Manifest.from_dict(legacy)
 
+    # Check both the Python count and the serialized record.
     (service,) = restored.services
     assert service.observation_count is None, f"Expected an unknown count, got {service.observation_count}"
     assert restored.to_dict() == legacy, "Reading a legacy manifest must not add an inventory"
@@ -356,23 +357,27 @@ def test_legacy_services_round_trip_without_inventing_counts() -> None:
 
 def test_exchange_ids_and_har_references_round_trip() -> None:
     """Reading and saving a valid exchange preserves its ID and HAR source."""
+    # A source must survive the JSON boundary with its original exchange.
     manifest = _manifest_with_har()
     (service,) = manifest["services"]
     service["exchanges"] = [{"id": "a" * 64, "sourceArtifacts": ["har"]}]
 
+    # Compare every saved field, including the HAR reference.
     restored = Manifest.from_dict(manifest)
-
-    assert restored.to_dict() == manifest, "Saving and reading a service must preserve its HAR references"
+    serialized = restored.to_dict()
+    assert serialized == manifest, "Saving and reading a service must preserve its HAR references"
 
 
 def _manifest_with_har() -> ManifestJSON:
     """Return a valid manifest whose schema and capture use the IDs referenced by the validation cases."""
+    # Use short IDs to make broken references obvious in each test case.
     manifest = example_manifest()
     (schema,) = manifest["artifacts"]
     (service,) = manifest["services"]
     schema["id"] = "schema"
     service["schemaArtifact"] = schema["id"]
 
+    # The capture is the only valid source for an exchange.
     har = Artifact.create("source.har", "har", "{}", "captured")
     har_document = har.to_dict()
     har_document["id"] = "har"
@@ -381,25 +386,34 @@ def _manifest_with_har() -> ManifestJSON:
 
 
 @pytest.mark.parametrize(
-    "invalid_exchanges",
+    ("invalid_exchanges", "expected_error"),
     [
-        pytest.param([{"id": "a" * 64, "sourceArtifacts": ["har"]}] * 2, id="duplicate-exchange"),
-        pytest.param([{"id": "invalid", "sourceArtifacts": ["har"]}], id="invalid-digest"),
-        pytest.param([{"id": "a" * 64, "sourceArtifacts": []}], id="empty-sources"),
-        pytest.param([{"id": "a" * 64, "sourceArtifacts": ["har", "har"]}], id="duplicate-source"),
-        pytest.param([{"id": "a" * 64, "sourceArtifacts": ["missing"]}], id="missing-source"),
-        pytest.param([{"id": "a" * 64, "sourceArtifacts": ["schema"]}], id="non-har-source"),
+        pytest.param([{"id": "a" * 64, "sourceArtifacts": ["har"]}] * 2, "Duplicate exchange ID", id="duplicate-exchange"),
+        pytest.param([{"id": "invalid", "sourceArtifacts": ["har"]}], "Invalid discovery manifest", id="invalid-digest"),
+        pytest.param([{"id": "a" * 64, "sourceArtifacts": []}], "Invalid discovery manifest", id="empty-sources"),
+        pytest.param([{"id": "a" * 64, "sourceArtifacts": ["har", "har"]}], "Invalid discovery manifest", id="duplicate-source"),
+        pytest.param([{"id": "a" * 64, "sourceArtifacts": ["missing"]}], "existing HAR", id="missing-source"),
+        pytest.param([{"id": "a" * 64, "sourceArtifacts": ["schema"]}], "existing HAR", id="non-har-source"),
+        pytest.param([{"id": "a" * 64, "sourceArtifacts": ["har", "schema"]}], "existing HAR", id="mixed-source-kinds"),
+        pytest.param(
+            [{"id": "a" * 64, "sourceArtifacts": ["har"]}, {"id": "b" * 64, "sourceArtifacts": ["missing"]}],
+            "existing HAR",
+            id="missing-source-after-valid-exchange",
+        ),
     ],
 )
-def test_invalid_exchange_ids_and_har_references_are_rejected(invalid_exchanges: list[ExchangeJSON]) -> None:
-    """Require manifest validation to reject malformed exchanges and invalid source references.
+def test_invalid_exchange_ids_and_har_references_are_rejected(invalid_exchanges: list[ExchangeJSON], expected_error: str) -> None:
+    """Verify the reader rejects each invalid inventory for the intended reason.
 
     Args:
-        invalid_exchanges: Invalid service observations referencing the fixture IDs.
+        invalid_exchanges: Malformed exchanges or source references in an otherwise valid service.
+        expected_error: Diagnostic fragment identifying the violated constraint.
     """
+    # Change only the exchange list to isolate the failure.
     manifest = _manifest_with_har()
     (service,) = manifest["services"]
     service["exchanges"] = invalid_exchanges
 
-    with pytest.raises(BrowserError):
+    # A different validation failure would obscure a missed source check.
+    with pytest.raises(BrowserError, match=expected_error):
         Manifest.from_dict(manifest)

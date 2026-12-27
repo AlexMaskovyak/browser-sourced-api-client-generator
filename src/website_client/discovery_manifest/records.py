@@ -359,6 +359,7 @@ class Service(Record[ServiceJSON]):
     @property
     def observation_count(self) -> int | None:
         """Return the number of distinct exchanges, or None if the manifest omitted the list."""
+        # Missing evidence cannot establish a zero count.
         if self.exchanges is None:
             return None
         return len(self.exchanges)
@@ -420,12 +421,17 @@ class Service(Record[ServiceJSON]):
 
     def __post_init__(self) -> None:
         """Reject duplicate exchange IDs or an endpoint outside the canonical HTTPS format."""
+        # Validate the record types before inspecting individual exchange IDs.
         Record.__post_init__(self)
         exchanges = self.exchanges or ()
         distinct_ids = {exchange.id for exchange in exchanges}
-        if len(distinct_ids) != len(exchanges):
+        has_duplicate_ids = len(distinct_ids) != len(exchanges)
+        if has_duplicate_ids:
             raise BrowserError("Duplicate exchange ID within a service.")
-        if endpoint_url(self.endpoint) != self.endpoint:
+
+        # Merges rely on the endpoint already having its canonical spelling.
+        canonical_endpoint = endpoint_url(self.endpoint)
+        if canonical_endpoint != self.endpoint:
             raise BrowserError("Service endpoint must be canonical HTTPS.")
 
 
