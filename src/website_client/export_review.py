@@ -309,6 +309,15 @@ class _Section(StrEnum):
     COMPONENTS = "components"
     SCHEMA_NAMES = "schema names"
     COMPONENT_NAMES = "component names"
+    PATHS = "paths"
+    PATH_ITEM_NAMES = "reusable path items"
+    PATH_ITEM = "path item"
+    OPERATION = "operation"
+    RESPONSES = "operation responses"
+    RESPONSE_NAMES = "reusable responses"
+    RESPONSE = "response"
+    CALLBACK_NAMES = "named callbacks"
+    CALLBACK = "callback expressions"
     SECURITY = "security requirement"
     SCHEMA = "schema"
     OTHER = "other"
@@ -349,11 +358,23 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
     # The role of a declaration never depends on its spelling, even for a name like properties.
     if key not in public_text:
         return False
-    if section in {_Section.SCHEMA_NAMES, _Section.COMPONENT_NAMES}:
-        if not isinstance(member, dict):
+    declaration_maps = {
+        _Section.SCHEMA_NAMES: _Section.SCHEMA,
+        _Section.COMPONENT_NAMES: _Section.OTHER,
+        _Section.PATHS: _Section.PATH_ITEM,
+        _Section.PATH_ITEM_NAMES: _Section.PATH_ITEM,
+        _Section.RESPONSES: _Section.RESPONSE,
+        _Section.RESPONSE_NAMES: _Section.RESPONSE,
+        _Section.CALLBACK_NAMES: _Section.CALLBACK,
+        _Section.CALLBACK: _Section.PATH_ITEM,
+    }
+    if section in declaration_maps:
+        # Paths, operation responses and callback expressions can also contain extensions.
+        permits_extensions = section in {_Section.PATHS, _Section.RESPONSES, _Section.CALLBACK}
+        extension = permits_extensions and key.casefold().startswith("x-")
+        if extension or not isinstance(member, dict):
             return False
-        declaration = _Section.SCHEMA if section is _Section.SCHEMA_NAMES else _Section.OTHER
-        return _public_openapi(member, public_text, section=declaration)
+        return _public_openapi(member, public_text, section=declaration_maps[section])
 
     # A security requirement maps a scheme name to scopes, never to a key value.
     if section is _Section.SECURITY:
@@ -456,15 +477,37 @@ def _member_section(parent: _Section, key: str) -> _Section:
         parent: Section holding the keyword, never a map of declaration names.
         key: Supported document or schema keyword.
     """
-    # Only the root components object introduces reusable declarations.
-    starts_components = parent is _Section.DOCUMENT and key == "components"
-    if starts_components:
-        return _Section.COMPONENTS
+    # Give each map its declared value type before reading any caller-chosen name.
+    if parent is _Section.DOCUMENT:
+        root_sections = {"paths": _Section.PATHS, "components": _Section.COMPONENTS, "webhooks": _Section.PATH_ITEM_NAMES}
+        if key in root_sections:
+            return root_sections[key]
     if parent is _Section.COMPONENTS:
-        if key == "schemas":
-            return _Section.SCHEMA_NAMES
-        if key in {"parameters", "headers", "securitySchemes"}:
-            return _Section.COMPONENT_NAMES
+        component_sections = {
+            "schemas": _Section.SCHEMA_NAMES,
+            "responses": _Section.RESPONSE_NAMES,
+            "callbacks": _Section.CALLBACK_NAMES,
+            "pathItems": _Section.PATH_ITEM_NAMES,
+            "requestBodies": _Section.COMPONENT_NAMES,
+            "parameters": _Section.COMPONENT_NAMES,
+            "headers": _Section.COMPONENT_NAMES,
+            "securitySchemes": _Section.COMPONENT_NAMES,
+        }
+        return component_sections.get(key, _Section.OTHER)
+
+    # Inline maps have the same child definitions as their reusable counterparts.
+    operation_methods = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+    is_operation = parent is _Section.PATH_ITEM and key in operation_methods
+    if is_operation:
+        return _Section.OPERATION
+    if parent is _Section.OPERATION:
+        if key == "responses":
+            return _Section.RESPONSES
+        if key == "callbacks":
+            return _Section.CALLBACK_NAMES
+    is_header_map = parent is _Section.RESPONSE and key == "headers"
+    if is_header_map:
+        return _Section.COMPONENT_NAMES
 
     # Root and operation security requirements refer to named schemes.
     if key == "security":

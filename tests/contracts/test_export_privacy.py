@@ -598,3 +598,69 @@ def test_empty_security_requirement_can_reference_an_api_key() -> None:
     result = review_export("manifest.json", candidate, public_text=vocabulary)
 
     assert result.approved, "An empty security requirement was mistaken for a supplied API key"
+
+
+@pytest.mark.parametrize(
+    ("section", "declarations", "expected"),
+    [
+        ("paths", {"/user": {}}, True),
+        ("paths", {"/items": {"get": {"responses": {"default": {"description": "Public"}}}}}, True),
+        ("components", {"responses": {"user": {"description": "Public", "headers": {"X-API-Key": {"schema": {"type": "string"}}}}}}, True),
+        ("components", {"requestBodies": {"default": {"content": {"application/json": {"schema": {"type": "string"}}}}}}, True),
+        ("components", {"callbacks": {"user": {"{$request.body#/user}": {}}}}, True),
+        ("components", {"pathItems": {"user": {}}}, True),
+        ("components", {"headers": {"X-API-Key": {"schema": {"type": "string", "default": "Public"}}}}, False),
+        ("components", {"responses": {"headers": {"description": "Public", "x-extra": {}}}}, False),
+        ("paths", {"/user": {"get": {"responses": {"x-extra": {"description": "Public"}}}}}, False),
+        ("paths", {"x-extra": {}}, False),
+    ],
+)
+def test_public_names_are_reviewed_in_their_declaration_context(section: str, declarations: dict[str, object], expected: bool) -> None:
+    """Review names as declarations only in supported OpenAPI maps.
+
+    Args:
+        section: Root paths or components member.
+        declarations: Synthetic declarations with independently trusted vocabulary.
+        expected: Whether the declaration has only public names and supported values.
+    """
+    # Trust the spelling of every test word to isolate its role in the definition.
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "components",
+            "/user",
+            "/items",
+            "get",
+            "responses",
+            "default",
+            "description",
+            "Public",
+            "user",
+            "headers",
+            "X-API-Key",
+            "schema",
+            "type",
+            "string",
+            "requestBodies",
+            "content",
+            "application/json",
+            "callbacks",
+            "{$request.body#/user}",
+            "pathItems",
+            "x-extra",
+        }
+    )
+    definition = {"openapi": "3.1.0", "info": {"title": "Inventory", "version": "1"}, "paths": {}, section: declarations}
+    candidate = _definition_bytes(definition)
+
+    decision = review_export("manifest.json", candidate, public_text=vocabulary)
+
+    assert decision.approved is expected, "The review confused a declaration name with data inside its definition"
