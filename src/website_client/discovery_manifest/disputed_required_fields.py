@@ -7,9 +7,27 @@ from ..browser import BrowserError
 from ..definitions import openapi_document
 from .records import Artifact, Kind
 
-# Keys in these maps are chosen by the author, even when they resemble schema keywords.
-NAMED_MAPS = {"properties", "patternProperties", "schemas", "$defs", "definitions", "responses", "content", "headers", "dependentSchemas"}
-SAMPLE_KEYS = {"example", "examples", "default", "enum", "const"}
+# A schema map contains user-defined names. A schema keyword contains schemas directly.
+SCHEMA_MAPS = frozenset({"properties", "patternProperties", "schemas", "$defs", "definitions", "dependentSchemas"})
+SCHEMA_KEYWORDS = frozenset(
+    {
+        "schema",
+        "items",
+        "prefixItems",
+        "allOf",
+        "anyOf",
+        "oneOf",
+        "not",
+        "if",
+        "then",
+        "else",
+        "additionalProperties",
+        "contains",
+        "propertyNames",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+    }
+)
 FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}")
 
 
@@ -42,60 +60,85 @@ def disputed_fields(existing: Artifact, candidate: Artifact) -> tuple[str, ...]:
     return tuple(sorted(distinct_fields))
 
 
-def _differences(existing: object, candidate: object, *, named_map: bool = False) -> Iterator[str]:
+def _differences(existing: object, candidate: object, *, context: str = "document") -> Iterator[str]:
     """Yield disputed field names at matching locations, skipping sample data.
 
     Args:
         existing: Node in the selected OpenAPI definition.
         candidate: Node at the same location in the competing definition.
-        named_map: Treat keys as user-defined names instead of keywords, default false.
+        context: OpenAPI container or schema location, starting at the document root by default.
     """
     # Only matching locations can establish a disagreement.
     paired_lists = isinstance(existing, list) and isinstance(candidate, list)
     if paired_lists:
         for existing_item, candidate_item in zip(existing, candidate):
-            yield from _differences(existing_item, candidate_item)
+            yield from _differences(existing_item, candidate_item, context=context)
         return
     paired_mappings = isinstance(existing, dict) and isinstance(candidate, dict)
     if not paired_mappings:
         return
 
-    # A property called default or example is a schema, unlike the corresponding keyword.
-    if not named_map:
+    # Compare requirements only inside actual schema locations, never in example data.
+    if context == "schema":
         yield from _disputed_properties(existing, candidate)
     shared_keys = existing.keys() & candidate.keys()
-    comparable_keys = (key for key in shared_keys if named_map or _is_schema_key(key))
-    for key in comparable_keys:
-        child_is_map = not named_map and key in NAMED_MAPS
-        yield from _differences(existing[key], candidate[key], named_map=child_is_map)
+    for key in shared_keys:
+        child_context = _child_context(context, key)
+        if child_context is not None:
+            yield from _differences(existing[key], candidate[key], context=child_context)
 
 
-def _disputed_properties(existing: dict[str, object], candidate: dict[str, object]) -> Iterator[str]:
-    """Yield safe field names required by exactly one of two object schemas.
+def _child_context(
+    context: str,
+    key: object,
+    *,
+    schema_maps: frozenset[str] = SCHEMA_MAPS,
+    schema_keywords: frozenset[str] = SCHEMA_KEYWORDS,
+) -> str | None:
+    """Return the next comparison context or None for sample data, extensions and unrelated keywords.
 
     Args:
-        existing: Original schema, possibly without declared properties.
-        candidate: Competing schema at the same location.
+        context: Parent OpenAPI container, schema or map of named schemas.
+        key: Child key from either JSON or YAML.
+        schema_maps: Keywords introducing named schemas, default SCHEMA_MAPS.
+        schema_keywords: Keywords containing schemas or schema arrays, default SCHEMA_KEYWORDS.
     """
-    # Explicit object schemas can require fields without defining their types.
-    both_objects = _is_object_schema(existing) and _is_object_schema(candidate)
-    if not both_objects:
-        return
+    # Property names are data model identifiers even when they resemble reserved keywords.
+    if context == "schema_map":
+        return "schema"
+    if not isinstance(key, str):
+        return None
+    if key.startswith("x-"):
+        return None
 
-    # Restrict diagnostics to field names, never sample values.
+    # A default response contains a response definition. A schema default contains a sample.
+    if key == "default":
+        return "response" if context == "responses" else None
+    if key in {"example", "examples", "enum", "const"}:
+        return None
+    if key in schema_maps:
+        return "schema_map"
+    if key in schema_keywords:
+        return "schema"
+    if context == "schema":
+        return None
+    return key
+
+
+def _disputed_properties(existing: dict[str, object], candidate: dict[str, object], *, field_name: re.Pattern[str] = FIELD_NAME) -> Iterator[str]:
+    """Yield safe field names required by exactly one of two schemas, even without properties.
+
+    Args:
+        existing: Original schema at a known schema location.
+        candidate: Competing schema at the same location.
+        field_name: Allowed diagnostic name pattern, default FIELD_NAME.
+    """
+    # JSON Schema permits a required list without type or property declarations.
     existing_required = _required_names(existing)
     candidate_required = _required_names(candidate)
     disputed = existing_required ^ candidate_required
-    yield from (name for name in disputed if FIELD_NAME.fullmatch(name))
-
-
-def _is_object_schema(node: dict[str, object]) -> bool:
-    """Return whether a definition node describes an object with or without property declarations.
-
-    Args:
-        node: OpenAPI mapping outside examples and user-defined name maps.
-    """
-    return node.get("type") == "object" or isinstance(node.get("properties"), dict)
+    safe_names = (name for name in disputed if field_name.fullmatch(name))
+    yield from safe_names
 
 
 def _required_names(schema: dict[str, object]) -> set[str]:
@@ -109,14 +152,3 @@ def _required_names(schema: dict[str, object]) -> set[str]:
     if not isinstance(names, list):
         return set()
     return {name for name in names if isinstance(name, str)}
-
-
-def _is_schema_key(key: object) -> bool:
-    """Return whether to compare the child instead of treating it as data or an extension.
-
-    Args:
-        key: Shared mapping key from a JSON or YAML definition.
-    """
-    # Vendor extensions can carry arbitrary example data.
-    standard_key = isinstance(key, str) and not key.startswith("x-")
-    return standard_key and key not in SAMPLE_KEYS

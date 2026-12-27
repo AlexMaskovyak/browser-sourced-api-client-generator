@@ -330,6 +330,7 @@ def test_form_inventory_is_retained_without_fabricating_a_callable_contract() ->
 
 def test_conflicting_requirements_identify_only_disputed_fields() -> None:
     """Competing published schemas identify the changed requirement without printing examples."""
+    # Change one requirement while keeping the existing route and response.
     original = openapi_manifest()
     (original_schema,) = original.artifacts
     (original_service,) = original.services
@@ -340,6 +341,7 @@ def test_conflicting_requirements_identify_only_disputed_fields() -> None:
     response_schema["required"] = ["id"]
     response_schema["example"] = {"name": "private-sample"}
 
+    # Compare the YAML revision against the original JSON in both orders.
     yaml_definition = yaml.safe_dump(definition)
     revised_schema = Artifact.create("other.yaml", "openapi", yaml_definition, "external")
     revised_service = replace(original_service, schema_artifact=revised_schema.id)
@@ -353,16 +355,16 @@ def test_conflicting_requirements_identify_only_disputed_fields() -> None:
         assert "private-sample" not in message, "The conflict diagnostic must omit example values"
 
 
-@pytest.mark.parametrize("nested", [False, True], ids=["required-only", "property-named-default"])
-def test_schema_disputes_ignore_examples_and_preserve_required_names(nested: bool) -> None:
+@pytest.mark.parametrize("property_name", [None, "default", "x-label"], ids=["required-only", "property-named-default", "extension-like-property"])
+def test_schema_disputes_ignore_examples_and_preserve_required_names(property_name: str | None) -> None:
     """Report only genuine schema requirements in both merge orders.
 
     Args:
-        nested: Wrap the object under a property called default when true.
+        property_name: Name of the containing property, or None for a bare required list.
     """
     # Give the examples their own conflicting requirements to detect accidental traversal.
-    first = _required_field_manifest("id", "firstExample", nested)
-    second = _required_field_manifest("name", "secondExample", nested)
+    first = _required_field_manifest("id", "firstExample", property_name)
+    second = _required_field_manifest("name", "secondExample", property_name)
 
     # Anchor the full list so extra names from the examples fail the test.
     for inputs in ((first, second), (second, first)):
@@ -370,13 +372,13 @@ def test_schema_disputes_ignore_examples_and_preserve_required_names(nested: boo
             merge_manifests(inputs)
 
 
-def _required_field_manifest(required: str, example_field: str, nested: bool) -> Manifest:
+def _required_field_manifest(required: str, example_field: str, property_name: str | None) -> Manifest:
     """Return a validated OpenAPI service with one response requirement and a schema-shaped example.
 
     Args:
         required: Field name required by the real schema.
         example_field: Unrelated field name in the example.
-        nested: Put the requirement under the property named default when true.
+        property_name: Name of the containing property, or None for a bare required list.
     """
     # Reuse the same published route and service so only the schemas compete.
     original = openapi_manifest()
@@ -384,14 +386,17 @@ def _required_field_manifest(required: str, example_field: str, nested: bool) ->
     (service,) = original.services
     definition = json.loads(artifact.content)
     operation = definition["paths"]["/items/{item_id}"]["get"]
-    response = operation["responses"]["200"]
+    responses = operation["responses"]
+    response = responses.pop("200")
+    responses["default"] = response
+    responses["x-preview"] = {"type": "object", "required": [example_field]}
     media = response["content"]["application/json"]
 
     # JSON Schema permits required names without an accompanying properties map.
-    schema = {"type": "object", "required": [required]}
-    if nested:
+    schema = {"required": [required]}
+    if property_name is not None:
         schema["properties"] = {"id": {"type": "string"}, "name": {"type": "string"}}
-        schema = {"type": "object", "properties": {"default": schema}}
+        schema = {"type": "object", "properties": {property_name: schema}}
     schema["example"] = {"type": "object", "properties": {example_field: {}}, "required": [example_field]}
     media["schema"] = schema
 
