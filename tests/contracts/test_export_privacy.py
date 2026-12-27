@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from website_client.discovery_manifest import encoded
+from website_client.discovery_manifest import encoded, sha256
 from website_client.discovery_manifest.records import Artifact, Manifest, Service, Status
 from website_client.export_review import review_export
 from website_client.normalization import normalize_manifest
@@ -18,12 +18,37 @@ def test_ready_service_still_requires_review_of_original_and_derived_documents(l
     Args:
         location: Single document or metadata field that differs from the public control.
     """
+    # Establish permissions independently of either candidate.
+    vocabulary = _inventory_vocabulary()
     public = _api_candidate("List items")
     private = _change_one_location(public, location)
-    vocabulary = frozenset(
+    public_bytes = _manifest_bytes(public)
+    private_bytes = _manifest_bytes(private)
+
+    # Compare the same generation-ready service with one private field changed.
+    control = review_export("manifest.json", public_bytes, public_text=vocabulary)
+    result = review_export("manifest.json", private_bytes, public_text=vocabulary)
+
+    # Confirm that both fixtures reached the intended generation stage.
+    for manifest in (public, private):
+        generation_ready = manifest.services[0].status is Status.READY
+        document_names = {item.name for item in manifest.artifacts}
+        expected_documents = {"inventory.json", "normalized-openapi.json"}
+        assert generation_ready, "Both definitions must permit local generation"
+        assert document_names == expected_documents, "Review must include both original and normalized documents"
+
+    assert control.approved, "Public documentation and field declarations should survive review"
+    assert not result.approved, f"Generation readiness bypassed privacy review of {location}"
+
+
+def _inventory_vocabulary() -> frozenset[str]:
+    """Return vetted terms, notes and the digest of the fixed public inventory capture."""
+    # Pin the known source instead of trusting whatever digest the candidate supplies.
+    return frozenset(
         {
-            *public.normalization.notes,
-            public.source_manifests[0].sha256,
+            "Form inventories and blocked request shapes remain evidence, not manufactured API contracts.",
+            "Readiness means a structurally valid generation input, not live compatibility.",
+            "e4c77c0e56bd07158ef2a12941b01f5270976db31b57611b243c34c4adf204ba",
             "inventory.json",
             "normalized-openapi.json",
             "https://inventory.test/",
@@ -51,15 +76,6 @@ def test_ready_service_still_requires_review_of_original_and_derived_documents(l
             "string",
         }
     )
-    for manifest in (public, private):
-        assert manifest.services[0].status is Status.READY, "Both definitions must permit local generation"
-        assert len(manifest.artifacts) == 2, "Review must include both original and normalized documents"
-
-    approved = review_export("manifest.json", encoded(public.to_dict()).encode(), public_text=vocabulary)
-    withheld = review_export("manifest.json", encoded(private.to_dict()).encode(), public_text=vocabulary)
-
-    assert approved.approved, "Public documentation and field declarations should survive review"
-    assert not withheld.approved, "Generation readiness bypassed the privacy review"
 
 
 def _api_candidate(description: str) -> Manifest:
@@ -68,6 +84,7 @@ def _api_candidate(description: str) -> Manifest:
     Args:
         description: Response documentation in the supplied definition.
     """
+    # The password field describes a wire name without supplying a value.
     definition = {
         "openapi": "3.1.0",
         "info": {"title": "Inventory", "version": "1"},
@@ -76,7 +93,10 @@ def _api_candidate(description: str) -> Manifest:
     }
     artifact = Artifact.create("inventory.json", "openapi", json.dumps(definition), "external")
     service = Service.create("openapi", "https://inventory.test/", artifact.id)
-    return normalize_manifest(Manifest.create((artifact,), (service,)))
+
+    # Reproduce the public capture digest independently of the test run time.
+    capture = Manifest.create((artifact,), (service,), created_at="2026-01-01T00:00:00Z")
+    return normalize_manifest(capture)
 
 
 def _change_one_location(public: Manifest, location: str) -> Manifest:
@@ -86,24 +106,54 @@ def _change_one_location(public: Manifest, location: str) -> Manifest:
         public: Normalized control from a trusted synthetic definition.
         location: Original or derived document, normalization note, producer or source digest.
     """
+    # Changes outside the files must leave the original service untouched.
     if location == "note":
-        return replace(public, normalization=replace(public.normalization, notes=("Cypress",)))
+        normalization = replace(public.normalization, notes=("Cypress",))
+        return replace(public, normalization=normalization)
     if location == "source":
-        return replace(public, source_manifests=(replace(public.source_manifests[0], sha256="a" * 64),))
+        source = replace(public.source_manifests[0], sha256=sha256("different capture"))
+        return replace(public, source_manifests=(source,))
     if location == "producer":
-        return replace(public, producer=replace(public.producer, name="Birch"))
+        producer = replace(public.producer, name="Birch")
+        return replace(public, producer=producer)
 
+    # Rebuild dependent references so integrity validation still succeeds.
+    return _change_document(public, location)
+
+
+def _change_document(public: Manifest, location: str) -> Manifest:
+    """Return a changed inventory definition with consistent file and service references.
+
+    Args:
+        public: Ready synthetic service with one original and one normalized file.
+        location: Either original or normalized. Other names raise ValueError.
+    """
     original, normalized = public.artifacts
     service = public.services[0]
+
+    # Only the original file is a parent of another document.
     if location == "original":
-        original = Artifact.create(original.name, original.kind, original.content.replace("List items", "Orchard membership"), "external")
-        normalized = replace(normalized, provenance=replace(normalized.provenance, derived_from=(original.id,)))
+        content = original.content.replace("List items", "Orchard membership")
+        original = Artifact.create(original.name, original.kind, content, "external")
+        provenance = replace(normalized.provenance, derived_from=(original.id,))
+        normalized = replace(normalized, provenance=provenance)
         service = replace(service, source_schema_artifact=original.id)
-    else:
+    elif location == "normalized":
         content = normalized.content.replace("List items", "River membership")
         normalized = Artifact.create(normalized.name, normalized.kind, content, "normalized", derived_from=(original.id,))
         service = replace(service, schema_artifact=normalized.id)
+    else:
+        raise ValueError("Expected an original or normalized file.")
     return replace(public, artifacts=(original, normalized), services=(service,))
+
+
+def _manifest_bytes(manifest: Manifest) -> bytes:
+    """Return the complete canonical UTF-8 manifest, including unassigned documents.
+
+    Args:
+        manifest: Validated synthetic capture or normalized service.
+    """
+    return encoded(manifest.to_dict()).encode()
 
 
 @pytest.mark.parametrize(
@@ -132,31 +182,43 @@ def test_unresolved_attachment_stays_private(kind: str, document: str, capsys: p
         document: Independently seeded attachment content.
         capsys: Captured standard output and error streams.
     """
+    # A valid outer checksum isolates the review of the embedded text.
     artifact = Artifact.create("data.json", kind, document, "report")
-    candidate = encoded(Manifest.create((artifact,)).to_dict()).encode()
+    manifest = Manifest.create((artifact,))
+    candidate = _manifest_bytes(manifest)
     vocabulary = frozenset({"data.json", "summary", "items", "Public", "password", "example", "log", "entries", "request", "url", "exchanges"})
 
     result = review_export("manifest.json", candidate, public_text=vocabulary)
 
+    # No candidate value may escape through either diagnostic channel.
+    streams = capsys.readouterr()
+    expected_findings = {"Private or unresolved export content.", "Invalid or unsupported export content."}
+    fixed_diagnostic = result.finding in expected_findings
+    silent_review = not streams.out and not streams.err
     assert not result.approved, "An unresolved attachment passed review"
-    assert result.finding in {"Private or unresolved export content.", "Invalid or unsupported export content."}, "Unexpected review diagnostic"
-    assert capsys.readouterr() == ("", ""), "Review wrote candidate diagnostics to a stream"
+    assert fixed_diagnostic, "Unexpected review diagnostic"
+    assert silent_review, "Review wrote candidate diagnostics to a stream"
 
 
 def test_review_covers_provenance_and_rejects_unknown_evidence() -> None:
     """Require public source references and fail closed on unrecognized evidence fields."""
+    # Change only the source metadata while preserving the archive bytes.
     location = "https://inventory.test/"
     vocabulary = frozenset({"data.har", "log", "entries", location})
     artifact = Artifact.create("data.har", "har", '{"log":{"entries":[]}}', "report", locations=(location,))
     data = Manifest.create((artifact,)).to_dict()
     provenance = data["artifacts"][0]["provenance"]
-    control = review_export("manifest.json", encoded(data).encode(), public_text=vocabulary)
-
+    control_bytes = encoded(data).encode()
     provenance["locations"] = ["https://inventory.test/private-record"]
-    unknown_source = review_export("manifest.json", encoded(data).encode(), public_text=vocabulary)
+    private_bytes = encoded(data).encode()
     provenance["locations"] = [location]
     provenance["evidence"] = [{"note": "Willow"}]
-    unknown_evidence = review_export("manifest.json", encoded(data).encode(), public_text=vocabulary)
+    unknown_bytes = encoded(data).encode()
+
+    # A newly introduced field must never silently inherit approval.
+    control = review_export("manifest.json", control_bytes, public_text=vocabulary)
+    unknown_source = review_export("manifest.json", private_bytes, public_text=vocabulary)
+    unknown_evidence = review_export("manifest.json", unknown_bytes, public_text=vocabulary)
 
     assert control.approved, "An empty archive with a public source should pass review"
     assert not unknown_source.approved, "A private source reference passed review"
@@ -170,21 +232,25 @@ def test_malformed_candidate_has_no_approval(content: bytes) -> None:
     Args:
         content: Invalid UTF-8, JSON or manifest bytes.
     """
+    # Checking the same invalid bytes must never turn a refusal into a match.
     result = review_export("manifest.json", content)
+    matches_invalid_bytes = result.matches("manifest.json", content)
 
-    assert not result.matches("manifest.json", content), "Invalid data matched an approval"
+    assert not matches_invalid_bytes, "Invalid data matched an approval"
     assert result.finding == "Invalid or unsupported export content.", "Expected a fixed parser diagnostic"
 
 
 def test_extension_cannot_disguise_credentials_as_field_declarations() -> None:
     """Withhold a populated password hidden under a public extension name."""
+    # An extension can mimic a schema while carrying an actual credential.
     definition = {
         "openapi": "3.1.0",
         "info": {"title": "Inventory", "version": "1", "x-extra": {"properties": {"password": "string"}}},
         "paths": {},
     }
     artifact = Artifact.create("api.json", "openapi", json.dumps(definition), "external")
-    candidate = encoded(Manifest.create((artifact,)).to_dict()).encode()
+    manifest = Manifest.create((artifact,))
+    candidate = _manifest_bytes(manifest)
     vocabulary = frozenset(
         {"api.json", "openapi", "3.1.0", "info", "title", "Inventory", "version", "1", "x-extra", "properties", "password", "string", "paths"}
     )
@@ -196,11 +262,13 @@ def test_extension_cannot_disguise_credentials_as_field_declarations() -> None:
 
 def test_timestamp_cannot_carry_an_arbitrary_digit_sequence() -> None:
     """Withhold account-length fractional seconds even in schema-valid metadata."""
+    # The format permits longer fractions than the generator emits.
     artifact = Artifact.create("report.json", "report", "{}", "report")
     manifest = Manifest.create((artifact,), created_at="2026-01-01T00:00:00.1234567890123456Z")
-    candidate = encoded(manifest.to_dict()).encode()
+    candidate = _manifest_bytes(manifest)
+    vocabulary = frozenset({"report.json"})
 
-    review = review_export("manifest.json", candidate, public_text=frozenset({"report.json"}))
+    review = review_export("manifest.json", candidate, public_text=vocabulary)
 
     assert not review.approved, "Unbounded timestamp precision bypassed metadata review"
 
@@ -225,8 +293,10 @@ def test_trusted_words_cannot_authorize_private_record_values(kind: str, field: 
     # Rebuild each document so its checksum cannot cause the refusal.
     public_file = Artifact.create("data.json", kind, json.dumps(public_record), "report")
     private_file = Artifact.create("data.json", kind, json.dumps(private_record), "report")
-    public_bytes = encoded(Manifest.create((public_file,)).to_dict()).encode()
-    private_bytes = encoded(Manifest.create((private_file,)).to_dict()).encode()
+    public_manifest = Manifest.create((public_file,))
+    private_manifest = Manifest.create((private_file,))
+    public_bytes = _manifest_bytes(public_manifest)
+    private_bytes = _manifest_bytes(private_manifest)
 
     # Compare decisions without including either record in a failure message.
     control = review_export("manifest.json", public_bytes, public_text=vocabulary)
@@ -266,7 +336,8 @@ def test_openapi_properties_without_explicit_object_type_keep_public_wire_names(
         }
     )
     artifact = Artifact.create("api.json", "openapi", json.dumps(definition), "external")
-    candidate = encoded(Manifest.create((artifact,)).to_dict()).encode()
+    manifest = Manifest.create((artifact,))
+    candidate = _manifest_bytes(manifest)
 
     # Review the same wire format used for definitions that declare an object type.
     decision = review_export("manifest.json", candidate, public_text=vocabulary)
@@ -346,4 +417,4 @@ def _credential_definition(location: str, *, include_pattern: bool) -> bytes:
     definition = {"openapi": "3.1.0", "info": {"title": "Inventory", "version": "1"}, "paths": {}, "components": components}
     artifact = Artifact.create("api.json", "openapi", json.dumps(definition), "external")
     manifest = Manifest.create((artifact,))
-    return encoded(manifest.to_dict()).encode()
+    return _manifest_bytes(manifest)
