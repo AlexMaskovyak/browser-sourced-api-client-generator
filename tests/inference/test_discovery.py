@@ -834,3 +834,45 @@ def test_late_collection_masks_script_source_without_changing_fetch_hint() -> No
     assert reference["pattern"] == "/api/{segment}", "Masking a source URL must preserve the masked fetch pattern"
     serialized = json.dumps(capture.files)
     assert private_parent not in serialized, "The proven identifier must stay out of every exported file"
+
+
+def test_nested_rest_writes_hide_confirmed_ancestors_without_proving_a_terminal() -> None:
+    """Apply a proven ancestor mask to writes while keeping their unproven terminal literal."""
+    root = "https://example.test/folders"
+    parent = "private-parent"
+    collection = synthetic_exchange(root, response={"items": [{"id": parent}]})
+    items_url = f"{root}/{parent}/items"
+    items = synthetic_exchange(items_url, response={"items": [{"id": "summary"}]})
+    creation = synthetic_exchange(items_url, response={"id": "new-record"})
+    creation["request"]["method"] = "POST"
+    creation["response"]["status"] = 201
+    write = synthetic_exchange(f"{items_url}/summary", response={"id": "summary"})
+    write["request"]["method"] = "POST"
+
+    capture = _discover_entries(creation, write, items, collection)
+
+    serialized = json.dumps(capture.files)
+    assert parent not in serialized, "A proven REST ancestor must stay private in write routes too"
+    definition = json.loads(capture.definition)
+    route = "/folders/{id_2}/items/summary"
+    assert route in definition["paths"], "A write response must not establish a terminal record template"
+
+
+def test_script_hint_uses_terminal_mask_proven_by_a_matching_rest_read() -> None:
+    """A standalone script cannot confirm a terminal ID, but a matching detail can."""
+    root = "https://example.test/folders"
+    record_id = "private-record"
+    detail_url = f"{root}/{record_id}"
+    script = synthetic_exchange(detail_url)
+    script["response"]["content"] = {"mimeType": "application/javascript", "text": 'fetch("/api/data")'}
+    detail = synthetic_exchange(detail_url, response={"id": record_id})
+    collection = synthetic_exchange(root, response={"items": [{"id": record_id}]})
+
+    capture = _discover_entries(script, detail, collection)
+
+    report = json.loads(capture.files["discovery.json"])
+    (reference,) = report["unresolvedUrls"]
+    expected_source = f"{root}/{{id_2}}"
+    assert reference["source"] == expected_source, "The script hint must reuse the terminal mask proven by the matching read"
+    serialized = json.dumps(capture.files)
+    assert record_id not in serialized, "The proven record ID must stay out of all exported files"

@@ -358,7 +358,7 @@ class _ResponseVariants(NamedTuple):
     variants: ShapeVariants
 
 
-class _TrackedRead(NamedTuple):
+class _TrackedRequest(NamedTuple):
     """Locate a retained HAR entry and its route-independent sample digest."""
 
     index: int
@@ -423,7 +423,7 @@ class _ObservedSamples:
 
     endpoint: dict[str, Any]
     exchange_ids: set[str] = field(default_factory=set)
-    reads: list[_TrackedRead] = field(default_factory=list)
+    requests: list[_TrackedRequest] = field(default_factory=list)
     terminal_confirmed: bool = False
 
 
@@ -534,7 +534,7 @@ class Discovery:
 
             # Index collections by the concrete path, not by the mask that happened to exist on arrival.
             proof = None
-            if is_rest_exchange and method in {"GET", "POST"}:
+            if is_rest_exchange:
                 proof = _path_proof(request["url"], base)
                 if fresh_source and successful:
                     self._record_collection(proof.collection, method, status, response_mime, body, response_record_id)
@@ -545,7 +545,7 @@ class Discovery:
                 endpoint_key = RouteKey.unmodeled(base, path, method)
             else:
                 endpoint_key = RouteKey(base, path, method, operation_name)
-            observed_route = _ObservedRoute(endpoint_key, proof if is_rest_read else None)
+            observed_route = _ObservedRoute(endpoint_key, proof)
             observed = self._observed_routes.get(observed_route)
             if observed is None:
                 endpoint = {
@@ -631,12 +631,13 @@ class Discovery:
                     "_sanitized": True,
                 }
             )
-            # Index only retained reads so a late collection can rewrite every matching entry.
+            # Index retained REST requests, but require a successful read to prove a terminal ID.
             if observed_route.proof is not None:
                 index = len(self.entries) - 1
-                observed.reads.append(_TrackedRead(index, fingerprint))
-                terminal_confirmed = fresh_source and successful and _confirms_terminal(observed_route.proof, binary_response, response_record_id)
-                observed.terminal_confirmed |= terminal_confirmed
+                observed.requests.append(_TrackedRequest(index, fingerprint))
+                can_confirm_terminal = is_rest_read and fresh_source and successful
+                if can_confirm_terminal:
+                    observed.terminal_confirmed |= _confirms_terminal(observed_route.proof, binary_response, response_record_id)
             if graphql and graphql["document"]:
                 self._approvals.observe(graphql, payload, body, status, base + path, request["url"], endpoint, safe_request)
             self._downloads.observe(graphql, payload, body, status, request["url"], method, response_mime, endpoint, response.get("headers", []))
@@ -844,7 +845,9 @@ class Discovery:
             if observed is None:
                 result.update(hints)
                 continue
-            route = self._proven_route(observed, terminal_confirmed=False)
+            samples = self._observed_routes.get(observed)
+            terminal_confirmed = samples is not None and samples.terminal_confirmed
+            route = self._proven_route(observed, terminal_confirmed)
             location = route.origin + route.path
             updated_hints = (hint._replace(source=location) for hint in hints)
             result.update(updated_hints)
@@ -874,7 +877,7 @@ class Discovery:
             route = self._proven_route(observed, samples.terminal_confirmed)
             ids = samples.exchange_ids
             if route != observed.route:
-                ids = self._rewrite_route_entries(route, samples.reads)
+                ids = self._rewrite_route_entries(route, samples.requests)
             identities.setdefault(route, set()).update(ids)
             projected.setdefault(route, []).append(samples)
 
@@ -891,7 +894,7 @@ class Discovery:
         """Return a route whose collection segments are masked.
 
         Args:
-            observed: Original sanitized route and optional concrete path digests for a REST read.
+            observed: Original sanitized route and optional concrete path digests for a REST request.
             terminal_confirmed: Whether a successful binary or matching JSON detail can prove the terminal segment.
         """
         if observed.proof is None or not observed.proof.segments:
@@ -908,23 +911,23 @@ class Discovery:
         path = "/".join(segments)
         return observed.route._replace(path=path)
 
-    def _rewrite_route_entries(self, route: RouteKey, reads: list[_TrackedRead]) -> set[str]:
-        """Update saved read paths and return their distinct exchange IDs under the proven template.
+    def _rewrite_route_entries(self, route: RouteKey, requests: list[_TrackedRequest]) -> set[str]:
+        """Update saved request paths and return their distinct exchange IDs under the proven template.
 
         Args:
             route: Parameterized request route used to rewrite all entries.
-            reads: Retained HAR reads from the same original route and concrete path.
+            requests: Retained HAR requests from the same original route and concrete path.
         """
         encoded_path = quote(route.path, safe="/%-._~")
         identities = set()
-        for read in reads:
+        for tracked in requests:
             # Preserve the sanitized query and replay IDs while replacing the path.
-            entry = self.entries[read.index]
+            entry = self.entries[tracked.index]
             request = entry["request"]
             address = urlsplit(request["url"])
             masked_address = address._replace(path=encoded_path)
             request["url"] = masked_address.geturl()
-            observation_id = exchange_id(route, read.fingerprint)
+            observation_id = exchange_id(route, tracked.fingerprint)
             entry["_exchangeId"] = observation_id
             identities.add(observation_id)
         return identities
