@@ -18,7 +18,7 @@ from string import Template
 from typing import Any
 
 import tomlkit
-from graphql import build_schema, parse, print_ast, validate
+from graphql import DocumentNode, GraphQLSchema, build_schema, parse, print_ast, validate
 from graphql.language.ast import OperationDefinitionNode
 from openapi_python_client.strings import ClassName
 
@@ -233,12 +233,17 @@ def generate_openapi_project(stage: Path, name: str, package: str, spec: dict[st
         spec: Validated OpenAPI definition prepared for distribution.
 
     Returns:
-        Staged SDK and its operation metadata.
+        Staged SDK and its operation metadata, empty for a login-only client.
+
+    Raises:
+        BrowserError: The backend reports warnings or fails to produce declared endpoints.
     """
+    # Only the backend sees the additional PDF response type.
     definition_path = stage / "openapi.json"
     configuration_path = stage / "config.json"
     project = stage / "project"
-    write_json(definition_path, openapi_generator_input(spec))
+    backend_spec = openapi_generator_input(spec)
+    write_json(definition_path, backend_spec)
     write_json(
         configuration_path,
         {
@@ -249,6 +254,8 @@ def generate_openapi_project(stage: Path, name: str, package: str, spec: dict[st
             "post_hooks": [],
         },
     )
+
+    # Treat every warning as a failure before packaging partial output.
     run_generator(
         "openapi_python_client",
         [
@@ -265,9 +272,12 @@ def generate_openapi_project(stage: Path, name: str, package: str, spec: dict[st
         ],
         stage,
     )
+
+    # Match the staged SDK to the public definition before publishing the contract.
     operations = operation_metadata(project, package)
     configure_openapi_writes(project, package, operations)
-    if not operations and openapi_operations(spec):
+    missing_endpoints = not operations and bool(openapi_operations(spec))
+    if missing_endpoints:
         raise BrowserError("No callable OpenAPI operations were generated for the declared endpoints.")
     write_json(project / "openapi.json", spec)
     return GeneratedProject(project, package, operations, "openapi-python-client")
@@ -288,39 +298,62 @@ def generate_openapi_client(
     Args:
         output: New directory where the finished package is published.
         name: Distribution and installed command name.
-        source: Validated OpenAPI document text.
-        website: Recorded page that opens for sign-in.
-        api_base_url: Recorded API base address used for reads.
-        lineage: Evidence linking this output to its source manifest.
-        linked_page: Optional path for the separate linked-page reader.
+        source: Original OpenAPI 3.0 or 3.1 JSON or YAML.
+        website: Sign-in address. None by default for a standalone SDK.
+        api_base_url: Recorded API address. None by default to use the website.
+        lineage: Source manifest evidence. None by default for direct generation.
+        linked_page: Path for a single linked read. None by default for ordinary SDK instructions.
+
+    Returns:
+        Published report with the source digest, generator version and operation names.
+
+    Raises:
+        BrowserError: The destination exists, the definition is unsafe or invalid, or generation fails.
     """
+    # All renderers share the prepared definition. Only the digest uses the original text.
     output = new_output(output)
     package = package_name_for(name)
+    spec = package_openapi(source)
     with tempfile.TemporaryDirectory(prefix="website-client-generation-") as directory:
-        spec = package_openapi(source)
         project = generate_openapi_project(Path(directory), name, package, spec)
-        write_runtime_files(project)
-        if project.operations:
-            write_project_readme(project, name)
-        add_browser_login(project, website, name)
-        if linked_page is not None:
-            # This login variant needs one concrete request guide, without the
-            # upstream README's competing generic API examples.
-            (project.directory / "README.md").write_text(
-                render_template(
-                    "linked_page_readme.md.tmpl",
-                    website=website,
-                    shell_website=shlex.quote(website),
-                    path=linked_page,
-                    name=name,
-                    operation=next(iter(project.operations)),
-                )
-            )
+        write_openapi_runtime(project, name, website, linked_page)
+
+        # Select the installed command before writing the report and publishing the staged tree.
         public_client = add_public_client(project, name, spec, website, api_base_url)
         configure_openapi_package(project.directory, name, package, public_client=public_client)
         report = write_generation_report(project, source, lineage=lineage)
         publish_tree(project.directory, output)
         return report
+
+
+def write_openapi_runtime(project: GeneratedProject, name: str, website: str | None, linked_page: str | None) -> None:
+    """Install the staged runtime and write instructions for the selected login workflow.
+
+    Args:
+        project: Staged SDK, possibly without callable endpoints.
+        name: Distribution and installed command name.
+        website: Sign-in URL or None for caller-supplied login.
+        linked_page: Recorded page path for a single operation or None for ordinary SDK usage.
+    """
+    # Even a client with no recorded operations must retain its login command.
+    write_runtime_files(project)
+    if project.operations:
+        write_project_readme(project, name)
+    add_browser_login(project, website, name)
+    if linked_page is None:
+        return
+
+    # A linked read needs just its concrete request guide.
+    operation = next(iter(project.operations))
+    instructions = render_template(
+        "linked_page_readme.md.tmpl",
+        website=website,
+        shell_website=shlex.quote(website),
+        path=linked_page,
+        name=name,
+        operation=operation,
+    )
+    (project.directory / "README.md").write_text(instructions)
 
 
 def add_public_client(project: GeneratedProject, name: str, spec: dict[str, Any], website: str | None, api_base_url: str | None) -> bool:
@@ -331,15 +364,22 @@ def add_public_client(project: GeneratedProject, name: str, spec: dict[str, Any]
         name: Installed command name.
         spec: Prepared OpenAPI document describing the available reads.
         website: Recorded sign-in page, if available.
-        api_base_url: Selected API base address. Omit for a same-site dashboard.
+        api_base_url: Selected API base address. Pass None for a same-site dashboard.
+
+    Returns:
+        True after writing saved-session sources and instructions. False without a sign-in URL or supported read.
     """
     if not website:
         return False
     from .public_generation import public_operations, write_public_readme, write_public_sources
 
-    operations = public_operations(project, spec, browser_manifest=api_base_url is not None)
+    # Only recorded APIs may use inferred browser routes.
+    from_browser = api_base_url is not None
+    operations = public_operations(project, spec, browser_manifest=from_browser)
     if not operations:
         return False
+
+    # Use the same operation list for Python, CLI help and README examples.
     write_public_sources(project, website, api_base_url or website, operations)
     write_public_readme(project, name, website, operations)
     return True
@@ -374,22 +414,29 @@ def add_browser_login(project: GeneratedProject, website: str | None, name: str)
     readme.write_text(instructions + "\n" + endpoint_guide)
 
 
-def validated_graphql_operations(schema_sdl, operations_path):
-    """Parse named queries/mutations and validate them against the supplied full schema.
+def validated_graphql_operations(schema: GraphQLSchema, operations_path: Path) -> tuple[DocumentNode, list[OperationDefinitionNode]]:
+    """Return a validated document with its named queries and mutations in source order.
 
-    This is the schema-backed path. It rejects anonymous operations, subscriptions
-    and invalid selections before invoking the external SDK generator."""
-    if not operations_path:
-        raise BrowserError("GraphQL generation requires --operations as well as --graphql-schema.")
+    Args:
+        schema: Complete schema used for both type validation and privacy checks.
+        operations_path: Local file containing the client operations.
+
+    Raises:
+        BrowserError: The document is unreadable, invalid, anonymous or contains subscriptions.
+    """
+    # Hide parser diagnostics because they can quote private input.
     query_text = read_document(operations_path)
     try:
         document = parse(query_text)
-        if validate(build_schema(schema_sdl), document):
+        validation_errors = validate(schema, document)
+        if validation_errors:
             raise ValueError()
 
-        selected = [item for item in document.definitions if item.kind == "operation_definition"]
-        unsupported = any(item.name is None or item.operation.value == "subscription" for item in selected)
-        if not selected or unsupported:
+        # Only named operations can be exposed by the synchronous CLI.
+        selected = [item for item in document.definitions if isinstance(item, OperationDefinitionNode)]
+        unsupported_operations = (item.name is None or item.operation.value == "subscription" for item in selected)
+        cannot_generate = not selected or any(unsupported_operations)
+        if cannot_generate:
             raise ValueError()
         return document, selected
     except Exception:
@@ -450,13 +497,24 @@ def generate_graphql_project(stage: Path, name: str, package: str, source: str, 
         name: Distribution and installed command name.
         package: Python import name.
         source: GraphQL schema text.
-        operations_path: File containing the named operations to generate.
+        operations_path: File containing named queries or mutations. None is rejected.
+
+    Returns:
+        Staged SDK with method metadata for the validated operations.
+
+    Raises:
+        BrowserError: A definition is missing, invalid, unsafe or unsupported by the backend.
     """
     if not operations_path:
         raise BrowserError("GraphQL generation requires --operations as well as --graphql-schema.")
-    schema_sdl = package_schema(graphql_schema(source))
-    document, selected = validated_graphql_operations(schema_sdl, operations_path)
-    check_operation_values(document)
+    # Both validation and the privacy visitor need the same declared input types.
+    normalized_schema = graphql_schema(source)
+    schema_sdl = package_schema(normalized_schema)
+    schema = build_schema(schema_sdl)
+    document, selected = validated_graphql_operations(schema, operations_path)
+    check_operation_values(document, schema=schema)
+
+    # Only validated public inputs can reach the backend and the published copies.
     project = stage / "project"
     project.mkdir()
     configuration_path = write_graphql_configuration(stage, project, package, schema_sdl, document)
@@ -466,6 +524,7 @@ def generate_graphql_project(stage: Path, name: str, package: str, source: str, 
         stage,
     )
 
+    # Attach documentation only to methods emitted for the selected operations.
     operations = graphql_operation_metadata(selected)
     from .schema_session_generation import document_sdk_methods
 

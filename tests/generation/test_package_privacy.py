@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.package_privacy import assert_project_excludes_samples, record_definition
+from tests.support.package_privacy import assert_excludes_samples, assert_project_excludes_samples, record_definition
 from website_client.browser import BrowserError
 from website_client.cli import main
 from website_client.discovery_manifest import write_manifest
@@ -76,6 +76,7 @@ def schema_arguments(directory: Path, query: str) -> list[str]:
         directory: Existing temporary directory for both files.
         query: Operation text to validate against the record schema.
     """
+    # Pair the supplied operation with an ID argument accepted by the schema.
     schema = directory / "schema.graphql"
     schema.write_text("type Query { record(id: ID!): String }")
     operations = directory / "read.graphql"
@@ -90,6 +91,7 @@ def manifest_arguments(directory: Path, query: str) -> list[str]:
         directory: Existing temporary directory for the manifest.
         query: Named operation to associate with the synthetic endpoint.
     """
+    # Link the service to the supplied operation without a schema.
     document = Artifact.create("read.graphql", "graphql-operations", query, "external")
     service = Service.create("graphql", "https://example.test/graphql", operations=(document.id,))
     manifest = directory / "manifest.json"
@@ -127,7 +129,8 @@ def test_openapi_security_and_safe_defaults_survive_preparation() -> None:
     parameter = operation["parameters"][0]
     parameter["name"] = "account_status"
     parameter["schema"].update(default="safe-filter", enum=["safe-filter", "active"])
-    operation["description"] = "Account ID: entry-54Xf"
+    account = "entry-54Xf"
+    operation["description"] = f"Account ID: {account}"
 
     prepared = package_openapi(json.dumps(definition))
 
@@ -136,8 +139,8 @@ def test_openapi_security_and_safe_defaults_survive_preparation() -> None:
     assert prepared["components"] == definition["components"], "The API key scheme changed during preparation."
     prepared_operation = prepared["paths"]["/record"]["get"]
     assert prepared_operation["parameters"] == operation["parameters"], "The account status choices or default changed."
-    retained = operation["description"] in json.dumps(prepared)
-    assert not retained, "A labeled account identifier survived in package documentation."
+    published = json.dumps(prepared).encode()
+    assert_excludes_samples(published, (account.encode(),), "published account documentation")
 
 
 def test_private_server_default_fails_before_publication(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -162,6 +165,7 @@ def test_private_server_default_fails_before_publication(tmp_path: Path, capsys:
 
 def test_graphql_schema_preserves_safe_directive_arguments() -> None:
     """Scalar documentation links and migration instructions survive a schema privacy pass."""
+    # Schema directives carry documentation even though they use argument syntax.
     schema = """
     scalar Code @specifiedBy(url: "https://example.test/code")
     type Query { old: Code @deprecated(reason: "Use current instead") current: Code }

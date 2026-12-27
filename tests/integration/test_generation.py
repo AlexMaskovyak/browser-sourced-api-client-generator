@@ -242,6 +242,8 @@ def assert_record_help(result: subprocess.CompletedProcess[bytes], samples: tupl
     streams = result.stdout + result.stderr
     assert_excludes_samples(streams, samples, "installed help")
     assert result.returncode == 0, "The installed get-record help command failed."
+
+    # Check both flags before testing the optional argument description.
     expected_flags = (b"--a-first", b"--z-last")
     for flag in expected_flags:
         documented_flag = flag in result.stdout
@@ -273,6 +275,8 @@ def assert_installed_record_method(environment: Path, monkeypatch: pytest.Monkey
     assert parameters["a_first"].annotation is int, "The required collection argument lost its integer type."
     assert parameters["a_first"].default is inspect.Parameter.empty, "The collection argument became optional."
     assert parameters["z_last"].default is not inspect.Parameter.empty, "The label filter became required."
+
+    # The installed docstring should explain the same filter as the command.
     documentation = inspect.getdoc(method) or ""
     documented_filter = safe_help in documentation
     assert documented_filter, "The installed method lost the safe query parameter description."

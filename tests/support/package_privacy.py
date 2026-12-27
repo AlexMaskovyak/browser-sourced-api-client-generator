@@ -25,8 +25,11 @@ def assert_project_excludes_samples(project: Path, samples: tuple[bytes, ...]) -
     checked_file = False
     for path in project_files:
         checked_file = True
+        # Never put an unchecked file name in a failure message.
+        relative_name = str(path.relative_to(project))
+        assert_excludes_samples(relative_name.encode(), samples, "a generated file name")
         contents = path.read_bytes()
-        assert_excludes_samples(contents, samples, str(path.relative_to(project)))
+        assert_excludes_samples(contents, samples, relative_name)
     assert checked_file, "Expected at least one generated file to inspect."
 
 

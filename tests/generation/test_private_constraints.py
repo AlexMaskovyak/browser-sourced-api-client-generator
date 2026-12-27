@@ -1,5 +1,6 @@
 """Check that private constraints stop publication while ordinary API contracts survive."""
 
+import base64
 import json
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from graphql import parse
 
 from tests.support.package_privacy import assert_excludes_samples, record_definition
 from website_client.browser import BrowserError
-from website_client.generation import generate_openapi_client
+from website_client.generation import generate, generate_openapi_client
 from website_client.package_privacy import check_operation_values, package_openapi, package_schema
 from website_client.private_fields import private_field
 
@@ -55,8 +56,50 @@ def test_openapi_links_reject_embedded_request_data(location: str) -> None:
     source = json.dumps(definition)
 
     # Silently editing the link would change the request it describes.
-    with pytest.raises(BrowserError):
+    with pytest.raises(BrowserError, match="private request values"):
         package_openapi(source)
+
+
+def test_response_link_rejects_private_text_after_a_runtime_expression() -> None:
+    """Reject a response reference followed by a stored credential."""
+    # A runtime expression prefix cannot make trailing request data safe to publish.
+    credential = "opaque-t9Z"
+    source = record_link_source(f"$response.body#/subject Bearer {credential}")
+
+    # Require a privacy failure instead of accepting unrelated definition validation errors.
+    with pytest.raises(BrowserError, match="private request values") as rejection:
+        package_openapi(source)
+
+    # The diagnostic must describe the issue without copying the original value.
+    diagnostic = str(rejection.value).encode()
+    assert_excludes_samples(diagnostic, (credential.encode(),), "OpenAPI link diagnostics")
+
+
+def record_link_source(expression: str) -> str:
+    """Return OpenAPI JSON with a response link supplying the next record filter.
+
+    Args:
+        expression: Value assigned to the optional z-last query parameter.
+    """
+    # Target a declared parameter so the same link can serve as a safe control.
+    definition = record_definition()
+    response = definition["paths"]["/record"]["get"]["responses"]["200"]
+    response["links"] = {"next": {"operationId": "get_record", "parameters": {"z-last": expression}}}
+    return json.dumps(definition)
+
+
+def test_response_link_preserves_a_runtime_expression() -> None:
+    """Keep a filter supplied by the next live response without storing a sample value."""
+    # This expression refers only to a field name.
+    expression = "$response.body#/subject"
+    source = record_link_source(expression)
+
+    prepared = package_openapi(source)
+
+    # The published link must still point to the same response field.
+    response = prepared["paths"]["/record"]["get"]["responses"]["200"]
+    parameters = response["links"]["next"]["parameters"]
+    assert parameters["z-last"] == expression, "The response link lost its runtime filter."
 
 
 def test_account_schema_preserves_safe_status_choices() -> None:
@@ -75,11 +118,15 @@ def test_account_schema_preserves_safe_status_choices() -> None:
     assert published_account == account, "The Account schema must keep both status options and their string type."
 
 
-def test_basic_information_survives_as_plain_documentation() -> None:
-    """Keep ordinary prose beginning with Basic when no credentials follow."""
+@pytest.mark.parametrize("description", ["Basic information about the record.", "Basic user information.", "Basic plan details."])
+def test_basic_information_survives_as_plain_documentation(description: str) -> None:
+    """Keep ordinary prose beginning with Basic when no credentials follow.
+
+    Args:
+        description: Public prose including words whose length could resemble encoded credentials.
+    """
     # Use the same leading word as the HTTP authentication scheme.
     definition = record_definition()
-    description = "Basic information about the record."
     definition["info"]["description"] = description
     source = json.dumps(definition)
 
@@ -88,6 +135,21 @@ def test_basic_information_survives_as_plain_documentation() -> None:
     # The public description should remain useful to a client author.
     published_description = prepared["info"]["description"]
     assert published_description == description, "Generation removed safe introductory text."
+
+
+def test_padded_basic_credential_before_punctuation_is_removed() -> None:
+    """Remove an encoded credential even when a period immediately follows its padding."""
+    # Encode a disposable user and password with a length that requires base64 padding.
+    definition = record_definition()
+    credential = base64.b64encode(b"demo:example1")
+    definition["info"]["description"] = f"Send Basic {credential.decode()}."
+    source = json.dumps(definition)
+
+    prepared = package_openapi(source)
+
+    # Check the full document without displaying the encoded value in failures.
+    published = json.dumps(prepared).encode()
+    assert_excludes_samples(published, (credential,), "OpenAPI Basic documentation")
 
 
 def test_camel_case_account_label_hides_its_identifier() -> None:
@@ -125,18 +187,72 @@ def test_graphql_limit_argument_rejects_an_id_default() -> None:
         package_schema(schema)
 
 
-def test_graphql_integer_pagination_keeps_defaults_and_literal_limits() -> None:
-    """Allow integer pagination in schema defaults, operation defaults and direct arguments."""
+@pytest.mark.parametrize("direct_id", [True, False], ids=["literal-id", "integer-default-used-as-id"])
+def test_graphql_generation_rejects_record_ids_disguised_as_pagination(tmp_path: Path, direct_id: bool) -> None:
+    """Reject numeric record identifiers even when an argument or variable is named limit.
+
+    Args:
+        tmp_path: Empty directory for the schema, operation and requested output.
+        direct_id: True for an ID argument, False for an integer variable passed to id.
+    """
+    # Both operations are valid against their respective schemas.
+    account = "7291042"
+    if direct_id:
+        schema = "type Query { record(limit: ID!): String }"
+        query = f"query Read {{ record(limit: {account}) }}"
+    else:
+        schema = "type Query { record(id: Int!): String }"
+        query = f"query Read($limit: Int! = {account}) {{ record(id: $limit) }}"
+
+    # Require the privacy diagnostic so an unrelated upstream failure cannot satisfy the test.
+    with pytest.raises(BrowserError, match="variables") as rejection:
+        generate_record_client(tmp_path, schema, query)
+
+    # A rejected request must leave no public output or account data in the error.
+    diagnostic = str(rejection.value).encode()
+    assert_excludes_samples(diagnostic, (account.encode(),), "GraphQL pagination diagnostics")
+    output = tmp_path / "client"
+    assert not output.exists(), "A disguised record identifier must stop publication."
+
+
+def generate_record_client(directory: Path, schema: str, query: str) -> Path:
+    """Write both GraphQL inputs and return the published project path or propagate BrowserError.
+
+    Args:
+        directory: Empty temporary directory for inputs and the client subdirectory.
+        schema: Complete GraphQL schema text.
+        query: Named operation accepted by the schema.
+    """
+    # Supply the schema and query through the same file inputs as a local build.
+    schema_path = directory / "schema.graphql"
+    schema_path.write_text(schema)
+    operations_path = directory / "read.graphql"
+    operations_path.write_text(query)
+
+    # Generate into a fresh directory so failed publication remains observable.
+    output = directory / "client"
+    generate(output, schema=schema_path, operations=operations_path)
+    return output
+
+
+def test_graphql_integer_pagination_keeps_defaults_and_literal_limits(tmp_path: Path) -> None:
+    """Allow integer pagination in schema defaults, operation defaults and direct arguments.
+
+    Args:
+        tmp_path: Empty directory for the schema, operation and published project.
+    """
     # Use both supported ways to supply a page size in one query.
     schema = "type Query { records(limit: Int = 10): [String!]! }"
-    document = parse("query Read($limit: Int = 20) { first: records(limit: $limit) second: records(limit: 30) }")
+    query = "query Read($limit: Int = 20) { first: records(limit: $limit) second: records(limit: 30) }"
 
-    # Both inputs must survive the checks used before GraphQL generation.
-    prepared = package_schema(schema)
-    check_operation_values(document)
+    output = generate_record_client(tmp_path, schema, query)
 
-    # Formatting can change while the declared default must stay the same.
-    assert "limit: Int = 10" in prepared, "The published schema lost the default page size."
+    # Formatting can change while all three page sizes must stay the same.
+    published_schema = (output / "schema.graphql").read_text()
+    published_query = (output / "operations.graphql").read_text()
+    assert "limit: Int = 10" in published_schema, "The published schema lost the default page size."
+    assert "$limit: Int = 20" in published_query, "The query lost its variable default."
+    assert "records(limit: 30)" in published_query, "The query lost its literal page size."
 
 
 @pytest.mark.parametrize(

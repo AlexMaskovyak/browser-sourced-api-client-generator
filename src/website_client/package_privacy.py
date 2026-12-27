@@ -1,5 +1,7 @@
 """Prepare definitions for package publication while keeping the original inputs for hashing."""
 
+import base64
+import binascii
 import re
 from collections.abc import Iterator
 from typing import TypeAlias
@@ -9,13 +11,18 @@ from graphql import (
     ArgumentNode,
     DirectiveNode,
     DocumentNode,
+    GraphQLSchema,
     InputValueDefinitionNode,
     IntValueNode,
     StringValueNode,
+    TypeInfo,
+    TypeInfoVisitor,
     VariableDefinitionNode,
+    VariableNode,
     Visitor,
     parse,
     print_ast,
+    separate_operations,
     visit,
 )
 from graphql.language import Node
@@ -50,7 +57,10 @@ def prepare_object(definition: Definition, root: Definition, field: str = "") ->
     Args:
         definition: Object whose keys are OpenAPI keywords.
         root: Validated document used for local references.
-        field: Wire or component name from the enclosing map. Empty for unnamed objects.
+        field: Wire or component name from the enclosing map. Defaults to an empty name.
+
+    Raises:
+        BrowserError: The object contains a private value that cannot be omitted safely.
     """
     # A parameter names itself, while a property gets its name from its parent map.
     declared_name = definition.get("name")
@@ -120,7 +130,8 @@ def input_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
     for key in ("oneOf", "anyOf", "allOf", "prefixItems", "content", "patternProperties"):
         children = schema.get(key, [])
         candidates = children.values() if isinstance(children, dict) else children
-        yield from (item for item in candidates if isinstance(item, dict))
+        child_schemas = (item for item in candidates if isinstance(item, dict))
+        yield from child_schemas
 
 
 def local_schema(root: Definition, reference: str) -> Definition:
@@ -134,6 +145,8 @@ def local_schema(root: Definition, reference: str) -> Definition:
     pointer = unquote(reference.removeprefix("#/"))
     segments = pointer.split("/")
     keys = (part.replace("~1", "/").replace("~0", "~") for part in segments)
+
+    # Traverse only the validated local document, never a remote resource.
     target: JSONValue = root
     try:
         for key in keys:
@@ -155,6 +168,9 @@ def check_link_inputs(link: Definition) -> None:
 
     Args:
         link: OpenAPI link whose parameters and request body may use runtime expressions.
+
+    Raises:
+        BrowserError: A link would send stored private data.
     """
     # Link values are data, so names such as example must never trigger annotation removal.
     for key in ("parameters", "requestBody"):
@@ -167,11 +183,13 @@ def check_link_value(value: JSONValue, field: str = "") -> None:
 
     Args:
         value: Nested link data or scalar request expression.
-        field: Enclosing request name, empty for the top-level payload.
+        field: Enclosing request name. Defaults to an empty name for the top-level payload.
     """
     # Runtime expressions refer to a future exchange and contain no recorded value.
-    if isinstance(value, str) and value.startswith(("$request.", "$response.")):
-        return
+    if isinstance(value, str):
+        runtime_expression = re.fullmatch(r"\$(?:request|response)\.(?:body(?:#/\S*)?|(?:header|query|path)\.[\w.-]+)", value)
+        if runtime_expression and not private_text(value):
+            return
     if private_field(field):
         raise BrowserError("Remove private request values from OpenAPI links before generation.")
 
@@ -182,8 +200,9 @@ def check_link_value(value: JSONValue, field: str = "") -> None:
     elif isinstance(value, list):
         for item in value:
             check_link_value(item)
-    elif isinstance(value, str) and private_text(value):
-        raise BrowserError("Remove private request values from OpenAPI links before generation.")
+    elif isinstance(value, str):
+        if private_text(value):
+            raise BrowserError("Remove private request values from OpenAPI links before generation.")
 
 
 def keep_keyword(key: str, value: JSONValue) -> bool:
@@ -212,15 +231,18 @@ def prepare_keyword(key: str, value: JSONValue, root: Definition) -> JSONValue:
     """
     # Documentation can be replaced. Request constraints must keep their meaning.
     is_documentation = key in {"description", "summary", "title", "x-discovery-limitations"}
-    if is_documentation and isinstance(value, str):
+    replaceable_text = is_documentation and isinstance(value, str)
+    if replaceable_text:
         return public_description(value)
     if key in {"default", "const", "enum"}:
         check_record_values(key, value)
 
     # Security requirements are a list of maps keyed by scheme names.
-    if key == "security" and isinstance(value, list):
+    is_security_list = key == "security" and isinstance(value, list)
+    if is_security_list:
         return [prepare_named_entries(requirement, root) for requirement in value]
-    if isinstance(value, dict) and is_name_map(key):
+    contains_named_entries = isinstance(value, dict) and is_name_map(key)
+    if contains_named_entries:
         return prepare_named_entries(value, root)
     return prepare_value(value, root)
 
@@ -240,8 +262,10 @@ def private_text(text: str) -> bool:
     Args:
         text: Decoded contract text. Empty text has no match.
     """
-    # Basic is also an ordinary adjective. Require a token with base64 credential syntax.
-    authorization = r"\bbearer\s+\S+|\bbasic\s+(?:[A-Za-z0-9+/]{4})+(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?(?=\s|$)"
+    # Basic is also an ordinary adjective. Check for encoded credentials before removing prose.
+    if contains_basic_credentials(text):
+        return True
+    authorization = r"\bbearer\s+\S+"
     credential = r"(?:authorization|cookie|password|secret|session(?:[-_ ]?id)?|token|(?:api|access|private)[-_ ]?key)\s*(?:[:=]|\bis\s+)"
     credential_value = r"\b(?:session[-_ ]?(?:token|id)|api[-_ ]?key|password|secret)\s+\S*[0-9_-]\S*"
 
@@ -254,6 +278,24 @@ def private_text(text: str) -> bool:
     return any(matches)
 
 
+def contains_basic_credentials(text: str) -> bool:
+    """Return whether a Basic authentication value encodes a username and password.
+
+    Args:
+        text: Documentation or contract text, possibly empty or ending in punctuation.
+    """
+    # Decode only plausible tokens. A word such as "user" can also be valid base64.
+    candidates = re.finditer(r"\bbasic\s+([a-z0-9+/]+=*)", text, re.IGNORECASE)
+    for candidate in candidates:
+        try:
+            decoded = base64.b64decode(candidate.group(1), validate=True)
+        except binascii.Error:
+            continue
+        if b":" in decoded:
+            return True
+    return False
+
+
 def check_record_values(keyword: str, value: JSONValue) -> None:
     """Raise BrowserError if a constraint would publish an entire record or list.
 
@@ -262,11 +304,25 @@ def check_record_values(keyword: str, value: JSONValue) -> None:
         value: Literal constraint or list of allowed enum values.
     """
     # The outer enum array describes alternatives, not a sample record.
-    alternatives = value if keyword == "enum" and isinstance(value, list) else [value]
+    is_enum_list = keyword == "enum" and isinstance(value, list)
+    alternatives = value if is_enum_list else [value]
     record_checks = (isinstance(entry, (dict, list)) for entry in alternatives)
     embeds_records = any(record_checks)
     if embeds_records:
         raise BrowserError("Remove record values from OpenAPI defaults and constraints before generation.")
+
+
+def prepare_named_entries(entries: Definition, root: Definition) -> Definition:
+    """Preserve names like example or x-auth and prepare their definitions for publication.
+
+    Args:
+        entries: Wire names and their associated values. An empty map stays empty.
+        root: Original document for checking references and private constraints.
+
+    Raises:
+        BrowserError: A named entry contains an unsafe constraint or private scalar.
+    """
+    return {name: prepare_value(item, root, field=name) for name, item in entries.items()}
 
 
 def is_name_map(key: str) -> bool:
@@ -297,23 +353,13 @@ def is_name_map(key: str) -> bool:
     }
 
 
-def prepare_named_entries(entries: Definition, root: Definition) -> Definition:
-    """Preserve names like example or x-auth and prepare their definitions for publication.
-
-    Args:
-        entries: Wire names and their associated values. An empty map stays empty.
-        root: Original document for checking references and private constraints.
-    """
-    return {name: prepare_value(item, root, field=name) for name, item in entries.items()}
-
-
 def prepare_value(value: JSONValue, root: Definition, *, field: str = "") -> JSONValue:
     """Copy a value recursively or raise BrowserError if a scalar contains private data.
 
     Args:
         value: Scalar, array or object in the OpenAPI definition.
         root: Validated document for resolving references.
-        field: Name supplied by an enclosing map, empty for an unnamed value.
+        field: Name supplied by an enclosing map. Defaults to an empty name.
     """
     # Keep arrays ordered and apply keyword rules only inside definition objects.
     if isinstance(value, list):
@@ -322,7 +368,8 @@ def prepare_value(value: JSONValue, root: Definition, *, field: str = "") -> JSO
         return prepare_object(value, root, field)
 
     # Rewriting executable text would change the generated request.
-    if isinstance(value, str) and private_text(value):
+    contains_private_text = isinstance(value, str) and private_text(value)
+    if contains_private_text:
         raise BrowserError("Remove private values from the OpenAPI contract before generation.")
     return value
 
@@ -339,26 +386,42 @@ def package_schema(schema: str) -> str:
     return print_ast(prepared) + "\n"
 
 
-def check_operation_values(document: DocumentNode) -> None:
+def check_operation_values(document: DocumentNode, *, schema: GraphQLSchema | None = None) -> None:
     """Raise BrowserError for embedded data without rewriting the captured request.
 
     Args:
-        document: Parsed GraphQL operations and their fragments.
+        document: Parsed named GraphQL operations and their fragments.
+        schema: Validated type information, absent by default for captured documents.
     """
-    visit(document, PackageValues(schema=False))
+    # Scope variable defaults to one operation and the fragments it actually uses.
+    operations = separate_operations(document)
+    for operation in operations.values():
+        types = TypeInfo(schema) if schema is not None else None
+        policy = PackageValues(schema=False, types=types)
+        visitor = TypeInfoVisitor(types, policy) if types is not None else policy
+        visit(operation, visitor)
+
+        # A pagination name cannot justify a value also used as a record identifier.
+        unsafe_defaults = policy.numeric_defaults.intersection(policy.non_page_variables)
+        if unsafe_defaults:
+            raise BrowserError("Supply GraphQL record identifiers through variables without embedded defaults.")
 
 
 class PackageValues(Visitor):
     """Distinguish replaceable schema documentation from executable GraphQL values."""
 
-    def __init__(self, *, schema: bool) -> None:
+    def __init__(self, *, schema: bool, types: TypeInfo | None = None) -> None:
         """Select which kind of GraphQL document the visitor checks.
 
         Args:
             schema: True for schema definitions, False for executable operations.
+            types: Current schema-backed input types, None by default for syntax-only checks.
         """
         super().__init__()
         self.schema = schema
+        self.types = types
+        self.numeric_defaults: set[str] = set()
+        self.non_page_variables: set[str] = set()
 
     def enter(
         self,
@@ -380,11 +443,14 @@ class PackageValues(Visitor):
         Raises:
             BrowserError: The value could expose request data and cannot be safely replaced.
         """
-        # Only integer pagination settings can be published as numbers.
+        # Record uses as well as defaults because a variable can feed several arguments.
+        if isinstance(node, VariableNode):
+            is_use = not isinstance(parent, VariableDefinitionNode)
+            if is_use and not pagination_input(parent):
+                self.non_page_variables.add(node.name.value)
+            return None
         if node.kind in {"int_value", "float_value"}:
-            is_page_setting = isinstance(node, IntValueNode) and pagination_input(parent)
-            if not is_page_setting:
-                raise BrowserError("Supply GraphQL numeric input through variables instead of embedding record values.")
+            self.check_number(node, parent)
             return None
         if not isinstance(node, StringValueNode):
             return None
@@ -399,6 +465,33 @@ class PackageValues(Visitor):
         if safe_link:
             return None
         raise BrowserError("Remove embedded GraphQL string values and supply request data through variables.")
+
+    def check_number(self, node: Node, parent: Parent | None) -> None:
+        """Reject non-pagination literals and remember defaults for later usage checks.
+
+        Args:
+            node: Integer or float literal in a declaration or executable operation.
+            parent: Enclosing input, if present. An unknown input raises BrowserError.
+        """
+        # An ID may accept integers on the wire but does not describe a page size.
+        input_type = self.types.get_input_type() if self.types is not None else None
+        integer_input = input_type is None or str(input_type) in {"Int", "Int!"}
+        is_page_setting = isinstance(node, IntValueNode) and integer_input and pagination_input(parent)
+        if not is_page_setting:
+            raise BrowserError("Supply GraphQL numeric input through variables instead of embedding record values.")
+        if isinstance(parent, VariableDefinitionNode):
+            self.numeric_defaults.add(parent.variable.name.value)
+
+
+def enclosing_directive(ancestors: list[Parent]) -> str | None:
+    """Return the nearest directive name or None outside a directive.
+
+    Args:
+        ancestors: Visitor ancestors from the root through the containing argument list.
+    """
+    directives = (ancestor for ancestor in reversed(ancestors) if isinstance(ancestor, DirectiveNode))
+    nearest = next(directives, None)
+    return nearest.name.value if nearest else None
 
 
 def pagination_input(parent: Parent | None) -> bool:
@@ -418,14 +511,3 @@ def pagination_input(parent: Parent | None) -> bool:
     else:
         return False
     return name in {"limit", "offset", "first", "last", "page", "pageSize"}
-
-
-def enclosing_directive(ancestors: list[Parent]) -> str | None:
-    """Return the nearest directive name or None outside a directive.
-
-    Args:
-        ancestors: Visitor ancestors from the root through the containing argument list.
-    """
-    directives = (ancestor for ancestor in reversed(ancestors) if isinstance(ancestor, DirectiveNode))
-    nearest = next(directives, None)
-    return nearest.name.value if nearest else None
