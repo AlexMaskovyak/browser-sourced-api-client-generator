@@ -56,7 +56,7 @@ The diagram follows the portable `discover` and `import` workflows. The separate
 
 ## Design the consolidated output
 
-Keep the manifest as the portable list of services and their definitions. Start with one REST service. Its approved OpenAPI file should be usable by a standard HTTP client, a mock or a client generator. A caller chooses the method and path from OpenAPI, supplies the path and query values, and provides runtime authorization separately. The manifest also carries supported GraphQL documents and available schemas. See the [plan's acceptance checks](PLAN.md#plan-the-portable-evidence-handoff).
+The current manifest embeds definitions for multiple services. The following design adds a publication step and separately usable files, starting with one REST service. Its approved OpenAPI file should be usable by a standard HTTP client, a mock or a client generator. A caller chooses the method and path from OpenAPI, supplies the path and query values, and provides runtime authorization separately. The manifest also carries supported GraphQL documents and available schemas. See the [plan's acceptance checks](PLAN.md#plan-the-portable-evidence-handoff).
 
 ```mermaid
 flowchart TD
@@ -74,7 +74,7 @@ flowchart TD
 
 ### Read private inputs and describe the exchange
 
-The operator owns raw captures, scripts and supplied definitions. Each reader removes private values before storing observations, temporary conversion inputs or diagnostics. Keep retained originals under the operator's control.
+The operator owns raw captures, scripts and supplied definitions. In the proposed design, each reader must remove private values before storing observations, temporary conversion inputs or diagnostics. Keep retained originals under the operator's control.
 
 The reader records the API address, HTTP method, route, path and query names, request encoding, and available response variants by status and media type. A REST definition can use those fields directly. A GraphQL observation also has an operation document and fragments. A computed URL stays unresolved.
 
@@ -84,11 +84,11 @@ Discovery groups by origin before inferring REST shapes. The manifest merger com
 
 ### Review, publish and use the result
 
-The publisher checks filenames, descriptions, source copies, examples, reports and structured fields. It keeps ambiguous content private and explains local failures without printing private values. The manifest writer hashes approved bytes and preserves the last approved export if publication fails.
+The proposed publisher must check filenames, descriptions, source copies, examples, reports and structured fields. It keeps ambiguous content private and explains local failures without printing private values. The manifest writer hashes approved bytes and preserves the last approved export if publication fails.
 
 The approved manifest supplies per-service definitions and a coverage report. A standard HTTP caller uses the extracted OpenAPI with its own connection settings. The existing generators produce Python and CLI commands. Keep runtime credentials outside the manifest.
 
-A local synthetic check showed why the review stage matters. A marker in an imported OpenAPI description survived in the source and normalized documents while the service was `ready`. That status describes suitability for generation. Export approval checks the content separately.
+Imported definitions retain source text, including descriptions and examples. A service marked `ready` can generate a client. Before sharing its files, the proposed publisher must also check that text for private values.
 
 If the current merger rejects conflicting schemas, choose the intended source or separate the services, then rerun with the saved inputs. If the proposed publisher holds a candidate, correct or exclude the affected input and rebuild in a new destination. The [pipeline guide](docs/discovery-pipeline.md#handle-failure-and-restart) covers current commands and recovery. The [manifest format](docs/discovery-manifest-format.md) covers the file structure.
 
