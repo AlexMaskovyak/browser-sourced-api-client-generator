@@ -10,6 +10,7 @@ import yaml
 
 from tests.support.api_manifests import FIXTURES, graphql_manifest, openapi_manifest
 from website_client.browser import BrowserError
+from website_client.definitions import openapi_document
 from website_client.discovery_manifest import digest, encoded, merge_manifests, read_manifest, write_manifest
 from website_client.discovery_manifest.records import Artifact, Manifest, Producer, Protocol, Service, Source, Stage, Status
 from website_client.normalization import normalize_manifest, select_service
@@ -405,3 +406,58 @@ def _required_field_manifest(required: str, example_field: str, property_name: s
     revised = Artifact.create("required.json", "openapi", content, "external")
     updated_service = replace(service, schema_artifact=revised.id)
     return Manifest.create((revised,), (updated_service,))
+
+
+@pytest.mark.parametrize("name", [None, "links", "requestBody", "parameters"])
+@pytest.mark.parametrize("version", ["3.0.3", "3.1.0"])
+def test_link_values_never_supply_disputed_field_names(name: str | None, version: str) -> None:
+    """Omit schema-shaped Link literals while comparing actual requirements.
+
+    Args:
+        name: Real property containing conflicting requirements, or None for unchanged real schemas.
+        version: Dialect used to validate the Link values and the schemas.
+    """
+    first = _manifest_with_link("id", "syntheticFirst", name, version)
+    second = _manifest_with_link("title", "syntheticSecond", name, version)
+    expected = r"^Conflicting schemas for one service;"
+    if name:
+        expected = r"^Conflicting schemas for one service\. Disputed required fields: id, title$"
+
+    # Check response links and reusable links in both manifest orders.
+    for inputs in ((first, second), (second, first)):
+        with pytest.raises(BrowserError, match=expected):
+            merge_manifests(inputs)
+
+
+def _manifest_with_link(required: str, marker: str, name: str | None, version: str) -> Manifest:
+    """Return a manifest with Link literals shaped like schemas.
+
+    Args:
+        required: Genuine field requirement to put under the named property.
+        marker: Synthetic value that appears only in Link data.
+        name: Property to hold the real schema, or None to retain the original schema.
+        version: OpenAPI version used when checking the test document.
+    """
+    original = openapi_manifest()
+    (artifact,) = original.artifacts
+    (service,) = original.services
+    definition = json.loads(artifact.content)
+    definition["openapi"] = version
+    operation = definition["paths"]["/items/{item_id}"]["get"]
+    response = operation["responses"]["200"]
+
+    # Link data can be arbitrary JSON, including objects that mimic schema structures.
+    literal = {"schema": {"required": [marker]}}
+    # The 3.0 validator accepts an object in a Link parameter as well as in its body.
+    parameter = literal if version == "3.0.3" else "$response.body#/id"
+    link = {"operationId": "create_item", "parameters": {"item_id": parameter}, "requestBody": literal}
+    response["links"] = {"next": link}
+    definition.setdefault("components", {})["links"] = {"schema": link}
+    if name:
+        media = response["content"]["application/json"]
+        media["schema"] = {"properties": {name: {"required": [required]}}}
+
+    validated = openapi_document(definition)
+    updated = Artifact.create("linked.json", "openapi", json.dumps(validated), "external")
+    updated_service = replace(service, schema_artifact=updated.id)
+    return Manifest.create((updated,), (updated_service,))

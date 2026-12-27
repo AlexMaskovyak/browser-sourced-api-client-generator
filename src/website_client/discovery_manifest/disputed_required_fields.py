@@ -1,7 +1,7 @@
 """Compare explicit field requirements at matching OpenAPI schema locations."""
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 
 from ..browser import BrowserError
 from ..definitions import openapi_document
@@ -11,7 +11,6 @@ from .records import Artifact, Kind
 SCHEMA_MAPS = frozenset({"properties", "patternProperties", "schemas", "$defs", "definitions", "dependentSchemas"})
 SCHEMA_KEYWORDS = frozenset(
     {
-        "schema",
         "items",
         "prefixItems",
         "allOf",
@@ -28,6 +27,47 @@ SCHEMA_KEYWORDS = frozenset(
         "unevaluatedProperties",
     }
 )
+# Only follow OpenAPI locations that can lead to Schema Objects. Links,
+# examples, and other literal data do not have a path into these contexts.
+OBJECT_CHILDREN = {
+    "document": {"paths": "paths", "webhooks": "paths", "components": "components"},
+    "components": {
+        "schemas": "schema_map",
+        "parameters": "parameters",
+        "headers": "parameters",
+        "requestBodies": "request_bodies",
+        "responses": "responses",
+        "callbacks": "callbacks",
+        "pathItems": "paths",
+    },
+    "path_item": {
+        "get": "operation",
+        "put": "operation",
+        "post": "operation",
+        "delete": "operation",
+        "options": "operation",
+        "head": "operation",
+        "patch": "operation",
+        "trace": "operation",
+        "parameters": "parameter",
+    },
+    "operation": {"parameters": "parameter", "requestBody": "request_body", "responses": "responses", "callbacks": "callbacks"},
+    "parameter": {"schema": "schema", "content": "content"},
+    "request_body": {"content": "content"},
+    "response": {"content": "content", "headers": "parameters"},
+    "media_type": {"schema": "schema", "encoding": "encodings"},
+    "encoding": {"headers": "parameters"},
+}
+MAP_CHILDREN = {
+    "paths": "path_item",
+    "parameters": "parameter",
+    "request_bodies": "request_body",
+    "responses": "response",
+    "callbacks": "callback",
+    "callback": "path_item",
+    "content": "media_type",
+    "encodings": "encoding",
+}
 FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}")
 
 
@@ -94,6 +134,8 @@ def _child_context(
     *,
     schema_maps: frozenset[str] = SCHEMA_MAPS,
     schema_keywords: frozenset[str] = SCHEMA_KEYWORDS,
+    object_children: Mapping[str, Mapping[str, str]] = OBJECT_CHILDREN,
+    map_children: Mapping[str, str] = MAP_CHILDREN,
 ) -> str | None:
     """Return the next comparison context or None for sample data, extensions and unrelated keywords.
 
@@ -101,7 +143,9 @@ def _child_context(
         context: Parent OpenAPI container, schema or map of named schemas.
         key: Child key from either JSON or YAML.
         schema_maps: Keywords introducing named schemas, default SCHEMA_MAPS.
-        schema_keywords: Keywords containing schemas or schema arrays, default SCHEMA_KEYWORDS.
+        schema_keywords: Schema keywords containing schemas or schema arrays, default SCHEMA_KEYWORDS.
+        object_children: Allowed child keys for fixed OpenAPI objects, default OBJECT_CHILDREN.
+        map_children: Child context for each named OpenAPI map, default MAP_CHILDREN.
     """
     # Property names are data model identifiers even when they resemble reserved keywords.
     if context == "schema_map":
@@ -111,18 +155,18 @@ def _child_context(
     if key.startswith("x-"):
         return None
 
-    # A default response contains a response definition. A schema default contains a sample.
-    if key == "default":
-        return "response" if context == "responses" else None
-    if key in {"example", "examples", "enum", "const"}:
-        return None
-    if key in schema_maps:
-        return "schema_map"
-    if key in schema_keywords:
-        return "schema"
+    # Schema keywords are meaningful only inside a Schema Object.
     if context == "schema":
-        return None
-    return key
+        if key in schema_maps:
+            return "schema_map"
+        return "schema" if key in schema_keywords else None
+
+    # A named map supplies names, while a fixed object supplies declared fields.
+    map_context = map_children.get(context)
+    if map_context is not None:
+        return map_context
+    allowed_fields = object_children.get(context, {})
+    return allowed_fields.get(key)
 
 
 def _disputed_properties(existing: dict[str, object], candidate: dict[str, object], *, field_name: re.Pattern[str] = FIELD_NAME) -> Iterator[str]:
