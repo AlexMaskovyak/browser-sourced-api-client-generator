@@ -959,3 +959,139 @@ def test_operation_callback_can_reference_a_vetted_callback() -> None:
     decision = review_export("manifest.json", _definition_bytes(definition), public_text=vocabulary)
 
     assert decision.approved, "Review refused a vetted operation callback reference"
+
+
+@pytest.mark.parametrize(
+    ("section", "sibling", "expected"),
+    [
+        ("parameters", {"sample": "Public"}, False),
+        ("responses", {"sample": "Public"}, False),
+        ("requestBodies", {"sample": "Public"}, False),
+        ("headers", {"sample": "Public"}, False),
+        ("securitySchemes", {"sample": "Public"}, False),
+        ("parameters", {}, True),
+        ("schemas", {"type": "string"}, True),
+        ("pathItems", {"description": "Public"}, True),
+    ],
+)
+def test_reference_siblings_follow_the_declaration_kind(section: str, sibling: dict[str, object], expected: bool) -> None:
+    """Allow supported Schema and Path Item siblings and withhold unknown Reference Object members.
+
+    Args:
+        section: Component collection containing the reference and its local target.
+        sibling: Additional members stored beside the reference.
+        expected: Whether these members can be exported in the selected declaration.
+    """
+    targets = {
+        "parameters": {"name": "Item", "in": "query", "schema": {"type": "string"}},
+        "schemas": {"type": "string"},
+        "pathItems": {},
+        "requestBodies": {"content": {}},
+        "headers": {"schema": {"type": "string"}},
+        "securitySchemes": {"type": "http", "scheme": "basic"},
+        "responses": {"description": "Public"},
+    }
+    version = "3.1.0" if section in {"schemas", "pathItems"} else "3.0.3"
+    pointer = f"#/components/{section}/Item"
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.0.3",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "components",
+            "Item",
+            "Alias",
+            section,
+            pointer,
+            "$ref",
+            "type",
+            "string",
+            "name",
+            "in",
+            "query",
+            "schema",
+            "get",
+            "responses",
+            "200",
+            "description",
+            "Public",
+            "sample",
+            "content",
+            "scheme",
+            "http",
+            "basic",
+        }
+    )
+    declarations = {"Item": targets[section], "Alias": {"$ref": pointer, **sibling}}
+    definition = {"openapi": version, "info": {"title": "Inventory", "version": "1"}, "paths": {}, "components": {section: declarations}}
+
+    decision = review_export("manifest.json", _definition_bytes(definition), public_text=vocabulary)
+
+    assert decision.approved is expected, f"Review mishandled a reference sibling in {section}"
+
+
+@pytest.mark.parametrize(
+    ("pointer", "trust_original", "expected"),
+    [
+        ("#/components/callbacks/Public%2ECallback", True, True),
+        ("#/components/callbacks/Public%2ECallback", False, False),
+        ("#/components/callbacks/Public%252ECallback", True, False),
+    ],
+)
+def test_callback_aliases_decode_fragments_once(pointer: str, trust_original: bool, expected: bool) -> None:
+    """Resolve encoded callback names for reusable and operation-level references.
+
+    Args:
+        pointer: Fragment spelling used in the serialized document.
+        trust_original: Whether the supplied spelling was independently vetted.
+        expected: Whether the callback chain is both resolvable and public.
+    """
+    # The operation uses the alias, so the graph and the direct reference must agree.
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "/items",
+            "get",
+            "responses",
+            "200",
+            "description",
+            "Public",
+            "components",
+            "callbacks",
+            "Public.Callback",
+            "Alias",
+            "Call",
+            "$ref",
+            "#/components/callbacks/Public.Callback",
+            "#/components/callbacks/Alias",
+        }
+    )
+    if trust_original:
+        vocabulary |= {pointer}
+    aliases = {"Public.Callback": {}, "Alias": {"$ref": pointer}}
+    operation = {"responses": {"200": {"description": "Public"}}, "callbacks": {"Call": {"$ref": "#/components/callbacks/Alias"}}}
+    definition = {
+        "openapi": "3.1.0",
+        "info": {"title": "Inventory", "version": "1"},
+        "paths": {"/items": {"get": operation}},
+        "components": {"callbacks": aliases},
+    }
+
+    decision = review_export("manifest.json", _definition_bytes(definition), public_text=vocabulary)
+
+    assert decision.approved is expected, "Review failed to distinguish callback resolution from approval of the original bytes"
