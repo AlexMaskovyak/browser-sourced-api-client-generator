@@ -317,21 +317,6 @@ def has_private_numeric_value(schema: Definition, root: Definition, *, credentia
     return False
 
 
-def numeric_kind(definitions: tuple[Definition, ...], inherited: NumericKind) -> NumericKind:
-    """Return the numeric type shared by a value's unconditional constraints.
-
-    Args:
-        definitions: Current schema and unconditional references and composition branches.
-        inherited: Numeric type already imposed on the same value by its enclosing schema.
-    """
-    # Bounds on a string schema remain inapplicable even inside a child that omits its type.
-    nonnumeric_types = (excludes_numeric_values(item.get("type")) for item in definitions)
-    if inherited == "nonnumeric" or any(nonnumeric_types):
-        return "nonnumeric"
-    integer_types = (has_integer_number_type(item.get("type")) for item in definitions)
-    return "integer" if inherited == "integer" or any(integer_types) else "number"
-
-
 def numeric_range(definitions: tuple[Definition, ...], inherited: NumericRange) -> NumericRange:
     """Return the tightest numeric interval for this branch.
 
@@ -347,6 +332,21 @@ def numeric_range(definitions: tuple[Definition, ...], inherited: NumericRange) 
     lower = max(chain(inherited_lower, lower_bounds), key=lambda bound: (bound.value, not bound.inclusive), default=None)
     upper = min(chain(inherited_upper, upper_bounds), key=lambda bound: (bound.value, bound.inclusive), default=None)
     return NumericRange(kind=numeric_kind(definitions, inherited.kind), lower=lower, upper=upper)
+
+
+def numeric_kind(definitions: tuple[Definition, ...], inherited: NumericKind) -> NumericKind:
+    """Return the numeric type shared by a value's unconditional constraints.
+
+    Args:
+        definitions: Current schema and unconditional references and composition branches.
+        inherited: Numeric type already imposed on the same value by its enclosing schema.
+    """
+    # Bounds on a string schema remain inapplicable even inside a child that omits its type.
+    nonnumeric_types = (excludes_numeric_values(item.get("type")) for item in definitions)
+    if inherited == "nonnumeric" or any(nonnumeric_types):
+        return "nonnumeric"
+    integer_types = (has_integer_number_type(item.get("type")) for item in definitions)
+    return "integer" if inherited == "integer" or any(integer_types) else "number"
 
 
 def has_single_numeric_value(bounds: NumericRange) -> bool:
@@ -971,7 +971,7 @@ def has_link_property_rule(schema: Definition, member: str, *, includes_fallback
         member: Literal object property name.
         includes_fallback: True for required descendants whose own fallback can evaluate the key.
     """
-    # An explicit additionalProperties rule covers any name outside its own declarations.
+    # A required child's fallback covers members left over after its other rules.
     child_fallback = schema.get("unevaluatedProperties")
     has_child_fallback = includes_fallback and (child_fallback is True or isinstance(child_fallback, dict))
     has_direct_rule = has_child_fallback or "additionalProperties" in schema or member in schema.get("properties", {})
@@ -1283,8 +1283,8 @@ def prepare_schema_keyword(key: str, value: JSONValue, root: Definition) -> JSON
     if key in {"discriminator", "xml", "externalDocs"}:
         return prepare_value(value, root)
 
-    # A custom annotation named required or schema inside this payload is just data.
-    return prepare_value(value, root, context="schema_annotation")
+    # A custom keyword supplies the field name for annotations stored as scalar values.
+    return prepare_value(value, root, field=key, context="schema_annotation")
 
 
 def prepare_server_url(url: str, server: Definition) -> str:

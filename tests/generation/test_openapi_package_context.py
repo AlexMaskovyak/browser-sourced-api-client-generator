@@ -2410,19 +2410,23 @@ def test_dynamic_reference_stops_generation_without_exposing_a_default(tmp_path:
     assert_private_input_rejected(tmp_path, json.dumps(definition), sample, pointer, reason_fragment="dynamic")
 
 
-@pytest.mark.parametrize("location", ["direct", "properties", "parameters"])
+@pytest.mark.parametrize("location", ["schema", "direct", "properties", "parameters"])
 def test_private_annotation_field_stops_generation(tmp_path: Path, location: str) -> None:
     """Reject a stored credential recognized solely by its annotation field name.
 
     Args:
         tmp_path: Temporary parent for the requested project.
-        location: Direct entry or a nested properties or parameters name map.
+        location: Schema keyword, direct annotation entry or nested properties or parameters name map.
     """
     # The string contains no recognizable private identifier on its own.
     sample = "opaque-t9Z"
     entry = {"session_token": sample}
-    annotation = entry if location == "direct" else {location: entry}
-    source = response_property_source("details", {"type": "string", "customAnnotation": annotation})
+    schema = {"type": "string"}
+    if location == "schema":
+        schema.update(entry)
+    else:
+        schema["customAnnotation"] = entry if location == "direct" else {location: entry}
+    source = response_property_source("details", schema)
 
     assert_private_input_rejected(tmp_path, source, sample)
 
