@@ -24,7 +24,7 @@ HTTP_VERSION_BY_BROWSER_PROTOCOL = {
 
 
 class _BrowserRequest(TypedDict, total=False):
-    """Chrome request fields read before retaining an exchange."""
+    """Chrome request fields used to start a pending capture entry."""
 
     url: str
     method: str
@@ -81,7 +81,7 @@ class _CapturedResponse(TypedDict, total=False):
 
 
 class _CapturedRequest(TypedDict):
-    """Fields retained from the request before discovery sanitizes the exchange."""
+    """Request fields retained before discovery sanitizes the capture entry."""
 
     url: str | None
     method: str | None
@@ -89,8 +89,8 @@ class _CapturedRequest(TypedDict):
     httpVersion: NotRequired[str]
 
 
-class _PendingExchange(TypedDict):
-    """Exchange awaiting completion, with temporary timing and byte accounting."""
+class _PendingCaptureEntry(TypedDict):
+    """Pending request and available response fields, with timing and body byte counts."""
 
     request: _CapturedRequest
     response: _CapturedResponse
@@ -113,13 +113,13 @@ class NetworkCapture:
 
         Args:
             session: Browser session that supplies page origin and protocol events.
-            max_entries: Maximum number of completed exchanges to retain.
+            max_entries: Maximum number of sanitized HAR entries to retain.
             defer_bodies: Wait for drain before reading completed response bodies.
         """
         self.session = session
         self.connection = session._connection
         self.discovery = Discovery(max_entries)
-        self.pending: dict[str, _PendingExchange] = {}
+        self.pending: dict[str, _PendingCaptureEntry] = {}
         # The queue stores the request ID, completion time and failed-load flag.
         self.finished: deque[tuple[str, float, bool]] = deque()
         self.reading_finished = False
@@ -139,7 +139,7 @@ class NetworkCapture:
 
         Returns:
             The recorder's Discovery. Its entries list contains the sanitized
-            exchanges for the HTTP archive (HAR) and is empty if none were kept.
+            HTTP Archive (HAR) entries and is empty if none were kept.
             Its endpoints mapping uses (origin, path, HTTP method, operation
             name) tuples of strings as keys. The operation name is empty if no
             GraphQL operation was identified. Each value contains an observation
@@ -278,7 +278,7 @@ class NetworkCapture:
         }
 
     def _record_redirect(self, identifier: str, response: _BrowserResponse) -> None:
-        """Finish the previous exchange before reusing its request ID.
+        """Record the redirect request and response before reusing the request ID.
 
         Args:
             identifier: Request ID still present in the pending queue.
@@ -324,7 +324,7 @@ class NetworkCapture:
             self.reading_finished = False
 
     def _record_finished(self, identifier: str, ended: float, failed: bool) -> None:
-        """Record a completed exchange and release its pending request budget.
+        """Record the finished request and available response fields and release pending storage.
 
         Args:
             identifier: Request ID from the completion event.

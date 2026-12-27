@@ -18,7 +18,7 @@ def test_redirect_cannot_attach_cross_origin_response_to_allowed_request() -> No
     assert set(capture.capture.pending) == {"one"}, "The same-origin request must be pending before the redirect."
 
     _send_request(capture, "https://external.test/records")
-    assert capture.capture.pending == {}, "Reusing the request ID at a different origin must drop the original exchange."
+    assert capture.capture.pending == {}, "Reusing the request ID at a different origin must drop the original pending request."
 
     _complete_request(capture)
 

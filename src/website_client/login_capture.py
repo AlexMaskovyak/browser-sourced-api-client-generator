@@ -25,7 +25,7 @@ class LoginCaptureResult:
 
 
 class LoginCapture:
-    """Retain sanitized successful same-origin JSON GET exchanges without replay."""
+    """Retain sanitized HAR entries for successful same-origin JSON GETs without replay."""
 
     def __init__(self, session):
         """Construct a passive capture collector for the session without installing a listener."""
@@ -91,7 +91,7 @@ class LoginCapture:
 
 
 def _successful_json_object(entry):
-    """Return whether a sanitized exchange has a successful JSON object response."""
+    """Return whether a sanitized HAR entry has a successful JSON object response."""
     response = entry["response"]
     content = response["content"]
     if not 200 <= response["status"] < 300:

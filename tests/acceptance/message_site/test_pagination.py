@@ -200,7 +200,7 @@ def save_consumer_proof(path, interface, expected_records, actual_pages, request
 
 
 def assert_pagination_capture(project):
-    """Require paired sanitized HAR evidence for the no-cursor and continuation exchanges."""
+    """Check the sanitized HAR entries for the first page and the continuation request."""
     capture = json.loads((project / "capture.har").read_text())
     entries = [entry for entry in capture["log"]["entries"] if urlsplit(entry["request"]["url"]).path == "/messages"]
     assert len(entries) == 2, "Capture lost a browser pagination request/response pair."

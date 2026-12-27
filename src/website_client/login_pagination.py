@@ -38,14 +38,14 @@ class _CollectionContent(TypedDict):
 
 
 class _CollectionResponse(TypedDict):
-    """HTTP status and content fields read from an exchange."""
+    """HTTP status and content fields read from a HAR entry."""
 
     status: int
     content: _CollectionContent
 
 
-class CollectionExchange(TypedDict):
-    """Fields pagination reads from an exchange retained by the recorder."""
+class CollectionHAREntry(TypedDict):
+    """Request and response fields pagination reads from a sanitized HAR entry."""
 
     request: _CollectionRequest
     response: _CollectionResponse
@@ -219,11 +219,11 @@ def block_new_workers(session: BrowserSession) -> bool:
     return not result.get("exceptionDetails") and result.get("result", {}).get("value") is True
 
 
-def collection_target(entries: Iterable[CollectionExchange]) -> str | None:
+def collection_target(entries: Iterable[CollectionHAREntry]) -> str | None:
     """Find the collection that a single optional Next click may read.
 
     Args:
-        entries: Sanitized exchanges. Each request supplies its URL and HTTP method.
+        entries: Sanitized HAR entries. Each request supplies its URL and HTTP method.
             Each response supplies its status, MIME type and optional body text.
 
     Returns:

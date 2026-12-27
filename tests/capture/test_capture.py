@@ -69,15 +69,15 @@ def test_capture_discards_request_headers_and_sanitizes_response_values() -> Non
     capture.event("Network.loadingFinished", {"requestId": "one"})
 
     exported_files = capture.discovery.files("browser")
-    [exported_exchange] = json.loads(exported_files["capture.har"])["log"]["entries"]
-    observed_body = json.loads(exported_exchange["response"]["content"]["text"])
+    [exported_entry] = json.loads(exported_files["capture.har"])["log"]["entries"]
+    observed_body = json.loads(exported_entry["response"]["content"]["text"])
     assert observed_body == {"id": "[REDACTED]"}
-    assert exported_exchange["request"]["headers"] == []
+    assert exported_entry["request"]["headers"] == []
     files_with_private_values = [name for name, content in exported_files.items() if "private-token" in content or "private-response" in content]
     assert files_with_private_values == []
 
 
-def test_same_origin_redirect_records_both_exchanges_without_retaining_prior_body_bytes() -> None:
+def test_same_origin_redirect_records_both_har_entries_and_reads_only_the_final_body() -> None:
     """A reused request ID records the redirect before the final response under that ID."""
     capture, connection = _network_capture()
     original_body = '{"count":1}'
@@ -99,8 +99,8 @@ def test_same_origin_redirect_records_both_exchanges_without_retaining_prior_bod
     _send_response(capture)
     capture.event("Network.loadingFinished", {"requestId": "one"})
 
-    observed_exchanges = [(entry["request"]["url"], entry["response"]["status"]) for entry in capture.discovery.entries]
-    assert observed_exchanges == [("https://example.test/start", 303), ("https://example.test/items", 200)]
+    observed_entries = [(entry["request"]["url"], entry["response"]["status"]) for entry in capture.discovery.entries]
+    assert observed_entries == [("https://example.test/start", 303), ("https://example.test/items", 200)]
     connection.call.assert_called_once_with("Network.getResponseBody", {"requestId": "one"})
 
 
@@ -134,7 +134,7 @@ def test_reversed_completions_pair_each_body_with_its_request(defer_bodies: bool
     _send_request(capture, identifier="first", url="https://example.test/first")
     _send_request(capture, identifier="second", url="https://example.test/second")
 
-    expected_exchanges = [
+    expected_entries = [
         ("https://example.test/second", 201, {"second_field"}),
         ("https://example.test/first", 200, {"first_field"}),
     ]
@@ -149,7 +149,7 @@ def test_reversed_completions_pair_each_body_with_its_request(defer_bodies: bool
     capture.event("Network.loadingFinished", {"requestId": "first"})
     capture.drain()
 
-    observed_exchanges = [
+    observed_entries = [
         (
             entry["request"]["url"],
             entry["response"]["status"],
@@ -157,7 +157,7 @@ def test_reversed_completions_pair_each_body_with_its_request(defer_bodies: bool
         )
         for entry in capture.discovery.entries
     ]
-    assert observed_exchanges == expected_exchanges
+    assert observed_entries == expected_entries
     assert connection.call.call_args_list == expected_body_calls
     assert not capture.pending
 
@@ -229,10 +229,10 @@ def test_response_body_failure_preserves_endpoint_metadata_and_reports_gap(monke
     capture.drain()
 
     assert capture.body_failures == 1
-    [exchange] = capture.discovery.entries
-    assert exchange["request"]["url"] == "https://example.test/items"
-    assert exchange["response"]["status"] == 200
-    assert "text" not in exchange["response"]["content"]
+    [entry] = capture.discovery.entries
+    assert entry["request"]["url"] == "https://example.test/items"
+    assert entry["response"]["status"] == 200
+    assert "text" not in entry["response"]["content"]
     assert len(capture.discovery.endpoints) == 1
 
 

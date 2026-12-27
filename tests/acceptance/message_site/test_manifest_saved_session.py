@@ -176,10 +176,10 @@ def capture_dashboard(site: MessageSite, destination: Path) -> None:
         page = discovery_command.connection.page
         message_request_prefix = site.message_path + "?"
 
-        with page.expect_response(lambda response: message_request_prefix in response.url) as message_exchange:
+        with page.expect_response(lambda response: message_request_prefix in response.url) as message_response_event:
             page.reload()
 
-        dashboard_message = message_exchange.value.json()
+        dashboard_message = message_response_event.value.json()
         assert dashboard_message == site.messages["m1"], "The dashboard must fetch the fixture's first message during discovery."
 
         definition_url = site.url.rsplit("/", 1)[0] + "/openapi.json"

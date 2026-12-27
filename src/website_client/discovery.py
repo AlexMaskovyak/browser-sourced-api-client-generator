@@ -324,13 +324,13 @@ class Discovery:
         max_http_version_characters: int = MAX_HTTP_VERSION_CHARACTERS,
         max_entry_duration_milliseconds: int = MAX_ENTRY_DURATION_MILLISECONDS,
     ) -> None:
-        """Sanitize one observed exchange and accumulate inferred endpoint and schema evidence.
+        """Sanitize one captured request and its available response fields to infer endpoints and schemas.
 
         Strip headers, cookies and values before retaining HAR entries. Invalid or over-limit
         observations count as omissions; successful responses may supply real definitions.
 
         Args:
-            entry: Original browser or imported HAR exchange before redaction.
+            entry: Browser capture or imported HAR entry before redaction.
             authentication_name: Pattern identifying authentication operations kept out of public evidence.
             max_http_version_characters: Maximum characters to inspect in an HTTP version field.
             max_entry_duration_milliseconds: Maximum timing value retained in the exported HAR.
@@ -368,11 +368,11 @@ class Discovery:
             if "json" in response_mime and isinstance(body, dict) and type(body.get("id")) in {str, int}:
                 response_record_id = str(body["id"]) or None
             collection_key = (base, path.rstrip("/") or "/")
-            is_rest_exchange = not graphql and not graphql_unknown
-            if method == "POST" and status == 201 and is_rest_exchange and response_record_id is not None and collection_key in self.collection_ids:
+            is_rest_request = not graphql and not graphql_unknown
+            if method == "POST" and status == 201 and is_rest_request and response_record_id is not None and collection_key in self.collection_ids:
                 record_digest = hashlib.sha256(response_record_id.encode()).digest()
                 self.collection_ids[collection_key].add(record_digest)
-            if method == "GET" and 200 <= status < 300 and is_rest_exchange:
+            if method == "GET" and 200 <= status < 300 and is_rest_request:
                 if binary_response:
                     base, path, path_params = route(request["url"], self.collection_ids)
                 elif "json" in response_mime:
@@ -521,7 +521,7 @@ class Discovery:
             self.failures += 1
 
     def har_text(self):
-        """Serialize sanitized exchanges after resolving observed business approval pairs."""
+        """Serialize sanitized HAR entries after resolving observed business approval pairs."""
         self._approvals.publish(self.documents, self.document_sources)
         self._downloads.publish()
         return (
@@ -637,7 +637,7 @@ class Discovery:
 
 
 def import_har(path, max_entries=DEFAULT_MAX_ENTRIES):
-    """Load a size-bounded HAR and pass each exchange through the discovery sanitizer."""
+    """Load a size-bounded HAR and pass each entry through the discovery sanitizer."""
     try:
         from .discovery_manifest import read_text
 

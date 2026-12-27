@@ -1,4 +1,4 @@
-"""Check redaction and inferred API definitions for synthetic network exchanges."""
+"""Check redaction and inferred API definitions for synthetic HAR entries."""
 
 import base64
 import json
@@ -26,14 +26,14 @@ def private_value() -> str:
     return "private-value-never-persist"
 
 
-def synthetic_exchange(
+def synthetic_har_entry(
     url: str | None = None,
     payload: dict[str, Any] | None = None,
     response: dict[str, Any] | None = None,
     *,
-    private_marker: str = "private-exchange-value",
+    private_marker: str = "private-har-value",
 ) -> dict[str, Any]:
-    """Build a synthetic HTTP exchange with the caller's private marker.
+    """Build a synthetic HAR entry with the caller's private marker.
 
     Args:
         url: Request URL. Omit for a sample item URL with a private query value.
@@ -73,12 +73,12 @@ def test_infers_one_rest_route_from_two_item_requests_and_redacts_the_har(privat
     """Require one parameterized REST route and two sanitized HAR entries.
 
     Args:
-        private_value: Test value that must be removed from both captured exchanges.
+        private_value: Test value that must be removed from both HAR entries.
     """
     discovery = Discovery()
     second_item_url = f"https://example.test/api/items/456?search={private_value}"
-    discovery.add(synthetic_exchange(private_marker=private_value))
-    discovery.add(synthetic_exchange(second_item_url, private_marker=private_value))
+    discovery.add(synthetic_har_entry(private_marker=private_value))
+    discovery.add(synthetic_har_entry(second_item_url, private_marker=private_value))
 
     files = discovery.files("har")
 
@@ -119,7 +119,7 @@ def test_exports_both_graphql_operations_without_private_comments_or_values(priv
     discovery = Discovery()
     for name in ("Items", "People"):
         discovery.add(
-            synthetic_exchange(
+            synthetic_har_entry(
                 "https://graphql.example.test/graphql?operationName=" + name,
                 {
                     "operationName": name,
@@ -159,7 +159,7 @@ def test_graphql_literal_values_are_not_exported(literal: str, private_marker: s
     """
     discovery = Discovery()
     discovery.add(
-        synthetic_exchange(
+        synthetic_har_entry(
             "https://example.test/graphql",
             {
                 "operationName": "Items",
@@ -183,7 +183,7 @@ def test_exports_a_schema_from_a_successful_introspection_response() -> None:
     introspection = graphql_sync(schema, get_introspection_query()).formatted
     discovery = Discovery()
     discovery.add(
-        synthetic_exchange(
+        synthetic_har_entry(
             "https://example.test/graphql",
             {"operationName": "IntrospectionQuery", "query": get_introspection_query()},
             introspection,
@@ -213,7 +213,7 @@ def test_exports_published_openapi_beside_inferred_openapi() -> None:
         },
     }
     discovery = Discovery()
-    discovery.add(synthetic_exchange("https://example.test/openapi.json", response=published_spec))
+    discovery.add(synthetic_har_entry("https://example.test/openapi.json", response=published_spec))
 
     files = discovery.files("har")
     downloaded_openapi = next(text for name, text in files.items() if name.startswith("openapi-downloaded"))
@@ -244,9 +244,9 @@ def test_graphql_schema_import_rejects_an_operations_document() -> None:
 def test_auth_routes_are_omitted_and_bounds_are_reported() -> None:
     """Require only the first item read to survive the auth and count filters."""
     discovery = Discovery(1)
-    auth_request = synthetic_exchange("https://example.test/oauth/token")
-    item_request = synthetic_exchange("https://example.test/items")
-    extra_request = synthetic_exchange("https://example.test/extra")
+    auth_request = synthetic_har_entry("https://example.test/oauth/token")
+    item_request = synthetic_har_entry("https://example.test/items")
+    extra_request = synthetic_har_entry("https://example.test/extra")
 
     discovery.add(auth_request)
     discovery.add(item_request)
@@ -254,9 +254,9 @@ def test_auth_routes_are_omitted_and_bounds_are_reported() -> None:
     files = discovery.files("har")
 
     saved_har = json.loads(files["capture.har"])
-    [saved_exchange] = saved_har["log"]["entries"]
+    [saved_entry] = saved_har["log"]["entries"]
     report = json.loads(files["discovery.json"])
-    assert saved_exchange["request"]["url"] == "https://example.test/items"
+    assert saved_entry["request"]["url"] == "https://example.test/items"
     assert report["omitted"] == 2
     assert report["bounded"] is True
     assert report["completeServiceCoverage"] is False
@@ -271,7 +271,7 @@ def test_offline_har_import_preserves_source_and_writes_private_files(tmp_path: 
         private_value: Captured value that must be absent from the export.
     """
     source = tmp_path / "source.har"
-    document = {"log": {"version": "1.2", "entries": [synthetic_exchange(private_marker=private_value)]}}
+    document = {"log": {"version": "1.2", "entries": [synthetic_har_entry(private_marker=private_value)]}}
     source.write_text(json.dumps(document))
     original = source.read_bytes()
     output = tmp_path / "result"
@@ -300,7 +300,7 @@ def test_decodes_base64_json_and_exports_only_redacted_values(private_value: str
     Args:
         private_value: Input value encoded in the original HTTP response body.
     """
-    captured = synthetic_exchange(private_marker=private_value)
+    captured = synthetic_har_entry(private_marker=private_value)
     original_response_body = captured["response"]["content"]
     original_response_body["text"] = base64.b64encode(original_response_body["text"].encode()).decode()
     original_response_body["encoding"] = "base64"
@@ -311,8 +311,8 @@ def test_decodes_base64_json_and_exports_only_redacted_values(private_value: str
     saved_files = discovery.files("har")
     saved_har = json.loads(saved_files["capture.har"])
 
-    [saved_exchange] = saved_har["log"]["entries"]
-    saved_response_body = saved_exchange["response"]["content"]
+    [saved_entry] = saved_har["log"]["entries"]
+    saved_response_body = saved_entry["response"]["content"]
     assert json.loads(saved_response_body["text"]) == expected_redacted_body
     assert "encoding" not in saved_response_body
     assert private_value not in json.dumps(saved_files)
@@ -346,7 +346,7 @@ def test_offline_har_never_opens_browser(tmp_path: Path, monkeypatch: pytest.Mon
         lambda *_a, **_k: pytest.fail("Offline import opened a browser"),
     )
     source = tmp_path / "source.har"
-    source.write_text(json.dumps({"log": {"entries": [synthetic_exchange()]}}))
+    source.write_text(json.dumps({"log": {"entries": [synthetic_har_entry()]}}))
     output = tmp_path / "out"
 
     exit_code = main(["discover", "--har", str(source), "--output", str(output)])
@@ -357,7 +357,7 @@ def test_offline_har_never_opens_browser(tmp_path: Path, monkeypatch: pytest.Mon
 def test_unknown_graphql_is_not_folded_into_rest() -> None:
     """Unmodeled GraphQL stays marked as GraphQL without inferred REST output."""
     discovery = Discovery()
-    discovery.add(synthetic_exchange("https://example.test/graphql", {"query": "{ items { id } }"}))
+    discovery.add(synthetic_har_entry("https://example.test/graphql", {"query": "{ items { id } }"}))
 
     assert not any(name.startswith("openapi-inferred") for name in discovery.files("har"))
 
@@ -369,7 +369,7 @@ def test_graphql_definition_conflicts_are_explicit() -> None:
     discovery = Discovery()
     for field in ("id", "name"):
         discovery.add(
-            synthetic_exchange(
+            synthetic_har_entry(
                 "https://example.test/graphql",
                 {
                     "operationName": "Items",
@@ -387,7 +387,7 @@ def test_graphql_definition_conflicts_are_explicit() -> None:
 def test_exports_graphql_schema_text_from_a_schema_response() -> None:
     """Require a schema served as GraphQL text to appear in the export."""
     discovery = Discovery()
-    captured = synthetic_exchange("https://example.test/schema.graphql")
+    captured = synthetic_har_entry("https://example.test/schema.graphql")
     captured["response"]["content"] = {
         "mimeType": "application/graphql",
         "text": "type Query { hello: String! }",
@@ -403,7 +403,7 @@ def test_flags_an_unsupported_request_body_and_omits_its_value() -> None:
     """Require an unmodeled body flag without the form text in saved files."""
     discovery = Discovery()
     form_text = "private-unmodeled-form"
-    captured = synthetic_exchange("https://example.test/custom")
+    captured = synthetic_har_entry("https://example.test/custom")
     captured["request"].update(method="POST", postData={"text": form_text})
 
     discovery.add(captured)
