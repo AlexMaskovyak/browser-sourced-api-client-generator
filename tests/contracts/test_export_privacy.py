@@ -1312,3 +1312,127 @@ def test_export_withholds_a_valid_reference_to_an_inline_response() -> None:
     decision = review_export("manifest.json", candidate, public_text=vocabulary)
 
     assert not decision.approved, "Review approved an alias to an unsupported inline response target"
+
+
+@pytest.mark.parametrize(
+    "keyword",
+    ["additionalProperties", "properties", "items", "allOf", "anyOf", "oneOf", "not", "prefixItems", "contains", "if", "then", "else"],
+)
+@pytest.mark.parametrize("target", ["Missing", "Leaf"])
+def test_schema_positions_require_an_existing_target(keyword: str, target: str) -> None:
+    """Approve a vetted schema reference only when its target exists.
+
+    Args:
+        keyword: Schema keyword that contains the reference directly, by name or in a list.
+        target: Leaf for a declared schema or Missing for an absent one.
+    """
+    # Match each keyword's shape while changing only the pointer between paired cases.
+    reference = {"$ref": f"#/components/schemas/{target}"}
+    schema: dict[str, object] = {keyword: reference}
+    if keyword == "properties":
+        schema[keyword] = {"child": reference}
+    if keyword in {"allOf", "anyOf", "oneOf", "prefixItems"}:
+        schema[keyword] = [reference]
+    if keyword == "additionalProperties":
+        schema["type"] = "object"
+
+    approved = _schema_reference_approved(schema)
+
+    expected = target == "Leaf"
+    assert approved is expected, f"Review mishandled the {keyword} reference to {target}"
+
+
+@pytest.mark.parametrize(
+    ("pointer", "expected"),
+    [
+        ("#/components/schemas/Item", True),
+        ("#/components/schemas/Anything", True),
+        ("#/components/schemas/Nothing", True),
+        ("#/components/schemas/Leaf/properties/child", True),
+        ("#/components/schemas/Leaf/properties/absent", False),
+        ("#/components/schemas/Leaf/properties", False),
+        ("#/components/responses/Public", False),
+    ],
+)
+def test_schema_references_distinguish_recursive_and_nested_schemas_from_other_targets(pointer: str, expected: bool) -> None:
+    """Keep recursive and boolean schemas usable while withholding non-schema targets.
+
+    Args:
+        pointer: Vetted local reference used for additional object properties.
+        expected: Whether the pointer identifies a schema, including the enclosing object.
+    """
+    # A recursive object can contain another instance of itself under any key.
+    schema = {"type": "object", "additionalProperties": {"$ref": pointer}}
+
+    approved = _schema_reference_approved(schema)
+
+    assert approved is expected, f"Review misclassified the schema target {pointer}"
+
+
+def _schema_reference_approved(schema: dict[str, object]) -> bool:
+    """Return whether export review approves a synthetic definition containing Item.
+
+    Args:
+        schema: OpenAPI 3.1 Item schema with a local reference under a supported keyword.
+    """
+    # Trust even missing and wrong-kind pointers to isolate reference resolution.
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "components",
+            "schemas",
+            "Item",
+            "Leaf",
+            "Anything",
+            "Nothing",
+            "responses",
+            "Public",
+            "description",
+            "type",
+            "object",
+            "string",
+            "properties",
+            "child",
+            "additionalProperties",
+            "items",
+            "allOf",
+            "anyOf",
+            "oneOf",
+            "not",
+            "prefixItems",
+            "contains",
+            "if",
+            "then",
+            "else",
+            "$ref",
+            "#/components/schemas/Item",
+            "#/components/schemas/Leaf",
+            "#/components/schemas/Missing",
+            "#/components/schemas/Anything",
+            "#/components/schemas/Nothing",
+            "#/components/schemas/Leaf/properties/child",
+            "#/components/schemas/Leaf/properties/absent",
+            "#/components/schemas/Leaf/properties",
+            "#/components/responses/Public",
+        }
+    )
+    leaf = {"properties": {"child": {"type": "string"}}}
+    schemas = {"Item": schema, "Leaf": leaf, "Anything": True, "Nothing": False}
+    definition = {
+        "openapi": "3.1.0",
+        "info": {"title": "Inventory", "version": "1"},
+        "paths": {},
+        "components": {"schemas": schemas, "responses": {"Public": {"description": "Public"}}},
+    }
+
+    # Review a complete manifest with fresh hashes for each changed definition.
+    decision = review_export("manifest.json", _definition_bytes(definition), public_text=vocabulary)
+    return decision.approved

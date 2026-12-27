@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import cast
@@ -105,7 +106,8 @@ def review_export(
 
     Non-schema Reference Objects must reach a named component of the same kind.
     Path Items may also target endpoint paths and webhooks. Other inline targets,
-    including individual operation responses, remain private.
+    including individual operation responses, remain private. Schema references
+    may target named component schemas and supported subschemas within them.
 
     Args:
         filename: Only the portable handoff name, manifest.json, is supported.
@@ -351,6 +353,8 @@ _COMPONENT_COLLECTIONS = {
     _Section.SECURITY_SCHEME: "securitySchemes",
     _Section.CALLBACK: "callbacks",
 }
+_SINGLE_SUBSCHEMAS = frozenset({"items", "additionalProperties", "not", "contains", "if", "then", "else"})
+_SUBSCHEMA_ARRAYS = frozenset({"allOf", "anyOf", "oneOf", "prefixItems"})
 _OPERATION_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 
 
@@ -376,6 +380,9 @@ def _resolved_component_references(
     path_items.update(_named_declarations("#/paths", document.get("paths")))
     path_items.update(_named_declarations("#/webhooks", document.get("webhooks")))
     targets[_Section.PATH_ITEM] = _reachable_pointers(path_items)
+    # Structural recursion reaches a schema object without following its child references.
+    schemas = _component_schema_declarations(collections.get("schemas"))
+    targets[_Section.SCHEMA] = _reachable_pointers(schemas)
     return targets
 
 
@@ -393,9 +400,66 @@ def _named_declarations(prefix: str, collection: JSONValue) -> dict[str, dict[st
     declarations = {}
     for name, value in collection.items():
         if isinstance(value, dict):
-            token = name.replace("~", "~0").replace("/", "~1")
-            declarations[f"{prefix}/{token}"] = value
+            declarations[_child_pointer(prefix, name)] = value
     return declarations
+
+
+def _component_schema_declarations(schemas: JSONValue) -> dict[str, dict[str, JSONValue]]:
+    """Index supported schema positions without following references.
+
+    Args:
+        schemas: Named component schemas, or null when absent. Boolean schemas
+            are concrete targets with no reference or child schemas.
+    """
+    if not isinstance(schemas, dict):
+        return {}
+
+    # Only schema-valued positions may serve as targets, even if other fields contain objects.
+    pending = [(_child_pointer("#/components/schemas", name), schema) for name, schema in schemas.items()]
+    declarations = {}
+    while pending:
+        pointer, schema = pending.pop()
+        if isinstance(schema, bool):
+            declarations[pointer] = {}
+        elif isinstance(schema, dict):
+            declarations[pointer] = schema
+            pending.extend(_child_schemas(pointer, schema))
+    return declarations
+
+
+def _child_schemas(
+    pointer: str, schema: dict[str, JSONValue], *, single_keywords: frozenset[str] = _SINGLE_SUBSCHEMAS, array_keywords: frozenset[str] = _SUBSCHEMA_ARRAYS
+) -> Iterator[tuple[str, JSONValue]]:
+    """Yield direct subschema pointers and values in supported schema keywords.
+
+    Args:
+        pointer: Local JSON pointer to the parent schema.
+        schema: Parent schema object, possibly empty.
+        single_keywords: Keywords holding one schema. Defaults to supported single-schema keywords.
+        array_keywords: Keywords holding ordered schemas. Defaults to supported schema arrays.
+    """
+    # Names and array indices identify children inside their respective containers.
+    for keyword, value in schema.items():
+        location = _child_pointer(pointer, keyword)
+        if keyword in single_keywords:
+            yield location, value
+        named_properties = keyword == "properties" and isinstance(value, dict)
+        if named_properties:
+            yield from ((_child_pointer(location, name), child) for name, child in value.items())
+        schema_array = keyword in array_keywords and isinstance(value, list)
+        if schema_array:
+            yield from ((f"{location}/{index}", child) for index, child in enumerate(value))
+
+
+def _child_pointer(parent: str, name: str) -> str:
+    """Return a local JSON pointer to an object member.
+
+    Args:
+        parent: Pointer to the containing object.
+        name: Exact member name, including any literal tilde or slash.
+    """
+    token = name.replace("~", "~0").replace("/", "~1")
+    return f"{parent}/{token}"
 
 
 def _reachable_pointers(declarations: dict[str, dict[str, JSONValue]]) -> frozenset[str]:
@@ -436,7 +500,8 @@ def _public_openapi(value: JSONValue, public_text: frozenset[str], *, targets: d
     """
     # A Reference Object permits documentation beside its pointer. Schema and
     # Path Item objects each define their own sibling keywords.
-    is_reference = section in targets and section is not _Section.PATH_ITEM and isinstance(value, dict) and "$ref" in value
+    reference_object_section = section in targets and section not in {_Section.PATH_ITEM, _Section.SCHEMA}
+    is_reference = reference_object_section and isinstance(value, dict) and "$ref" in value
     if is_reference:
         return _public_reference(value, public_text, targets=targets[section])
 
@@ -540,9 +605,9 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
             return False
         return _public_openapi(member, public_text, targets=targets, section=flow_section)
 
-    # Path Item references may have operational siblings. Check those separately below.
-    path_reference = section is _Section.PATH_ITEM and key == "$ref"
-    if path_reference:
+    # Schema and Path Item references allow siblings. Review each sibling in its own role.
+    has_local_pointer = section in {_Section.PATH_ITEM, _Section.SCHEMA} and key == "$ref"
+    if has_local_pointer:
         return _public_reference({"$ref": member}, public_text, targets=targets[section])
 
     # Schema validation alone permits custom keywords and arbitrary extension data.
@@ -565,7 +630,15 @@ def _supported_media_range(name: str) -> bool:
     return media_range is not None
 
 
-def _supported_keyword(key: str, member: JSONValue, *, section: _Section, operation_methods: frozenset[str] = _OPERATION_METHODS) -> bool:
+def _supported_keyword(
+    key: str,
+    member: JSONValue,
+    *,
+    section: _Section,
+    operation_methods: frozenset[str] = _OPERATION_METHODS,
+    single_keywords: frozenset[str] = _SINGLE_SUBSCHEMAS,
+    array_keywords: frozenset[str] = _SUBSCHEMA_ARRAYS,
+) -> bool:
     """Return whether a keyword is understood and does not supply a private value.
 
     Args:
@@ -573,6 +646,8 @@ def _supported_keyword(key: str, member: JSONValue, *, section: _Section, operat
         member: Associated value. Null carries no sample.
         section: Enclosing document or schema section.
         operation_methods: Supported operation keys. Defaults to the OpenAPI Path Item methods.
+        single_keywords: Keywords holding one schema. Defaults to supported single-schema keywords.
+        array_keywords: Keywords holding ordered schemas. Defaults to supported schema arrays.
     """
     # Reject unknown Path Item siblings before applying the shared privacy checks.
     if section is _Section.PATH_ITEM:
@@ -608,19 +683,8 @@ def _supported_keyword(key: str, member: JSONValue, *, section: _Section, operat
         "required",
         "uniqueItems",
         "properties",
-        "items",
-        "additionalProperties",
-        "allOf",
-        "anyOf",
-        "oneOf",
-        "not",
-        "prefixItems",
-        "contains",
-        "if",
-        "then",
-        "else",
     }
-    return key in schema_keywords
+    return key in schema_keywords or key in single_keywords or key in array_keywords
 
 
 def _unverified_evidence(key: str, member: JSONValue) -> bool:
