@@ -1,13 +1,20 @@
 """Validate real service definitions without resolving external references."""
 
+from __future__ import annotations
+
 import json
+from collections.abc import Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 from graphql import build_client_schema, build_schema, print_schema, validate_schema
 from openapi_spec_validator import validate as validate_openapi
 
 from .browser import BrowserError
+
+if TYPE_CHECKING:
+    from .discovery_manifest.wire_format import JSONValue
 
 MAX_API_DOCUMENT_BYTES = 8 * 1024 * 1024
 # Bound recursive reference inspection before calling the schema validator.
@@ -56,12 +63,27 @@ def openapi_document(value):
         raise BrowserError("OpenAPI definition is invalid. Validate or bundle the source document first.") from None
 
 
-def openapi_operations(spec):
-    """Return declared endpoint operations, skipping path metadata and extensions."""
+def openapi_operations(spec: dict[str, JSONValue]) -> list[dict[str, JSONValue]]:
+    """Return the declared path operations in document order.
+
+    Args:
+        spec: Validated OpenAPI document. A missing or empty path map returns an empty list.
+    """
+    paths = spec.get("paths", {})
+    path_items = (item for name, item in paths.items() if name.startswith("/") and isinstance(item, dict))
+    return [operation for item in path_items for operation in openapi_path_operations(item)]
+
+
+def openapi_path_operations(path_item: dict[str, JSONValue]) -> Iterator[dict[str, JSONValue]]:
+    """Yield operations for the HTTP methods declared on one path item.
+
+    Args:
+        path_item: Validated path item, which may contain only metadata or parameters.
+    """
+    # Path metadata and extensions cannot define an HTTP method.
     methods = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
-    return [
-        operation for path, definition in spec.get("paths", {}).items() if path.startswith("/") for method, operation in definition.items() if method in methods
-    ]
+    operations = (operation for method, operation in path_item.items() if method in methods and isinstance(operation, dict))
+    yield from operations
 
 
 def graphql_schema(value):

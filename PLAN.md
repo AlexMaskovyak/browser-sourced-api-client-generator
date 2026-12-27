@@ -12,6 +12,14 @@ for browser-captured REST and GraphQL operations. Follow
 [Architecture](ARCHITECTURE.md) for component ownership and
 [the test guide](tests/README.md) for runnable checks.
 
+## Keep private samples out of generated packages
+
+Generation accepts local OpenAPI and GraphQL inputs without export approval. Keep the original input digests. Preserve wire names, types, safe documentation and request behavior. Remove private examples and credentials before rendering any SDK, metadata, help or published definition. Reject unsafe executable content with a generic diagnostic before publication when removing it would change the request.
+
+1. Reproduce the leak with synthetic credentials and account records beside safe documentation.
+2. Prepare one public definition for upstream generation and packaging. Check schema-backed and captured GraphQL documents, including saved-session copies.
+3. Inspect source, metadata, README, unpacked wheel, installed help and failure streams. Check signatures, wire mappings and safe controls. Run generation tests, the Docker suite and contributor checks against the base.
+
 ## Review repository-wide contributor standards
 
 Review all tracked files on `main` against [the contributor rules](AGENTS.md). Keep this work on a separate branch. The generator, its package templates and the synthetic test sites remain the sources for their current behavior. Use [the architecture guide](ARCHITECTURE.md) to trace browser observations through the manifest and into an installed client before editing across a boundary.

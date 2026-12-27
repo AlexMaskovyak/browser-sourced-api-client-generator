@@ -413,6 +413,14 @@ machine with this generator installed. For other inputs, merging captures or
 chaining commands through stdin and stdout, see the [manifest pipeline
 guide](docs/discovery-pipeline.md).
 
+### Prepare definitions for packaging
+
+Remove credentials and private records before you generate a client. The generator omits OpenAPI examples, contact details and most vendor extensions. It replaces descriptions that appear to contain credentials or account data. Review the generated project before sharing it because text checks cannot identify every private value.
+
+If generation rejects an OpenAPI pattern, default or link, remove the embedded data from the source and try again. The generator stops when deleting the value could change a request. The generation report identifies the original input by its hash.
+
+For GraphQL, pass record values through variables, as in the [operation example](#generate-from-graphql-operations). Remove embedded strings and numeric record defaults from the schema and operations. Integer pagination settings such as `limit` and `offset` remain supported. With a schema, generation also checks the argument type.
+
 ### Generate directly from OpenAPI
 
 Use a validated OpenAPI 3.0 or 3.1 JSON or YAML file. The example uses the local

@@ -1,5 +1,7 @@
+import hashlib
 import http.server
 import importlib
+import inspect
 import io
 import json
 import os
@@ -8,13 +10,17 @@ import sys
 import threading
 from pathlib import Path
 from unittest.mock import Mock
+from uuid import uuid4
+from zipfile import ZipFile
 
 import pytest
 from graphql import build_schema, graphql_sync
 
+from tests.support.package_privacy import assert_excludes_samples, assert_project_excludes_samples, record_definition
 from website_client.browser import BrowserError
-from website_client.generation import generate
+from website_client.generation import generate, generate_openapi_client
 
+HELP_TIMEOUT_SECONDS = 20
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 
@@ -124,6 +130,156 @@ def test_real_upstream_generators_emit_standalone_packages(generated: tuple[Path
         assert "playwright" in (project / "pyproject.toml").read_text()
     assert (graphql_project / "sample_graphql/client.py").exists()
     assert (rest_project / "sample_rest/api/default/get_item.py").exists()
+
+
+@pytest.mark.skipif(not Path("/opt/client-wheels").is_dir(), reason="Requires the offline wheel cache in the Docker test image")
+def test_openapi_package_excludes_private_samples(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exclude samples from the project, wheel and installed help while retaining typed inputs.
+
+    Args:
+        tmp_path: Temporary directory for the generated project and installed wheel.
+        monkeypatch: Isolates the offline installer and imports the installed SDK.
+    """
+    # Use distinct random markers to detect either source of private content.
+    credential = uuid4().hex
+    account = uuid4().hex
+    samples = (credential.encode(), account.encode())
+    safe_help = "Filter records by label."
+    source = record_definition_with_samples(credential, account, safe_help)
+    original_digest = hashlib.sha256(source.encode()).hexdigest()
+    project = tmp_path / "generated"
+    environment = tmp_path / "installed"
+
+    # Exercise the same wheel and command that a client user receives.
+    report = generate_openapi_client(project, "private-record-client", source, website="https://example.test")
+    install_record_client(project, environment, monkeypatch)
+    help_result = installed_record_help(environment)
+
+    # Check distribution contents separately from the installed interfaces.
+    assert_project_excludes_samples(project, samples)
+    assert_wheel_excludes_samples(project, samples)
+    assert report["definitionSha256"] == original_digest, "The report must hash the original OpenAPI input."
+    assert_record_help(help_result, samples, safe_help)
+    assert_installed_record_method(environment, monkeypatch, safe_help)
+
+
+def record_definition_with_samples(credential: str, account: str, safe_help: str) -> str:
+    """Return the record lookup as OpenAPI JSON with synthetic private and public documentation.
+
+    Args:
+        credential: Synthetic bearer value for the operation description.
+        account: Synthetic subject for a nested response example.
+        safe_help: Public description for the optional label filter.
+    """
+    # Exercise documentation and examples on separate branches of the definition.
+    definition = record_definition()
+    operation = definition["paths"]["/record"]["get"]
+    operation["description"] = f"Authorization: Bearer {credential}"
+    operation["parameters"][0]["description"] = safe_help
+    content = operation["responses"]["200"]["content"]["application/json"]
+    content["examples"] = {"record": {"value": {"subject": account}}}
+    return json.dumps(definition)
+
+
+def install_record_client(project: Path, environment: Path, monkeypatch: pytest.MonkeyPatch, *, fixtures_directory: Path = FIXTURES) -> None:
+    """Build the wheel and install it offline, failing if the installer cannot verify its runtime.
+
+    Args:
+        project: Generated source directory where the installer builds the wheel.
+        environment: New virtual environment for the installed CLI and Python package.
+        monkeypatch: Temporarily exposes the installer and removes inherited Python paths.
+        fixtures_directory: Test fixtures directory, defaulting to the repository fixtures.
+    """
+    # The Docker installer checks that the client runs independently of the generator.
+    installer_directory = fixtures_directory.parents[1] / "docker"
+    monkeypatch.syspath_prepend(str(installer_directory))
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    from test_login import install_generated_wheel
+
+    install_generated_wheel(project, environment)
+
+
+def installed_record_help(environment: Path, *, timeout_seconds: int = HELP_TIMEOUT_SECONDS) -> subprocess.CompletedProcess[bytes]:
+    """Return the installed help command's exit status and streams, raising on timeout.
+
+    Args:
+        environment: Virtual environment containing the installed record client.
+        timeout_seconds: Maximum command duration in seconds. Defaults to 20.
+    """
+    # Run outside the source tree to exercise the installed entry point.
+    command = [environment / "bin/private-record-client", "get-record", "--help"]
+    return subprocess.run(command, cwd=environment.parent, capture_output=True, timeout=timeout_seconds)
+
+
+def assert_wheel_excludes_samples(project: Path, samples: tuple[bytes, ...]) -> None:
+    """Inspect each decompressed file in the single wheel built by the installer.
+
+    Args:
+        project: Generated project with its wheel in dist.
+        samples: Synthetic markers to exclude from file names and contents.
+    """
+    # A stale or missing wheel must not let the scan pass.
+    wheels = list((project / "dist").glob("*.whl"))
+    assert len(wheels) == 1, "Expected exactly one wheel for the generated record client."
+    with ZipFile(wheels[0]) as wheel:
+        members = wheel.infolist()
+        files = (member for member in members if not member.is_dir())
+        for member in files:
+            assert_excludes_samples(member.filename.encode(), samples, "a wheel file name")
+            contents = wheel.read(member)
+            assert_excludes_samples(contents, samples, member.filename)
+
+
+def assert_record_help(result: subprocess.CompletedProcess[bytes], samples: tuple[bytes, ...], safe_help: str) -> None:
+    """Check that installed help documents both flags without exposing synthetic samples.
+
+    Args:
+        result: Exit status and captured bytes from the installed help command.
+        samples: Synthetic markers forbidden in either stream.
+        safe_help: Label description expected in standard output.
+    """
+    # Inspect both streams before checking what the user can read on stdout.
+    streams = result.stdout + result.stderr
+    assert_excludes_samples(streams, samples, "installed help")
+    assert result.returncode == 0, "The installed get-record help command failed."
+
+    # Check both flags before testing the optional argument description.
+    expected_flags = (b"--a-first", b"--z-last")
+    for flag in expected_flags:
+        documented_flag = flag in result.stdout
+        assert documented_flag, f"Installed help omitted {flag.decode()}."
+    documented_filter = safe_help.encode() in result.stdout
+    assert documented_filter, "Installed help omitted the public label description."
+
+
+def assert_installed_record_method(environment: Path, monkeypatch: pytest.MonkeyPatch, safe_help: str) -> None:
+    """Check installed typing metadata, required and optional inputs, and method documentation.
+
+    Args:
+        environment: Virtual environment containing the installed record client.
+        monkeypatch: Temporarily adds the installed package directory to Python's import path.
+        safe_help: Description expected in the installed method's documentation.
+    """
+    # Inspect only the installed package, including its marker for type checkers.
+    packages = list(environment.glob("lib/python*/site-packages/private_record_client"))
+    assert len(packages) == 1, "Expected one installed private_record_client package."
+    package = packages[0]
+    typing_marker = package / "py.typed"
+    assert typing_marker.is_file(), "The installed client lacks its py.typed marker."
+
+    # Import the public method and compare its callable inputs with the original definition.
+    monkeypatch.syspath_prepend(str(package.parent))
+    client = importlib.import_module("private_record_client")
+    method = client.Client.get_record
+    parameters = inspect.signature(method).parameters
+    assert parameters["a_first"].annotation is int, "The required collection argument lost its integer type."
+    assert parameters["a_first"].default is inspect.Parameter.empty, "The collection argument became optional."
+    assert parameters["z_last"].default is not inspect.Parameter.empty, "The label filter became required."
+
+    # The installed docstring should explain the same filter as the command.
+    documentation = inspect.getdoc(method) or ""
+    documented_filter = safe_help in documentation
+    assert documented_filter, "The installed method lost the safe query parameter description."
 
 
 def test_generated_help_has_actual_inputs_and_write_labels(generated):

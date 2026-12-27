@@ -8,7 +8,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, TypedDict
 
-from graphql import parse_type
+from graphql import parse, parse_type
 from graphql.language.ast import TypeNode
 
 from .browser import BrowserError
@@ -18,6 +18,7 @@ from .generation import GeneratedProject, package_name_for, publish_tree, render
 from .manifest_capture import captured_website
 from .operation_contracts import Operation, Variable, compile_operations
 from .operation_requests import RequestMethod, RequestStyle, request_styles
+from .package_privacy import check_operation_values
 
 PYTHON_SCALARS = {"Boolean": "bool", "Float": "float | int", "ID": "str | int", "Int": "int", "String": "str"}
 
@@ -131,105 +132,200 @@ def generate_operation_client(manifest: Manifest, target: Service, output: str |
         output: New directory where the finished package is published.
         name: Distribution and installed command name.
         lineage: Evidence linking the output to its source manifest.
+
+    Returns:
+        The published report with generated operation names, document hashes and source evidence.
+
+    Raises:
+        BrowserError: The documents, request styles or destination cannot be used safely.
     """
-    artifacts = {item.id: item for item in manifest.artifacts}
-    documents = tuple(artifacts[ref] for ref in target.operation_artifacts)
-    if any(item.kind is not Kind.GRAPHQL_OPERATIONS for item in documents):
-        raise BrowserError("Operation client requires operation documents.")
-    try:
-        # Compile all inputs together so conflicting names or Python aliases fail
-        # before any project is published. The compiler keeps fragments source-local.
-        operations = compile_operations(tuple(item.content for item in documents))
-    except ValueError as error:
-        raise BrowserError(str(error)) from None
+    # Check every selected document before rendering any request or writing a project.
+    operations = checked_service_operations(manifest, target)
     package = package_name_for(name)
     styles = request_styles(manifest, target.endpoint)
-    metadata, methods = {}, []
-    for operation in operations:
-        # An imported document has no observed HTTP verb. POST is the explicit
-        # default; a captured GET mutation is invalid rather than silently repaired.
-        style = styles.get(operation.name, RequestStyle())
-        if operation.write and style.method is RequestMethod.GET:
-            raise BrowserError("A captured mutation cannot be generated as GET.")
-        metadata[operation.name] = captured_request_metadata(operation, style)
-        if style.download is not None:
-            if (
-                operation.write
-                or len(operation.variables) != 1
-                or operation.variables[0].name != style.download["variable"]
-                or operation.variables[0].type != "ID!"
-            ):
-                raise BrowserError("Download metadata does not match the query's selected-record variable.")
-            metadata[operation.name]["download"] = style.download
-            metadata[operation.name]["description"] = "Download selected PDF bytes using the observed query and same-origin GET."
+    website = captured_website(manifest, target)
 
-        # Keyword-only arguments allow required variables after optional ones.
-        # UNSET preserves omission, including non-null variables with server defaults;
-        # None would instead send an explicit GraphQL null and can change behavior.
-        parameters = [render_variable(item) for item in operation.variables]
-        signature = "self" + (", *, " + ", ".join(parameters) if parameters else "")
-        arguments = "{" + ", ".join(repr(item.parameter) + ": " + item.parameter for item in operation.variables) + "}"
-        methods.append(
-            render_template(
-                "operations_method.py.tmpl",
-                method=operation.method,
-                signature=signature,
-                docstring=operation_docstring(operation, download=style.download is not None),
-                return_type="bytes" if style.download is not None else "dict[str, Any]",
-                arguments=arguments,
-                operation_name=repr(operation.name),
-            )
-        )
+    # Keep all generated files private until the project and report are complete.
     with tempfile.TemporaryDirectory(prefix="website-client-operations-") as directory:
-        # Build a standalone package in staging. Runtime modules are copied as
-        # source, so the installed SDK never imports or depends on this generator.
         project = Path(directory) / "project"
-        module = project / package
-        module.mkdir(parents=True)
-        (module / "__init__.py").write_text(render_template("operations_init.py.tmpl"))
-        (module / "client.py").write_text(render_template("operations_client.py.tmpl", methods="\n".join(methods)))
-        for filename in ("operation_contracts.py", "operation_runtime.py"):
-            (module / filename).write_text(Path(__file__).with_name(filename).read_text())
-        website = captured_website(manifest, target)
-        (project / "pyproject.toml").write_text(render_template("operations_pyproject.toml.tmpl", name=name, package=package))
-        generated = GeneratedProject(project, package, metadata, "browser-sourced-api-client-generator")
-        write_runtime_files(generated)
-        public_ops = {}
-        if website:
-            public_ops = write_public_operation_files(project, module, name, package, website, target.endpoint, operations)
-        sources = project / "operations"
-        sources.mkdir()
-        for operation in operations:
-            (sources / (operation.method + ".graphql")).write_text(operation.document)
-        write_instructions = render_template("graphql_write_readme.md.tmpl", package=package) if any(operation.write for operation in operations) else ""
-        (project / "README.md").write_text(
-            render_template("operations_readme.md.tmpl") + write_instructions + download_documentation(operations, metadata, package, name)
-        )
-        write_project_readme(
-            generated,
-            name,
-            saved_session=saved_session_documentation(public_ops, package, name),
-            recorded_endpoint=True,
-            browser_login=bool(website),
-        )
-        # Source hashes describe what was generated. They cannot establish server
-        # compatibility, and operation documents cannot validate unknown server types.
-        report = {
-            "generator": generated.generator_name,
-            "generatorVersion": importlib.metadata.version(generated.generator_name),
-            "generationMode": "operation-documents",
-            "schemaValidated": False,
-            "responseModels": "JSON dictionaries",
-            "operations": [item.name for item in operations],
-            "operationsSha256": hashlib.sha256(encoded(metadata).encode()).hexdigest(),
-            "operationDocumentSha256": {item.name: hashlib.sha256(item.document.encode()).hexdigest() for item in operations},
-            "liveVerified": False,
-            "lineage": lineage,
-            "limitations": ["Unknown custom input fields and response types require an optional schema or service validation."],
-        }
+        generated = stage_operation_package(project, name, package, operations, styles)
+        write_operation_guides(generated, name, operations, website, target.endpoint)
+        report = operation_report(generated, operations, lineage)
         write_json(project / "generation.json", report)
         publish_tree(project, output)
         return report
+
+
+def checked_service_operations(manifest: Manifest, target: Service) -> tuple[Operation, ...]:
+    """Return compiled operations or raise BrowserError for invalid or private requests.
+
+    Args:
+        manifest: Captured definitions indexed by their manifest identifiers.
+        target: Service selecting one or more operation documents.
+    """
+    # Resolve the selected documents before checking their kinds.
+    artifacts = {item.id: item for item in manifest.artifacts}
+    documents = tuple(artifacts[ref] for ref in target.operation_artifacts)
+    invalid_kinds = (item.kind is not Kind.GRAPHQL_OPERATIONS for item in documents)
+    has_other_definitions = any(invalid_kinds)
+    if has_other_definitions:
+        raise BrowserError("Operation client requires operation documents.")
+
+    # Compile together to detect conflicting names while preserving source-local fragments.
+    sources = tuple(item.content for item in documents)
+    try:
+        operations = compile_operations(sources)
+    except ValueError as error:
+        raise BrowserError(str(error)) from None
+
+    # Check the exact request text shared by the runtime, metadata and published documents.
+    for operation in operations:
+        document = parse(operation.document)
+        check_operation_values(document)
+    return operations
+
+
+def stage_operation_package(project: Path, name: str, package: str, operations: tuple[Operation, ...], styles: Mapping[str, RequestStyle]) -> GeneratedProject:
+    """Write a standalone SDK and return its staged location and request metadata.
+
+    Args:
+        project: New private directory for the package.
+        name: Distribution and installed command name.
+        package: Python import name.
+        operations: Compiled and checked queries and mutations in publication order.
+        styles: Observed request conventions by operation name. Unobserved operations use POST.
+
+    Raises:
+        BrowserError: Captured request evidence contradicts an operation.
+    """
+    # Derive both the callable methods and their runtime data from the same request conventions.
+    metadata = {}
+    methods = []
+    for operation in operations:
+        style = styles.get(operation.name, RequestStyle())
+        metadata[operation.name] = checked_request_metadata(operation, style)
+        methods.append(render_operation_method(operation, download=style.download is not None))
+
+    # Copy runtime sources so installed clients never import the generator.
+    module = project / package
+    module.mkdir(parents=True)
+    (module / "__init__.py").write_text(render_template("operations_init.py.tmpl"))
+    (module / "client.py").write_text(render_template("operations_client.py.tmpl", methods="\n".join(methods)))
+    for filename in ("operation_contracts.py", "operation_runtime.py"):
+        (module / filename).write_text(Path(__file__).with_name(filename).read_text())
+    (project / "pyproject.toml").write_text(render_template("operations_pyproject.toml.tmpl", name=name, package=package))
+    generated = GeneratedProject(project, package, metadata, "browser-sourced-api-client-generator")
+    write_runtime_files(generated)
+
+    # Ship the checked documents alongside the runtime for inspection.
+    sources = project / "operations"
+    sources.mkdir()
+    for operation in operations:
+        (sources / (operation.method + ".graphql")).write_text(operation.document)
+    return generated
+
+
+def checked_request_metadata(operation: Operation, style: RequestStyle) -> dict[str, Any]:
+    """Return request metadata with optional download instructions or raise BrowserError on conflicts.
+
+    Args:
+        operation: Compiled query or mutation.
+        style: Captured HTTP conventions and optional PDF download evidence.
+    """
+    # Never repair an observed GET mutation by silently changing its HTTP verb.
+    mutation_over_get = operation.write and style.method is RequestMethod.GET
+    if mutation_over_get:
+        raise BrowserError("A captured mutation cannot be generated as GET.")
+    metadata = captured_request_metadata(operation, style)
+    if style.download is None:
+        return metadata
+
+    # The PDF workflow must identify exactly one selected record.
+    single_input = len(operation.variables) == 1
+    selected_id = single_input and operation.variables[0].name == style.download["variable"]
+    valid_download = not operation.write and selected_id and operation.variables[0].type == "ID!"
+    if not valid_download:
+        raise BrowserError("Download metadata does not match the query's selected-record variable.")
+    metadata["download"] = style.download
+    metadata["description"] = "Download selected PDF bytes using the observed query and same-origin GET."
+    return metadata
+
+
+def render_operation_method(operation: Operation, *, download: bool) -> str:
+    """Return the Python method source for a checked operation.
+
+    Args:
+        operation: Named operation with variables in declaration order.
+        download: True for a PDF method returning bytes, False for a JSON response.
+    """
+    # Keyword-only inputs preserve variable order when optional inputs come first.
+    parameters = (render_variable(item) for item in operation.variables)
+    signature = "self, *, " + ", ".join(parameters) if operation.variables else "self"
+    bindings = (f"{item.parameter!r}: {item.parameter}" for item in operation.variables)
+    arguments = "{" + ", ".join(bindings) + "}"
+    return render_template(
+        "operations_method.py.tmpl",
+        method=operation.method,
+        signature=signature,
+        docstring=operation_docstring(operation, download=download),
+        return_type="bytes" if download else "dict[str, Any]",
+        arguments=arguments,
+        operation_name=repr(operation.name),
+    )
+
+
+def write_operation_guides(generated: GeneratedProject, name: str, operations: tuple[Operation, ...], website: str | None, endpoint: str) -> None:
+    """Write the saved-session interface when available and the README for the staged package.
+
+    Args:
+        generated: Staged SDK containing checked request metadata.
+        name: Installed command name.
+        operations: Published queries and mutations sorted by operation name.
+        website: Recorded login address or None for an imported document.
+        endpoint: Selected API address for saved-session calls.
+    """
+    # Only observed websites support the browser sign-in workflow.
+    project = generated.directory
+    package = generated.package_name
+    public_ops = {}
+    if website:
+        public_ops = write_public_operation_files(project, project / package, name, package, website, endpoint, operations)
+
+    # Include write and download instructions only when the client exposes those operations.
+    write_flags = (operation.write for operation in operations)
+    has_writes = any(write_flags)
+    write_instructions = render_template("graphql_write_readme.md.tmpl", package=package) if has_writes else ""
+    downloads = download_documentation(operations, generated.operations, package, name)
+    instructions = render_template("operations_readme.md.tmpl") + write_instructions + downloads
+    (project / "README.md").write_text(instructions)
+    saved_session = saved_session_documentation(public_ops, package, name)
+    write_project_readme(generated, name, saved_session=saved_session, recorded_endpoint=True, browser_login=bool(website))
+
+
+def operation_report(generated: GeneratedProject, operations: tuple[Operation, ...], lineage: dict[str, Any]) -> dict[str, Any]:
+    """Return generator details, request digests and verification limits for the published report.
+
+    Args:
+        generated: Staged SDK containing the request metadata used at runtime.
+        operations: Checked documents used for the per-operation hashes.
+        lineage: Evidence linking the output to its source manifest.
+    """
+    # Hash the generated requests without claiming schema or live server validation.
+    metadata = encoded(generated.operations).encode()
+    digests = {item.name: hashlib.sha256(item.document.encode()).hexdigest() for item in operations}
+    return {
+        "generator": generated.generator_name,
+        "generatorVersion": importlib.metadata.version(generated.generator_name),
+        "generationMode": "operation-documents",
+        "schemaValidated": False,
+        "responseModels": "JSON dictionaries",
+        "operations": [item.name for item in operations],
+        "operationsSha256": hashlib.sha256(metadata).hexdigest(),
+        "operationDocumentSha256": digests,
+        "liveVerified": False,
+        "lineage": lineage,
+        "limitations": ["Unknown custom input fields and response types require an optional schema or service validation."],
+    }
 
 
 def saved_session_documentation(public_ops: dict[str, SavedRead], package: str, name: str) -> str:

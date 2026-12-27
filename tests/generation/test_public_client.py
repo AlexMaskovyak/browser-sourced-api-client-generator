@@ -12,6 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from tests.support.package_privacy import assert_project_excludes_samples, record_definition
 from website_client.generation import generate_openapi_client
 
 
@@ -200,3 +201,45 @@ def test_published_read_keeps_the_generated_sdk_method_name(tmp_path: Path, oper
     metadata = json.loads((module / "_public.json").read_text())
     assert set(upstream) == set(metadata["operations"])
     assert metadata["operations"]["get_record"]["module"] == "published_record_client.api.default.get_record"
+
+
+def test_public_metadata_omits_private_annotations_and_preserves_wire_names(tmp_path: Path) -> None:
+    """Parameter and schema descriptions share the package privacy check without losing field names.
+
+    Args:
+        tmp_path: Parent for the generated SDK and its public command metadata.
+    """
+    # Place samples in both sources of parameter help and in response metadata.
+    definition = record_definition()
+    operation = definition["paths"]["/record"]["get"]
+    optional, required = operation["parameters"]
+    credential = "opaque-7Zm9"
+    account = "entry-38Ux"
+    samples = (credential.encode(), account.encode())
+    optional["description"] = f"Set session_token={credential}"
+    required["schema"]["description"] = f"Account: {account}"
+
+    # These wire names are also annotation keywords. Only their values are private.
+    expected_fields = {"example", "examples", "description", "default", "token", "x-label"}
+    expected_arguments = {"z-last": "z_last", "a-first": "a_first"}
+    response = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    response["properties"] = {name: {"type": "string", "example": account} for name in sorted(expected_fields)}
+    response["x-samples"] = [{"subject": account}]
+    output = tmp_path / "client"
+
+    # Generate the saved-session interface that copies parameter help into Python and JSON.
+    generate_openapi_client(output, "record-client", json.dumps(definition), website="https://example.test")
+
+    # Check every generated file before comparing the published names.
+    assert_project_excludes_samples(output, samples)
+    published = json.loads((output / "openapi.json").read_text())
+    published_read = published["paths"]["/record"]["get"]
+    schema = published_read["responses"]["200"]["content"]["application/json"]["schema"]
+    actual_fields = set(schema["properties"])
+    assert actual_fields == expected_fields, "Preparing the response changed field names that resemble annotations."
+
+    # Both command metadata and Python arguments must retain the original query names.
+    inventory = json.loads((output / "record_client/_public.json").read_text())
+    parameters = inventory["operations"]["get_record"]["parameters"]
+    actual_arguments = {parameter["wire"]: parameter["python"] for parameter in parameters}
+    assert actual_arguments == expected_arguments, "The public client mapped the query fields to different Python arguments."
