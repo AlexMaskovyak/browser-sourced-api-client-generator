@@ -1,4 +1,4 @@
-"""Check definition-derived GraphQL package contents and generation diagnostics."""
+"""Check package contents and failure messages for both OpenAPI and GraphQL."""
 
 import hashlib
 import json
@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.package_privacy import assert_project_excludes_samples, record_definition
 from website_client.browser import BrowserError
 from website_client.cli import main
 from website_client.discovery_manifest import write_manifest
@@ -20,6 +21,7 @@ def test_schema_descriptions_keep_safe_help_and_original_digest(tmp_path: Path) 
     Args:
         tmp_path: Disposable schema, query and generated package directory.
     """
+    # Exercise schema documentation and operation comments with one synthetic marker.
     credential = "session-6Dej"
     safe_help = "Return the current record."
     schema = tmp_path / "schema.graphql"
@@ -28,16 +30,19 @@ def test_schema_descriptions_keep_safe_help_and_original_digest(tmp_path: Path) 
     operations.write_text(f"query Read {{ record }} # {credential}")
     output = tmp_path / "client"
 
+    # Record both digests before generation so changing either input would fail the test.
+    schema_digest = hashlib.sha256(schema.read_bytes()).hexdigest()
+    operations_digest = hashlib.sha256(operations.read_bytes()).hexdigest()
+
     report = generate(output, schema=schema, operations=operations)
 
-    assert report["definitionSha256"] == hashlib.sha256(schema.read_bytes()).hexdigest()
-    assert report["operationsSha256"] == hashlib.sha256(operations.read_bytes()).hexdigest()
-    documented = safe_help in (output / "schema.graphql").read_text()
+    # Only the published copy should change.
+    assert report["definitionSha256"] == schema_digest, "The report must identify the original schema."
+    assert report["operationsSha256"] == operations_digest, "The report must identify the original operations."
+    published_schema = (output / "schema.graphql").read_text()
+    documented = safe_help in published_schema
     assert documented, "The published schema lost its safe field documentation."
-    for path in output.rglob("*"):
-        if path.is_file():
-            leaked = credential.encode() in path.read_bytes()
-            assert not leaked, f"Private GraphQL text in {path.relative_to(output)}"
+    assert_project_excludes_samples(output, (credential.encode(),))
 
 
 @pytest.mark.parametrize("with_schema", [True, False])
@@ -51,50 +56,86 @@ def test_graphql_private_literals_fail_without_disclosing_values(tmp_path: Path,
         with_schema: Select direct schema generation or a document-only manifest.
         numeric: Use an integer ID instead of a string.
     """
+    # Exercise both supported ways to deliver the same operation.
     account = "7291042" if numeric else "entry-83Ks"
     literal = account if numeric else json.dumps(account)
     query = f"query Read {{ record(id: {literal}) }}"
     output = tmp_path / "client"
-    if with_schema:
-        schema = tmp_path / "schema.graphql"
-        schema.write_text("type Query { record(id: ID!): String }")
-        operations = tmp_path / "read.graphql"
-        operations.write_text(query)
-        inputs = ["--graphql-schema", str(schema), "--operations", str(operations)]
-    else:
-        document = Artifact.create("read.graphql", "graphql-operations", query, "external")
-        service = Service.create("graphql", "https://example.test/graphql", operations=(document.id,))
-        manifest = tmp_path / "manifest.json"
-        write_manifest(Manifest.create((document,), (service,)), manifest)
-        inputs = ["--manifest", str(manifest)]
+    inputs = schema_arguments(tmp_path, query) if with_schema else manifest_arguments(tmp_path, query)
 
     status = main(["generate", *inputs, "--output", str(output)])
 
+    # Refusal must be actionable without exposing request data.
+    assert_private_rejection(status, capsys, output, account, "variables")
+
+
+def schema_arguments(directory: Path, query: str) -> list[str]:
+    """Write a record schema and query and return their command arguments in flag order.
+
+    Args:
+        directory: Existing temporary directory for both files.
+        query: Operation text to validate against the record schema.
+    """
+    schema = directory / "schema.graphql"
+    schema.write_text("type Query { record(id: ID!): String }")
+    operations = directory / "read.graphql"
+    operations.write_text(query)
+    return ["--graphql-schema", str(schema), "--operations", str(operations)]
+
+
+def manifest_arguments(directory: Path, query: str) -> list[str]:
+    """Write an operation-only manifest and return the manifest flag and path.
+
+    Args:
+        directory: Existing temporary directory for the manifest.
+        query: Named operation to associate with the synthetic endpoint.
+    """
+    document = Artifact.create("read.graphql", "graphql-operations", query, "external")
+    service = Service.create("graphql", "https://example.test/graphql", operations=(document.id,))
+    manifest = directory / "manifest.json"
+    write_manifest(Manifest.create((document,), (service,)), manifest)
+    return ["--manifest", str(manifest)]
+
+
+def assert_private_rejection(status: int, capsys: pytest.CaptureFixture[str], output: Path, sample: str, guidance: str) -> None:
+    """Require a failed command, a useful private diagnostic and no published files.
+
+    Args:
+        status: Generator exit code.
+        capsys: Fixture to read and clear both command streams.
+        output: Requested project directory.
+        sample: Synthetic value forbidden in both streams.
+        guidance: Expected recovery instruction in standard error.
+    """
+    # Avoid printing either stream if it contains the sample.
     streams = capsys.readouterr()
-    leaked = account in streams.out + streams.err
-    assert not leaked, "Generation printed an embedded account value."
-    assert status != 0 and not output.exists()
-    assert "variables" in streams.err
+    disclosed = sample in streams.out + streams.err
+    has_guidance = guidance in streams.err
+    assert not disclosed, "The generator disclosed a private value in its output."
+    assert status != 0, "Generation should fail for embedded private data."
+    assert not output.exists(), "Rejected input must leave the output directory absent."
+    assert has_guidance, f"The diagnostic must explain how to correct {guidance}."
 
 
 def test_openapi_security_and_safe_defaults_survive_preparation() -> None:
     """A security scheme named like an extension and safe request defaults retain their meaning."""
-    definition_path = Path(__file__).resolve().parents[1] / "fixtures/query-parameter-order.openapi.json"
-    definition = json.loads(definition_path.read_text())
+    definition = record_definition()
+    # Security scheme names can look like vendor extensions.
     definition["components"] = {"securitySchemes": {"x-auth": {"type": "apiKey", "in": "header", "name": "X-Auth"}}}
     definition["security"] = [{"x-auth": []}]
     operation = definition["paths"]["/record"]["get"]
-    operation["parameters"][0]["schema"]["default"] = "safe-filter"
-    operation["parameters"][0]["name"] = "account_status"
-    operation["parameters"][0]["schema"]["enum"] = ["safe-filter", "active"]
+    parameter = operation["parameters"][0]
+    parameter["name"] = "account_status"
+    parameter["schema"].update(default="safe-filter", enum=["safe-filter", "active"])
     operation["description"] = "Account ID: entry-54Xf"
 
     prepared = package_openapi(json.dumps(definition))
 
-    assert prepared["security"] == definition["security"]
-    assert prepared["components"] == definition["components"]
+    # Check the security requirement as well as the referenced scheme.
+    assert prepared["security"] == definition["security"], "The prepared contract must still require authentication."
+    assert prepared["components"] == definition["components"], "The API key scheme changed during preparation."
     prepared_operation = prepared["paths"]["/record"]["get"]
-    assert prepared_operation["parameters"] == operation["parameters"]
+    assert prepared_operation["parameters"] == operation["parameters"], "The account status choices or default changed."
     retained = operation["description"] in json.dumps(prepared)
     assert not retained, "A labeled account identifier survived in package documentation."
 
@@ -106,8 +147,8 @@ def test_private_server_default_fails_before_publication(tmp_path: Path, capsys:
         tmp_path: Parent directory of the definition and requested project.
         capsys: Both generator command streams.
     """
-    definition_path = Path(__file__).resolve().parents[1] / "fixtures/query-parameter-order.openapi.json"
-    definition = json.loads(definition_path.read_text())
+    definition = record_definition()
+    # Removing a server variable would change the address used for requests.
     credential = "opaque-42Px"
     definition["servers"] = [{"url": "https://example.test/{token}", "variables": {"token": {"default": credential}}}]
     source = tmp_path / "definition.json"
@@ -116,11 +157,7 @@ def test_private_server_default_fails_before_publication(tmp_path: Path, capsys:
 
     status = main(["generate", "--openapi", str(source), "--output", str(output)])
 
-    streams = capsys.readouterr()
-    leaked = credential in streams.out + streams.err
-    assert not leaked, "Server credential reached a generator diagnostic."
-    assert status != 0 and not output.exists()
-    assert "private defaults" in streams.err
+    assert_private_rejection(status, capsys, output, credential, "private defaults")
 
 
 def test_graphql_schema_preserves_safe_directive_arguments() -> None:
@@ -132,8 +169,8 @@ def test_graphql_schema_preserves_safe_directive_arguments() -> None:
 
     prepared = package_schema(schema)
 
-    assert "https://example.test/code" in prepared
-    assert "Use current instead" in prepared
+    assert "https://example.test/code" in prepared, "The scalar documentation URL disappeared."
+    assert "Use current instead" in prepared, "The deprecation reason disappeared."
 
 
 @pytest.mark.parametrize("composition", ["allOf", "items", "reference", "direct"])
@@ -143,20 +180,21 @@ def test_private_parameter_constraints_follow_the_schema(composition: str) -> No
     Args:
         composition: How the parameter points to the schema carrying the private value.
     """
-    definition_path = Path(__file__).resolve().parents[1] / "fixtures/query-parameter-order.openapi.json"
-    definition = json.loads(definition_path.read_text())
+    # All four placements must fail for the same privacy reason.
+    definition = record_definition()
     parameter = definition["paths"]["/record"]["get"]["parameters"][0]
     parameter["name"] = "session_id" if composition == "direct" else "session_token"
     private_schema = {"type": "string", "default": "opaque-t9Z"}
-    if composition == "direct":
-        parameter["schema"] = private_schema
-    elif composition == "reference":
+    schemas = {
+        "direct": private_schema,
+        "reference": {"$ref": "#/components/schemas/InputValue"},
+        "items": {"type": "array", "items": private_schema},
+        "allOf": {"allOf": [private_schema]},
+    }
+    parameter["schema"] = schemas[composition]
+    if composition == "reference":
         definition["components"] = {"schemas": {"InputValue": private_schema}}
-        parameter["schema"] = {"$ref": "#/components/schemas/InputValue"}
-    elif composition == "items":
-        parameter["schema"] = {"type": "array", "items": private_schema}
-    else:
-        parameter["schema"] = {"allOf": [private_schema]}
+    source = json.dumps(definition)
 
     with pytest.raises(BrowserError, match="private defaults"):
-        package_openapi(json.dumps(definition))
+        package_openapi(source)
