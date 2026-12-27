@@ -314,6 +314,8 @@ class _Section(StrEnum):
     PATH_ITEM = "path item"
     OPERATION = "operation"
     RESPONSES = "operation responses"
+    PARAMETER_OR_HEADER_NAMES = "named parameters or headers"
+    PARAMETER_OR_HEADER = "parameter or header"
     BODY_NAMES = "request body names"
     BODY = "request body"
     MEDIA_NAMES = "media types"
@@ -369,6 +371,7 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
         _Section.COMPONENT_NAMES: _Section.OTHER,
         _Section.PATHS: _Section.PATH_ITEM,
         _Section.PATH_ITEM_NAMES: _Section.PATH_ITEM,
+        _Section.PARAMETER_OR_HEADER_NAMES: _Section.PARAMETER_OR_HEADER,
         _Section.BODY_NAMES: _Section.BODY,
         _Section.MEDIA_NAMES: _Section.MEDIA,
         _Section.ENCODING_NAMES: _Section.ENCODING,
@@ -517,8 +520,8 @@ def _member_section(parent: _Section, key: str) -> _Section:
             "callbacks": _Section.CALLBACK_NAMES,
             "pathItems": _Section.PATH_ITEM_NAMES,
             "requestBodies": _Section.BODY_NAMES,
-            "parameters": _Section.COMPONENT_NAMES,
-            "headers": _Section.COMPONENT_NAMES,
+            "parameters": _Section.PARAMETER_OR_HEADER_NAMES,
+            "headers": _Section.PARAMETER_OR_HEADER_NAMES,
             "securitySchemes": _Section.COMPONENT_NAMES,
         }
         return component_sections.get(key, _Section.OTHER)
@@ -528,6 +531,9 @@ def _member_section(parent: _Section, key: str) -> _Section:
     is_operation = parent is _Section.PATH_ITEM and key in operation_methods
     if is_operation:
         return _Section.OPERATION
+    inline_parameters = parent in {_Section.PATH_ITEM, _Section.OPERATION} and key == "parameters"
+    if inline_parameters:
+        return _Section.PARAMETER_OR_HEADER
     if parent is _Section.OPERATION:
         if key == "requestBody":
             return _Section.BODY
@@ -537,6 +543,7 @@ def _member_section(parent: _Section, key: str) -> _Section:
             return _Section.CALLBACK_NAMES
     # Multipart encodings describe headers for individual parts.
     media_sections = {
+        (_Section.PARAMETER_OR_HEADER, "content"): _Section.MEDIA_NAMES,
         (_Section.BODY, "content"): _Section.MEDIA_NAMES,
         (_Section.RESPONSE, "content"): _Section.MEDIA_NAMES,
         (_Section.MEDIA, "encoding"): _Section.ENCODING_NAMES,
@@ -546,7 +553,7 @@ def _member_section(parent: _Section, key: str) -> _Section:
         return media_section
     is_header_map = parent in {_Section.RESPONSE, _Section.ENCODING} and key == "headers"
     if is_header_map:
-        return _Section.COMPONENT_NAMES
+        return _Section.PARAMETER_OR_HEADER_NAMES
 
     # Root and operation security requirements refer to named schemes.
     if key == "security":

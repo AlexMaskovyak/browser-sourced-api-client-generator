@@ -718,3 +718,97 @@ def test_multipart_encoding_headers_use_header_declarations(sample: bool) -> Non
 
     expected_approval = not sample
     assert decision.approved is expected_approval, "Multipart review confused a header name with its example"
+
+
+@pytest.mark.parametrize("location", ["parameter", "header", "operation", "path", "response", "encoding"])
+@pytest.mark.parametrize(
+    ("media", "sample", "expected"),
+    [
+        ("application/vnd.example.user", False, True),
+        ("bogus", False, False),
+        ("application/vnd.example.user", True, False),
+    ],
+)
+def test_parameter_and_header_content_checks_media_names_and_values(location: str, media: str, sample: bool, expected: bool) -> None:
+    """Check the same media type and private sample in each supported declaration.
+
+    Args:
+        location: Reusable parameter or header, path or operation parameter, response header or multipart header.
+        media: Vetted candidate media name whose syntax still requires validation.
+        sample: Whether to include a populated example.
+        expected: Whether the complete candidate should receive approval.
+    """
+    # Both the malformed name and synthetic sample appear in the trusted documentation.
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "/items",
+            "get",
+            "components",
+            "responses",
+            "200",
+            "description",
+            "Public",
+            "headers",
+            "X-API-Key",
+            "parameters",
+            "name",
+            "in",
+            "query",
+            "item",
+            "content",
+            "schema",
+            "type",
+            "string",
+            "example",
+            "application/vnd.example.user",
+            "bogus",
+            "requestBodies",
+            "multipart/form-data",
+            "properties",
+            "object",
+            "encoding",
+        }
+    )
+    schema = {"type": "string"}
+    if sample:
+        schema["example"] = "Public"
+    content = {media: {"schema": schema}}
+    definition = _parameter_or_header_document(location, content)
+    candidate = _definition_bytes(definition)
+
+    decision = review_export("manifest.json", candidate, public_text=vocabulary)
+
+    assert decision.approved is expected, f"Media review returned the wrong decision for {location}"
+
+
+def _parameter_or_header_document(location: str, content: dict[str, object]) -> dict[str, object]:
+    """Return an OpenAPI document carrying the supplied content at the selected location.
+
+    Args:
+        location: One of parameter, header, operation, path, response or encoding. Other names raise KeyError.
+        content: Media type names mapped to media declarations.
+    """
+    # Each location shares the same content and differs only in its surrounding OpenAPI structure.
+    header = {"content": content}
+    headers = {"X-API-Key": header}
+    parameter = {"name": "item", "in": "query", "content": content}
+    response = {"description": "Public"}
+    multipart = {"schema": {"type": "object", "properties": {"item": {"type": "string"}}}, "encoding": {"item": {"headers": headers}}}
+    locations = {
+        "parameter": {"components": {"parameters": {"item": parameter}}},
+        "header": {"components": {"headers": headers}},
+        "path": {"paths": {"/items": {"parameters": [parameter]}}},
+        "operation": {"paths": {"/items": {"get": {"parameters": [parameter], "responses": {"200": response}}}}},
+        "response": {"paths": {"/items": {"get": {"responses": {"200": {**response, "headers": headers}}}}}},
+        "encoding": {"components": {"requestBodies": {"item": {"content": {"multipart/form-data": multipart}}}}},
+    }
+    return {"openapi": "3.1.0", "info": {"title": "Inventory", "version": "1"}, "paths": {}, **locations[location]}
