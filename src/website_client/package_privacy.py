@@ -35,6 +35,7 @@ from .private_fields import credential_field, private_field
 Definition: TypeAlias = dict[str, JSONValue]
 Parent: TypeAlias = Node | tuple[Node, ...]
 ObjectContext: TypeAlias = Literal["document", "components", "security_scheme", "oauth_flows", "oauth_flow", "callback", "nested"]
+InputPrivacy: TypeAlias = Literal["credential", "account", "public"]
 
 
 def package_openapi(source: str) -> Definition:
@@ -64,16 +65,10 @@ def prepare_object(definition: Definition, root: Definition, field: str = "", *,
     Raises:
         BrowserError: The object contains a private value that cannot be omitted safely.
     """
-    # A schema annotation cannot override the wire name in the enclosing map.
-    declared_name = definition.get("name")
-    has_declared_name = isinstance(declared_name, str)
-    private_wire_name = private_field(field)
-    private_declared_name = has_declared_name and private_field(declared_name)
-    carries_private_data = private_wire_name or private_declared_name or has_private_format(definition, root)
-    if carries_private_data:
-        credential_wire_name = credential_field(field)
-        credential_declared_name = has_declared_name and credential_field(declared_name)
-        is_credential_container = credential_wire_name or credential_declared_name
+    # A schema annotation cannot override the wire name or erase inherited privacy.
+    privacy = effective_privacy(definition, root, field)
+    if privacy != "public":
+        is_credential_container = privacy == "credential"
         check_private_constraints(definition, root, credential_container=is_credential_container)
 
     # A callback's expression keys can name literal URLs.
@@ -96,27 +91,76 @@ def prepare_object(definition: Definition, root: Definition, field: str = "", *,
     return result
 
 
-def has_private_format(schema: Definition, root: Definition) -> bool:
-    """Return whether the value can have a private format, including inherited formats.
+def effective_privacy(schema: Definition, root: Definition, field: str) -> InputPrivacy:
+    """Return the strongest privacy classification declared for the same value.
 
     Args:
-        schema: OpenAPI object that can declare a format directly or delegate to another schema.
+        schema: OpenAPI object that can declare its name or format or delegate to another schema.
         root: Validated document containing bundled references.
+        field: Wire name from the enclosing map, possibly empty.
 
     Raises:
         BrowserError: A reference could not be resolved in the document.
     """
-    # An alternative can admit private data even when other alternatives are public.
+    # Credential objects restrict their member values too. Account properties have independent meanings.
+    if credential_field(field):
+        return "credential"
+    has_account_value = private_field(field)
+
+    # Alternatives and references can constrain the enclosing value directly.
     candidates = walk_input_schemas(schema, root, children=same_value_schemas)
-    private_formats = (candidate.get("format") in ("password", "email") for candidate in candidates)
-    return any(private_formats)
+    for candidate in candidates:
+        privacy = declared_privacy(candidate)
+        if privacy == "credential":
+            return "credential"
+        if privacy == "account":
+            has_account_value = True
+    return "account" if has_account_value else "public"
+
+
+def declared_privacy(schema: Definition) -> InputPrivacy:
+    """Return the privacy indicated by this definition's name, format or reference target.
+
+    Args:
+        schema: One validated OpenAPI object, which may have none of those declarations.
+    """
+    # Ignore empty and non-string annotations. The reference can still name a private schema.
+    names = (schema.get("name"), reference_field_name(schema.get("$ref")))
+    string_names = (name for name in names if isinstance(name, str))
+    named_fields = tuple(name for name in string_names if name)
+    credential_names = (credential_field(name) for name in named_fields)
+    has_credential_format = schema.get("format") == "password"
+    is_credential = has_credential_format or any(credential_names)
+    if is_credential:
+        return "credential"
+
+    # Account names and email formats constrain the value without classifying unrelated properties.
+    private_names = (private_field(name) for name in named_fields)
+    has_email_format = schema.get("format") == "email"
+    is_account_value = has_email_format or any(private_names)
+    return "account" if is_account_value else "public"
+
+
+def reference_field_name(reference: JSONValue) -> str:
+    """Return the declared name of a referenced schema or parameter, or an empty string.
+
+    Args:
+        reference: Value of the optional $ref keyword, with None when absent.
+    """
+    if not isinstance(reference, str):
+        return ""
+    keys = local_pointer_keys(reference)
+    # Only maps of field and schema declarations give the final pointer token a name.
+    declaration_maps = {"schemas", "properties", "$defs", "definitions", "parameters", "headers"}
+    has_named_parent = len(keys) >= 2 and keys[-2] in declaration_maps
+    return keys[-1] if has_named_parent else ""
 
 
 def same_value_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
-    """Yield referenced and composed schemas that can describe the same value.
+    """Yield referenced, composed and dependent schemas that apply to the enclosing value.
 
     Args:
-        schema: Current OpenAPI object. Objects without a reference or composition yield nothing.
+        schema: Current OpenAPI object. A schema with no related definitions yields nothing.
         root: Validated document used to resolve bundled references. Broken references raise BrowserError.
     """
     # References and parameter wrappers delegate the schema for the whole value.
@@ -131,11 +175,18 @@ def same_value_schemas(schema: Definition, root: Definition) -> Iterator[Definit
         if isinstance(child, dict):
             yield child
 
-    # Array and object members have their own formats and are checked separately.
+    # Composition applies each alternative to the enclosing value.
     for key in ("allOf", "anyOf", "oneOf"):
         alternatives = schema.get(key)
         if isinstance(alternatives, list):
             schemas = (alternative for alternative in alternatives if isinstance(alternative, dict))
+            yield from schemas
+
+    # A property triggers its dependent schema, which applies to the whole object.
+    for key in ("dependentSchemas", "dependencies"):
+        dependencies = schema.get(key)
+        if isinstance(dependencies, dict):
+            schemas = (dependent for dependent in dependencies.values() if isinstance(dependent, dict))
             yield from schemas
 
 
@@ -180,7 +231,7 @@ def walk_input_schemas(schema: Definition, root: Definition, *, children: Callab
 
 
 def input_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
-    """Yield schemas for the same input, or nothing for a scalar without references.
+    """Yield schemas governing the input, its unnamed members and its decoded content.
 
     Args:
         schema: Current private input or one of its alternatives.
@@ -189,14 +240,25 @@ def input_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
     # A referenced or composed schema still controls the same private value.
     yield from same_value_schemas(schema, root)
 
-    # Named object properties have independent meanings. prepare_object checks each by name.
-    for key in ("items", "additionalProperties", "unevaluatedItems", "unevaluatedProperties", "propertyNames", "not", "if", "contains"):
+    # Unnamed children and decoded content share the enclosing field's privacy.
+    child_keywords = (
+        "items",
+        "additionalProperties",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+        "propertyNames",
+        "not",
+        "if",
+        "contains",
+        "contentSchema",
+    )
+    for key in child_keywords:
         child = schema.get(key)
         if isinstance(child, dict):
             yield child
 
     # Alternatives and media types can each supply a separate constraint.
-    for key in ("prefixItems", "content", "patternProperties", "dependentSchemas"):
+    for key in ("prefixItems", "content", "patternProperties"):
         children = schema.get(key)
         if not isinstance(children, (dict, list)):
             continue
@@ -230,12 +292,8 @@ def local_schema(root: Definition, reference: str) -> Definition | bool:
     Raises:
         BrowserError: The pointer does not resolve to a bundled object or boolean schema.
     """
-    # Decode the URI fragment before interpreting JSON Pointer's escaped path separators.
-    pointer = unquote(reference.removeprefix("#/"))
-    segments = pointer.split("/")
-    keys = (part.replace("~1", "/").replace("~0", "~") for part in segments)
-
     # Traverse only the validated local document, never a remote resource.
+    keys = local_pointer_keys(reference)
     target: JSONValue = root
     try:
         for key in keys:
@@ -250,6 +308,18 @@ def local_schema(root: Definition, reference: str) -> Definition | bool:
     except (IndexError, KeyError, ValueError):
         pass
     raise BrowserError("Check the bundled OpenAPI schema references before generation.")
+
+
+def local_pointer_keys(reference: str) -> tuple[str, ...]:
+    """Return the decoded tokens of a local JSON pointer.
+
+    Args:
+        reference: Local fragment beginning with #/. A single token is a one-element result.
+    """
+    # Decode the URI fragment before interpreting JSON Pointer's escaped path separators.
+    pointer = unquote(reference.removeprefix("#/"))
+    segments = pointer.split("/")
+    return tuple(part.replace("~1", "/").replace("~0", "~") for part in segments)
 
 
 def check_link_inputs(link: Definition) -> None:
@@ -275,16 +345,14 @@ def check_link_value(value: JSONValue, field: str = "") -> None:
         field: Enclosing request name. Defaults to an empty name for the top-level payload.
     """
     # Runtime expressions refer to a future exchange and contain no recorded value.
-    if isinstance(value, str):
-        runtime_expression = re.fullmatch(r"\$(?:request|response)\.(?:body(?:#/\S*)?|(?:header|query|path)\.[\w.-]+)", value)
-        safe_expression = runtime_expression is not None and not private_text(value)
-        if safe_expression:
-            return
+    if public_link_expression(value):
+        return
     if private_field(field):
         raise BrowserError("Remove private request values from OpenAPI links before generation.")
 
     # Check every named input, including records inside arrays.
     if isinstance(value, dict):
+        check_public_wire_keys(value, location="link input names")
         for name, item in value.items():
             check_link_value(item, name)
     elif isinstance(value, list):
@@ -293,6 +361,26 @@ def check_link_value(value: JSONValue, field: str = "") -> None:
     elif isinstance(value, str):
         if private_text(value):
             raise BrowserError("Remove private request values from OpenAPI links before generation.")
+
+
+def public_link_expression(value: JSONValue) -> bool:
+    """Return whether a link value is a runtime expression without stored private text.
+
+    Args:
+        value: Link input. Only complete OpenAPI runtime expressions in strings qualify.
+    """
+    if not isinstance(value, str):
+        return False
+
+    # Whole-exchange expressions cannot carry a suffix. Field selectors still need a privacy check.
+    is_exchange_value = value in {"$url", "$method", "$statusCode"}
+    if is_exchange_value:
+        return True
+    exchange_field = re.fullmatch(
+        r"\$(?:request|response)\.(?:body(?:#/\S*)?|(?:header|query|path)\.[\w.-]+)",
+        value,
+    )
+    return exchange_field is not None and not private_text(value)
 
 
 def keep_keyword(key: str, value: JSONValue) -> bool:
@@ -374,11 +462,13 @@ def prepare_keyword_object(key: str, value: Definition, root: Definition, *, con
     if is_oauth_scope_map:
         return prepare_scope_descriptions(value)
 
-    # Callback names lead to expression maps. Media types and webhook names can carry literal values.
+    # Callback names lead to expression maps, whose URL keys have their own check.
     if key == "callbacks":
         return prepare_named_entries(value, root, context="callback")
-    if key in {"content", "webhooks"}:
-        check_public_wire_keys(value, location=key)
+
+    # Pattern property keys describe a class of names. A generic email pattern carries no address.
+    if key == "patternProperties":
+        return prepare_named_entries(value, root, is_private_key=private_pattern_key)
 
     # Names in these maps are wire identifiers, even when they resemble annotations.
     if is_name_map(key):
@@ -476,15 +566,17 @@ def required_path_parameters(owners: Iterable[Definition], root: Definition) -> 
                 yield name
 
 
-def check_public_wire_keys(names: Iterable[str], *, location: str) -> None:
+def check_public_wire_keys(names: Iterable[str], *, location: str, is_private_key: Callable[[str], bool] | None = None) -> None:
     """Reject recognizable private values in OpenAPI keys without rewriting them.
 
     Args:
         names: Path spellings or other executable keys, possibly empty or percent-encoded.
         location: Public description of the map, supplied by the caller for the diagnostic.
+        is_private_key: Check a key according to its syntax. Defaults to the wire-key check.
     """
-    # A colon can be part of a safe action path, such as /record:search.
-    private_names = (private_wire_key(name) for name in names)
+    # Apply the key's own syntax before reporting a diagnostic that omits the value.
+    check_key = private_wire_key if is_private_key is None else is_private_key
+    private_names = (check_key(name) for name in names)
     contains_private_names = any(private_names)
     if contains_private_names:
         raise BrowserError(f"Remove private values from OpenAPI {location} before generation.")
@@ -521,6 +613,71 @@ def decode_wire_assignments(name: str) -> str:
     # Keep each encoded brace escaped through unquote. Only raw braces can introduce a template.
     protected_braces = re.sub(r"%7([bd])", r"%257\1", name, flags=re.IGNORECASE)
     return unquote(protected_braces)
+
+
+def private_pattern_key(pattern: str) -> bool:
+    """Return whether a property-name regex contains a recognizable private literal.
+
+    Args:
+        pattern: Original regex, possibly empty, containing metacharacters or literal text.
+    """
+    # Check consecutive literal text without treating matching operators as sample data.
+    literal_runs = regex_literals(pattern)
+    private_runs = (private_wire_key(run) for run in literal_runs)
+    return any(private_runs)
+
+
+def regex_literals(pattern: str) -> Iterator[str]:
+    """Yield consecutive literal text in a property-name pattern, excluding regex operators.
+
+    Args:
+        pattern: Original OpenAPI regex. Empty or wholly variable patterns can yield nothing.
+    """
+    # Literal escapes and singleton character classes can extend the surrounding text.
+    syntax = r"\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)|\[(?:\\.|[^\]\\])*\]|[.^$*+?{}()|]"
+    position = 0
+    parts: list[str] = []
+    operators = re.finditer(syntax, pattern)
+    for operator in operators:
+        parts.append(pattern[position : operator.start()])
+        literal = literal_regex_token(operator.group())
+        position = operator.end()
+        if literal is not None:
+            parts.append(literal)
+            continue
+
+        # An operator separates literal runs even when it matches no characters.
+        run = "".join(parts)
+        if run:
+            yield run
+        parts.clear()
+    parts.append(pattern[position:])
+    final_run = "".join(parts)
+    if final_run:
+        yield final_run
+
+
+def literal_regex_token(token: str) -> str | None:
+    """Return the literal represented by a regex token, or None for a matching operator.
+
+    Args:
+        token: One escape, character class or operator from the property-name pattern.
+    """
+    # A class containing one character behaves like the same escaped or unescaped character.
+    if token.startswith("["):
+        member = token[1:-1]
+        is_singleton = len(member) == 1 and member != "^"
+        if is_singleton:
+            return member
+        token = member
+
+    # Escaped punctuation and hexadecimal character escapes are literal.
+    codepoint = re.fullmatch(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4}))", token)
+    if codepoint:
+        digits = codepoint.group(1) or codepoint.group(2)
+        return chr(int(digits, 16))
+    escaped_punctuation = len(token) == 2 and token.startswith("\\") and not token[1].isalnum()
+    return token[1] if escaped_punctuation else None
 
 
 def public_description(text: str) -> str:
@@ -638,17 +795,22 @@ def check_record_values(keyword: str, value: JSONValue) -> None:
         raise BrowserError("Remove record values from OpenAPI defaults and constraints before generation.")
 
 
-def prepare_named_entries(entries: Definition, root: Definition, *, context: ObjectContext = "nested") -> Definition:
+def prepare_named_entries(
+    entries: Definition, root: Definition, *, context: ObjectContext = "nested", is_private_key: Callable[[str], bool] | None = None
+) -> Definition:
     """Preserve names like example or x-auth and prepare their definitions for publication.
 
     Args:
         entries: Wire names and their associated values. An empty map stays empty.
         root: Original document for checking references and private constraints.
         context: Context of each entry object. Defaults to an ordinary nested object.
+        is_private_key: Check a key according to its syntax. Defaults to the wire-key check.
 
     Raises:
-        BrowserError: A named entry contains an unsafe constraint or private scalar.
+        BrowserError: A key contains private data, or an entry contains an unsafe constraint or private scalar.
     """
+    # A schema name can contain a recorded identifier even when its value is a valid definition.
+    check_public_wire_keys(entries, location="named entries", is_private_key=is_private_key)
     return {name: prepare_value(item, root, field=name, context=context) for name, item in entries.items()}
 
 
@@ -660,8 +822,8 @@ def is_name_map(key: str) -> bool:
     """
     return key in {
         "properties",
-        "patternProperties",
         "$defs",
+        "definitions",
         "schemas",
         "parameters",
         "headers",
@@ -678,6 +840,7 @@ def is_name_map(key: str) -> bool:
         "mapping",
         "scopes",
         "dependentSchemas",
+        "dependencies",
         "dependentRequired",
     }
 
