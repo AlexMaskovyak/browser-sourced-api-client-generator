@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Literal, TypeAlias, TypeGuard
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
 from graphql import (
     ArgumentNode,
@@ -40,10 +40,23 @@ from .private_fields import credential_field, private_field
 Definition: TypeAlias = dict[str, JSONValue]
 Parent: TypeAlias = Node | tuple[Node, ...]
 ObjectContext: TypeAlias = Literal[
-    "document", "components", "security_scheme", "oauth_flows", "oauth_flow", "paths", "callback", "response", "link", "server", "nested"
+    "document",
+    "components",
+    "security_scheme",
+    "oauth_flows",
+    "oauth_flow",
+    "paths",
+    "callback",
+    "response",
+    "link",
+    "server",
+    "schema",
+    "schema_annotation",
+    "nested",
 ]
 InputPrivacy: TypeAlias = Literal["credential", "account", "public"]
 NumericKind: TypeAlias = Literal["nonnumeric", "integer", "number"]
+AssignmentSeparator: TypeAlias = Literal["=", ":"]
 PatternApplicability: TypeAlias = Literal["match", "possible", "no_match"]
 MAX_LINK_PATTERN_LENGTH = 256
 MAX_LITERAL_FIELD_PATTERN_LENGTH = 512
@@ -100,7 +113,7 @@ def prepare_object(definition: Definition, root: Definition, field: str = "", *,
         definition: Object whose keys are OpenAPI keywords.
         root: Validated document used for local references.
         field: Wire or component name from the enclosing map. Defaults to an empty name.
-        context: Document root, reusable components, security object, paths, callback, response, Link, server or nested object (default).
+        context: OpenAPI object role, including schema and opaque schema annotation, or nested object (default).
 
     Raises:
         BrowserError: The object contains a private value that cannot be omitted safely.
@@ -1042,7 +1055,7 @@ def public_link_expression(value: JSONValue) -> bool:
         r"\$(?:request|response)\.(?:body(?:#(?:/\S*)?)?|(?:header|query|path)\.[\w.-]+)",
         value,
     )
-    return exchange_field is not None and not private_text(value)
+    return exchange_field is not None and not private_wire_key(value)
 
 
 def keep_keyword(key: str, value: JSONValue) -> bool:
@@ -1078,6 +1091,11 @@ def prepare_keyword(key: str, value: JSONValue, root: Definition, *, context: Ob
     if key in {"default", "const", "enum"}:
         check_record_values(key, value)
 
+    # Required property entries are wire names, even when they contain a colon.
+    is_required_list = context == "schema" and key == "required" and isinstance(value, list)
+    if is_required_list:
+        return prepare_property_names(value)
+
     # A validation regex carries operators as well as literal text.
     is_pattern = key == "pattern" and isinstance(value, str)
     if is_pattern:
@@ -1091,10 +1109,23 @@ def prepare_keyword(key: str, value: JSONValue, root: Definition, *, context: Ob
     if is_url:
         return prepare_openapi_url(value)
 
+    # Opaque annotations retain the literal checks above without acquiring schema semantics.
+    if context == "schema_annotation":
+        is_opaque_name_map = isinstance(value, dict) and (key == "patternProperties" or is_name_map(key))
+        if is_opaque_name_map:
+            key_check = private_pattern_key if key == "patternProperties" else None
+            return prepare_named_entries(value, root, context=context, is_private_key=key_check)
+        return prepare_value(value, root, context=context)
+
     # Server URLs can contain variables declared on each server object.
     is_server_list = key == "servers" and isinstance(value, list)
     if is_server_list:
         return [prepare_value(server, root, context="server") for server in value]
+
+    if context == "schema":
+        return prepare_schema_keyword(key, value, root)
+    if key == "schema":
+        return prepare_value(value, root, context="schema")
 
     # Security requirements are a list of maps keyed by scheme names.
     is_security_list = key == "security" and isinstance(value, list)
@@ -1117,36 +1148,93 @@ def prepare_openapi_url(url: str, *, allows_template: Callable[[str], bool] | No
     Raises:
         BrowserError: A URL contains a recognizable private value, which is omitted from the error.
     """
-    has_private_wire_value = private_wire_key(url, allows_template=allows_template)
-    has_private_url_value = has_private_wire_value or has_private_url_labels(url)
-    if has_private_url_value:
+    if private_url(url, allows_template=allows_template):
         raise BrowserError("Remove private values from OpenAPI URLs before generation.")
     return url
 
 
-def has_private_url_labels(url: str) -> bool:
-    """Check decoded path, query and fragment text for recognizable colon labels.
+def private_url(url: str, *, allows_template: Callable[[str], bool] | None = None, is_route: bool = False) -> bool:
+    """Return whether a URL or path contains a recognizable private literal.
 
     Args:
-        url: Original OpenAPI URL or relative reference.
+        url: Original OpenAPI URL, route or callback expression, possibly percent-encoded.
+        allows_template: Confirm a complete raw runtime placeholder. Defaults to None.
+        is_route: True when this is an OpenAPI Paths key and even leading slashes are path text.
+            Defaults to False for URLs and URI references.
     """
-    # Hosts and port numbers are not field assignments.
-    try:
-        parts = urlsplit(url)
-        components = (parts.path, parts.query, parts.fragment)
-    except ValueError:
-        components = (url,)
-    decoded = (unquote(component) for component in components)
-    for text in decoded:
-        if private_credential_text(text, check_assignments=False):
-            return True
+    if private_wire_key(url, allows_template=allows_template):
+        return True
 
-        # Require a qualified identifier label so a public action such as record:search stays usable.
-        labels = re.finditer(r"\b([\w-]+(?:id|name|number))\s*:", text, re.IGNORECASE)
-        private_names = (private_field(label.group(1)) for label in labels)
-        if any(private_names):
-            return True
-    return False
+    # Keep template braces in the path/query/fragment, including JSON Pointer fragments inside expressions.
+    authority = r"^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^/?#{}]*"
+    relative = url if is_route else re.sub(authority, "", url)
+    if contains_private_assignment(relative, allows_template=allows_template, separator=":"):
+        return True
+
+    # Inspect decoded assignments without promoting an encoded brace to template syntax.
+    decoded = decode_wire_assignments(normalize_percent_escapes(relative))
+    has_decoded_label = decoded != relative and contains_private_assignment(decoded, allows_template=allows_template, separator=":")
+    return has_decoded_label or private_credential_text(unquote(relative), label_separators="")
+
+
+def prepare_property_names(names: list[JSONValue]) -> list[JSONValue]:
+    """Return a required-name list unchanged after checking its wire identifiers.
+
+    Args:
+        names: Validated property-name list, possibly empty.
+
+    Raises:
+        BrowserError: A name contains a recognizable private identifier.
+    """
+    wire_names = (name for name in names if isinstance(name, str))
+    check_public_wire_keys(wire_names, location="required property names")
+    return names
+
+
+def prepare_schema_keyword(key: str, value: JSONValue, root: Definition) -> JSONValue:
+    """Prepare a Schema Object keyword or check its custom annotation payload.
+
+    Args:
+        key: Retained schema keyword, including arbitrary OpenAPI 3.1 annotations.
+        value: Parsed keyword value.
+        root: Validated document used for local references.
+    """
+    # Only known schema-valued keywords confer schema semantics on their children.
+    schema_values = {
+        "allOf",
+        "anyOf",
+        "oneOf",
+        "not",
+        "if",
+        "then",
+        "else",
+        "items",
+        "prefixItems",
+        "contains",
+        "additionalItems",
+        "additionalProperties",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+        "propertyNames",
+        "contentSchema",
+    }
+    if key in schema_values:
+        return prepare_value(value, root, context="schema")
+    if isinstance(value, dict):
+        schema_maps = {"properties", "$defs", "definitions", "dependentSchemas"}
+        if key in schema_maps:
+            return prepare_named_entries(value, root, context="schema")
+        if key == "patternProperties":
+            return prepare_pattern_properties(value, root)
+        if key in {"dependentRequired", "dependencies"}:
+            return prepare_property_dependencies(value, root)
+
+    # OpenAPI defines the structure of these schema metadata objects.
+    if key in {"discriminator", "xml", "externalDocs"}:
+        return prepare_value(value, root)
+
+    # A custom annotation named required or schema inside this payload is just data.
+    return prepare_value(value, root, context="schema_annotation")
 
 
 def prepare_server_url(url: str, server: Definition) -> str:
@@ -1185,6 +1273,9 @@ def prepare_keyword_object(key: str, value: Definition, root: Definition, *, con
     is_component_groups = context == "document" and key == "components"
     if is_component_groups:
         return prepare_object(value, root, context="components")
+    is_component_schema_map = context == "components" and key == "schemas"
+    if is_component_schema_map:
+        return prepare_named_entries(value, root, context="schema")
     is_route_map = context == "document" and key == "paths"
     if is_route_map:
         return prepare_paths(value, root)
@@ -1219,14 +1310,28 @@ def prepare_keyword_object(key: str, value: Definition, root: Definition, *, con
     if key == "callbacks":
         return prepare_named_entries(value, root, context="callback")
 
-    # Pattern property keys describe a class of names. A generic email pattern carries no address.
-    if key == "patternProperties":
-        return prepare_pattern_properties(value, root)
-
     # Names in these maps are wire identifiers, even when they resemble annotations.
     if is_name_map(key):
         return prepare_named_entries(value, root)
     return prepare_object(value, root)
+
+
+def prepare_property_dependencies(entries: Definition, root: Definition) -> Definition:
+    """Prepare property dependency names and any legacy dependency schemas.
+
+    Args:
+        entries: Map from property names to dependent names or legacy schemas.
+        root: Validated document used to resolve schema references.
+
+    Raises:
+        BrowserError: A dependency name or schema contains private material.
+    """
+    # Dependency lists name fields in the same object. Legacy schemas keep their own privacy checks.
+    check_public_wire_keys(entries, location="property dependencies")
+    return {
+        name: prepare_property_names(dependency) if isinstance(dependency, list) else prepare_value(dependency, root, field=name, context="schema")
+        for name, dependency in entries.items()
+    }
 
 
 def prepare_pattern_properties(entries: Definition, root: Definition) -> Definition:
@@ -1241,7 +1346,7 @@ def prepare_pattern_properties(entries: Definition, root: Definition) -> Definit
     result = {}
     for pattern, schema in entries.items():
         field = pattern_property_field(pattern, schema, root)
-        result[pattern] = prepare_value(schema, root, field=field)
+        result[pattern] = prepare_value(schema, root, field=field, context="schema")
     return result
 
 
@@ -1320,7 +1425,7 @@ def private_path(path: str, item: Definition, root: Definition) -> bool:
         declared = declared_path_parameters(item, root)
         return name in declared
 
-    return private_wire_key(path, allows_template=declares_template)
+    return private_url(path, allows_template=declares_template, is_route=True)
 
 
 def declared_path_parameters(item: Definition, root: Definition) -> set[str]:
@@ -1388,7 +1493,7 @@ def private_wire_key(name: str, *, allows_template: Callable[[str], bool] | None
         return True
 
     # Inspect nested encoding without turning encoded brace occurrences into templates.
-    normalized = re.sub(r"%(?:25)+(?=[0-9a-f]{2})", "%", name, flags=re.IGNORECASE)
+    normalized = normalize_percent_escapes(name)
     assignment_text = decode_wire_assignments(normalized)
     has_decoded_assignment = assignment_text != name and contains_private_assignment(assignment_text, allows_template=allows_template)
     if has_decoded_assignment:
@@ -1404,7 +1509,16 @@ def private_callback_url(url: str) -> bool:
         url: Original callback key. Only unencoded braces around valid expressions are templates.
     """
     # An assignment is exempt only when its whole value comes from the live exchange.
-    return private_wire_key(url, allows_template=public_link_expression)
+    return private_url(url, allows_template=public_link_expression)
+
+
+def normalize_percent_escapes(text: str) -> str:
+    """Collapse nested percent encoding without decoding the resulting escapes.
+
+    Args:
+        text: Original URI or wire key, possibly containing multiple escape layers.
+    """
+    return re.sub(r"%(?:25)+(?=[0-9a-f]{2})", "%", text, flags=re.IGNORECASE)
 
 
 def decode_wire_assignments(name: str) -> str:
@@ -1673,17 +1787,17 @@ def private_text(text: str) -> bool:
     return any(matches)
 
 
-def private_credential_text(text: str, *, check_assignments: bool = True) -> bool:
+def private_credential_text(text: str, *, label_separators: str = ":=") -> bool:
     """Return whether the text labels a credential value.
 
     Args:
         text: Decoded documentation or URL text, possibly empty.
-        check_assignments: Include equals signs in the label syntax by default.
-            Disable them when URI assignment syntax was checked separately.
+        label_separators: Punctuation allowed after a field label. Defaults to colon and equals.
+            Pass an empty string when URI assignments are checked separately.
     """
     # URI templates can legitimately assign a runtime value. Colon labels still expose literals.
-    separator = r"[:=]" if check_assignments else ":"
-    credential = rf"(?:authorization|cookie|password|secret|session(?:[-_ ]?id)?|token|(?:api|access|private)[-_ ]?key)\s*(?:{separator}|\bis\s+)"
+    separator = rf"[{re.escape(label_separators)}]|" if label_separators else ""
+    credential = rf"(?:authorization|cookie|password|secret|session(?:[-_ ]?id)?|token|(?:api|access|private)[-_ ]?key)\s*(?:{separator}\bis\s+)"
     credential_value = r"\b(?:session[-_ ]?(?:token|id)|api[-_ ]?key|password|secret)\s+\S*[0-9_-]\S*"
     patterns = (credential, credential_value)
     matches = (re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
@@ -1707,20 +1821,22 @@ def private_literal_text(text: str) -> bool:
     return any(matches)
 
 
-def contains_private_assignment(text: str, *, allows_template: Callable[[str], bool] | None = None) -> bool:
+def contains_private_assignment(text: str, *, allows_template: Callable[[str], bool] | None = None, separator: AssignmentSeparator = "=") -> bool:
     """Return whether a URI segment or parameter assigns a literal to a private field.
 
     Args:
-        text: URI text, possibly percent-encoded or empty. Encoded braces and separators are literal.
-        allows_template: Check a raw template name against the route's declared arguments.
+        text: URI text, possibly percent-encoded or empty. Encoded colons and equals signs
+            count as separators. Encoded braces remain literal.
+        allows_template: Confirm a complete raw route, server or callback expression.
             By default every assignment value is literal.
+        separator: Assignment separator, equals by default or colon for explicit URL labels.
     """
     # Find boundaries before decoding, since escaped separators belong to the value.
-    entries = uri_assignments(text)
+    entries = uri_assignments(text, separator=separator, allows_template=allows_template)
     for entry in entries:
         # An assignment to a public field can retain its literal or template unchanged.
         field = unquote(entry.group("name")).strip()
-        if not private_field(field):
+        if not private_assignment_field(field, separator):
             continue
 
         # Only the caller can confirm that raw braces stand for a runtime value.
@@ -1737,41 +1853,93 @@ def contains_private_assignment(text: str, *, allows_template: Callable[[str], b
     return False
 
 
-def uri_assignments(text: str) -> Iterator[re.Match[str]]:
+def private_assignment_field(field: str, separator: AssignmentSeparator) -> bool:
+    """Return whether the field name marks a private assignment in its URI context.
+
+    Args:
+        field: Decoded assignment name.
+        separator: Equals for field assignments or colon for URL labels.
+    """
+    if separator == "=":
+        return private_field(field)
+
+    # A colon can introduce a public action. Credentials and qualified identifiers carry data.
+    normalized = re.sub(r"\s+", "_", field)
+    qualified = normalized.lower().endswith(("id", "name", "number"))
+    is_private_identifier = qualified and private_field(normalized)
+    return credential_field(normalized) or is_private_identifier
+
+
+def uri_assignments(text: str, *, separator: AssignmentSeparator, allows_template: Callable[[str], bool] | None) -> Iterator[re.Match[str]]:
     """Yield assignments in a URI key using the original path and query delimiters.
 
     Args:
         text: Original or privacy-decoded wire spelling. Braced expressions may contain delimiters.
+        separator: Which literal or percent-encoded assignment separator to recognize.
+        allows_template: Check whether a complete raw placeholder may contain public property names.
     """
     # A slash or question mark in a query value is data, even after a runtime expression.
     tokens = re.finditer(r"\{[^{}]*\}|(?P<query>\?)", text)
     query_starts = (token.start() for token in tokens if token.group("query"))
     query_start = next(query_starts, None)
     if query_start is None:
-        yield from assignment_matches(text, delimiters="/&#;")
+        yield from assignment_matches(text, delimiters="/&#;", separator=separator, allows_template=allows_template)
         return
-    yield from assignment_matches(text[:query_start], delimiters="/&#;")
-    yield from assignment_matches(text[query_start + 1 :], delimiters="&#", alternate_starts=";/?")
+    yield from assignment_matches(text[:query_start], delimiters="/&#;", separator=separator, allows_template=allows_template)
+    yield from assignment_matches(text[query_start + 1 :], delimiters="&#", separator=separator, allows_template=allows_template, alternate_starts=";/?")
 
 
-def assignment_matches(section: str, *, delimiters: str, alternate_starts: str = "") -> Iterator[re.Match[str]]:
+def assignment_matches(
+    section: str, *, delimiters: str, separator: AssignmentSeparator, allows_template: Callable[[str], bool] | None, alternate_starts: str = ""
+) -> Iterator[re.Match[str]]:
     """Yield name/value assignments inside one path or query section.
 
     Args:
         section: Raw URI portion, possibly empty or containing percent escapes.
         delimiters: Characters that separate assignments in this portion.
+        separator: Literal assignment separator with an equivalent percent escape.
+        allows_template: Check whether a complete placeholder may contain colon-labeled property names.
         alternate_starts: Extra boundaries for inspecting nested or alternate query assignments.
             Defaults to empty. These boundaries do not end a template value.
     """
     # Recognize a template only when it occupies the entire value in its section.
     separators = re.escape(delimiters)
     starts = re.escape(delimiters + alternate_starts)
-    field = r"(?P<name>(?:[\w-]|%(?!3d)[0-9a-f]{2})+)\s*(?:=|%3d)\s*"
+    encoded_separator = f"{ord(separator):02x}"
+    word = rf"(?:[\w-]|%(?!{encoded_separator})[0-9a-f]{{2}})+"
+    field_name = rf"{word}(?:[ \t]+{word})?" if separator == ":" else word
+    field = rf"(?P<name>{field_name})\s*(?:{separator}|%{encoded_separator})\s*"
     template = rf"\{{(?P<template>[^{{}}\s]+)\}}(?=$|[{separators}])"
     literal = rf"(?P<value>[^{separators}]+)"
     # Look ahead so an alternate separator can start a second inspection inside a value.
-    assignment = rf"(?:^|[{starts}])(?={field}(?:{template}|{literal}))"
-    yield from re.finditer(assignment, section, re.IGNORECASE)
+    boundary = r"(?<![\w%-])" if separator == ":" else rf"(?:^|[{starts}])"
+    assignment = rf"{boundary}(?={field}(?:{template}|{literal}))"
+    matches = re.finditer(assignment, section, re.IGNORECASE)
+    if separator == ":" and allows_template is not None:
+        yield from outside_verified_templates(matches, section, allows_template)
+    else:
+        yield from matches
+
+
+def outside_verified_templates(matches: Iterator[re.Match[str]], section: str, allows_template: Callable[[str], bool]) -> Iterator[re.Match[str]]:
+    """Yield colon labels that start outside complete verified raw placeholders.
+
+    Args:
+        matches: Candidate assignment matches ordered by position.
+        section: The URI fragment in which matches were found.
+        allows_template: Confirm that a raw placeholder denotes a declared or runtime value.
+    """
+    # A literal assignment can surround a placeholder, so protect only names inside its braces.
+    templates = re.finditer(r"\{([^{}\s]+)\}", section)
+    protected = (template for template in templates if allows_template(template.group(1)))
+    current = next(protected, None)
+    for match in matches:
+        start = match.start("name")
+        while current is not None and current.end() <= start:
+            current = next(protected, None)
+        is_inside = current is not None and current.start() < start < current.end()
+        if not is_inside:
+            yield match
 
 
 def contains_basic_credentials(text: str) -> bool:
@@ -1838,6 +2006,9 @@ def is_name_map(key: str) -> bool:
         "$defs",
         "definitions",
         "schemas",
+        "dependentSchemas",
+        "dependencies",
+        "dependentRequired",
         "parameters",
         "headers",
         "requestBodies",
@@ -1850,9 +2021,6 @@ def is_name_map(key: str) -> bool:
         "encoding",
         "mapping",
         "scopes",
-        "dependentSchemas",
-        "dependencies",
-        "dependentRequired",
     }
 
 
@@ -1867,7 +2035,7 @@ def prepare_value(value: JSONValue, root: Definition, *, field: str = "", contex
     """
     # Keep arrays ordered and apply keyword rules only inside definition objects.
     if isinstance(value, list):
-        return [prepare_value(item, root) for item in value]
+        return [prepare_value(item, root, context=context) for item in value]
     if isinstance(value, dict):
         return prepare_object(value, root, field, context=context)
 

@@ -54,7 +54,7 @@ def test_inherited_password_format_blocks_an_outer_default(tmp_path: Path, compo
     assert_private_input_rejected(tmp_path, json.dumps(definition), sample)
 
 
-def assert_private_input_rejected(directory: Path, source: str, sample: str, encoded_sample: str | None = None) -> None:
+def assert_private_input_rejected(directory: Path, source: str, sample: str, encoded_sample: str | None = None, *, reason_fragment: str = "private") -> None:
     """Require a privacy rejection with no published project or sample in the exception.
 
     Args:
@@ -62,6 +62,7 @@ def assert_private_input_rejected(directory: Path, source: str, sample: str, enc
         source: Valid OpenAPI JSON containing private request data.
         sample: Synthetic value that must stay out of the diagnostic.
         encoded_sample: Alternate URL spelling to exclude, absent by default.
+        reason_fragment: Lowercase diagnostic text identifying the expected refusal, defaulting to "private".
     """
     # Exercise the same publication boundary for all executable inputs.
     output = directory / "client"
@@ -72,7 +73,7 @@ def assert_private_input_rejected(directory: Path, source: str, sample: str, enc
     reason = str(rejection.value)
     samples = (sample.encode(), encoded_sample.encode()) if encoded_sample else (sample.encode(),)
     assert_excludes_samples(reason.encode(), samples, "OpenAPI rejection")
-    privacy_error = "private" in reason.lower()
+    privacy_error = reason_fragment in reason.lower()
     assert privacy_error, "Expected rejection for private data before the upstream generator ran."
     assert not output.exists(), "A rejected OpenAPI input must leave the output directory absent."
 
@@ -230,10 +231,25 @@ def test_token_placeholder_uses_a_required_string_path_argument(tmp_path: Path, 
     assert request["url"] == "/records/token=sample%2Fvalue", "The SDK must encode the token as a single path value."
 
 
+def test_double_slash_route_rejects_a_stored_password(tmp_path: Path) -> None:
+    """Reject a password after two leading slashes in an OpenAPI path key.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+    """
+    # Both slashes belong to the path, so the next segment cannot be a host and port.
+    sample = "synthetic"
+    definition = record_definition()
+    paths = definition["paths"]
+    paths[f"//password:{sample}"] = paths.pop("/record")
+
+    assert_private_input_rejected(tmp_path, json.dumps(definition), sample)
+
+
 @pytest.mark.parametrize(
     "path",
-    ["/records/%63urrent", "/record:search", "/tokens", "/query/filter=active"],
-    ids=["encoded-segment", "public-action", "token-collection", "public-filter"],
+    ["/records/%63urrent", "/record:search", "//record:search", "/tokens", "/query/filter=active"],
+    ids=["encoded-segment", "public-action", "double-slash-action", "token-collection", "public-filter"],
 )
 def test_public_route_preserves_a_safe_composed_default(tmp_path: Path, path: str) -> None:
     """Keep an ordinary route and filter default when allOf supplies a public string type.
@@ -2117,17 +2133,20 @@ def executable_url_source(location: str, url: str) -> str:
     return json.dumps(definition)
 
 
-@pytest.mark.parametrize("label", ["password", "accountId", "tenantId"])
-def test_private_label_in_oauth_endpoint_stops_generation(tmp_path: Path, label: str) -> None:
+@pytest.mark.parametrize(
+    "prefix",
+    ["/password:", "/accountId:", "/tenantId:", "?state=accountId:", "?state=password%3A", "/prefix.password:", "/api%20key:"],
+)
+def test_private_label_in_oauth_endpoint_stops_generation(tmp_path: Path, prefix: str) -> None:
     """Reject a private label followed by a stored value in an OAuth token URL.
 
     Args:
         tmp_path: Temporary parent for the requested project.
-        label: Password, account or tenant identifier label.
+        prefix: Path or query suffix ending in a private label and a literal or encoded colon.
     """
-    # The colon joins a private label to its value inside the URL path.
+    # A label can introduce a private value inside a path segment or a query value.
     sample = "synthetic"
-    source = executable_url_source("tokenUrl", f"https://example.test/oauth/{label}:{sample}")
+    source = executable_url_source("tokenUrl", f"https://example.test/oauth{prefix}{sample}")
 
     assert_private_input_rejected(tmp_path, source, sample)
 
@@ -2139,6 +2158,7 @@ def test_private_label_in_oauth_endpoint_stops_generation(tmp_path: Path, label:
         ("tokenUrl", "https://example.test/%74oken"),
         ("server", "https://example.test/{region}/records"),
         ("tokenUrl", "https://example.test/record:search"),
+        ("tokenUrl", "https://example.test/oauth?state=record:search"),
         ("tokenUrl", "https://example.test:8443/oauth/token"),
     ],
 )
@@ -2158,3 +2178,185 @@ def test_public_executable_url_preserves_its_spelling(tmp_path: Path, location: 
 
     # Include variable defaults and OAuth configuration in the comparison.
     assert published == expected, "Generation changed a public endpoint URL or its variables."
+
+
+@pytest.mark.parametrize("location", ["route", "callback"])
+@pytest.mark.parametrize("label", ["accountId", "password"])
+@pytest.mark.parametrize("separator", [":", "%3A"], ids=["literal", "encoded"])
+def test_private_colon_label_in_url_key_stops_generation(tmp_path: Path, location: str, label: str, separator: str) -> None:
+    """Reject private samples embedded in route and callback keys.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        location: Operation route or callback URL.
+        label: Account identifier or password label preceding the sample.
+        separator: Literal or percent-encoded colon.
+    """
+    # Only the last path segment contains a stored value.
+    sample = "opaque-q2Z"
+    segment = f"{label}{separator}{sample}"
+    if location == "callback":
+        source = notification_source("callbacks", segment)
+    else:
+        definition = record_definition()
+        paths = definition["paths"]
+        paths[f"/records/{segment}"] = paths.pop("/record")
+        source = json.dumps(definition)
+
+    assert_private_input_rejected(tmp_path, source, sample)
+
+
+@pytest.mark.parametrize("separator", [":", "%3A"], ids=["literal", "encoded"])
+def test_colon_label_keeps_a_declared_path_parameter(tmp_path: Path, separator: str) -> None:
+    """Publish a labeled placeholder when a required parameter supplies the entire value.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+        separator: Literal or percent-encoded colon.
+    """
+    # The same credential label can be used without capturing any credential.
+    source = record_with_token_parameter("/records/password" + separator + "{token}")
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # Both the exact route and the parameter declaration determine how callers supply the token.
+    assert published == expected, "Generation changed the labeled path template or its parameter."
+
+
+@pytest.mark.parametrize(
+    "segment",
+    [
+        "record:search",
+        "accountId:{$request.query.z-last}",
+        "password%3A{$request.query.z-last}",
+        "{$request.body#/nested/accountId:status}",
+        "accountId:{$request.body#/nested/accountId:status}",
+    ],
+)
+def test_callback_preserves_public_actions_and_complete_labeled_expressions(tmp_path: Path, segment: str) -> None:
+    """Keep public actions and labeled callback values supplied entirely at runtime.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+        segment: Public action or complete runtime expression with an optional private label.
+    """
+    # A colon inside a JSON pointer belongs to the property name, not a stored value.
+    source = notification_source("callbacks", segment)
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # Changing percent escapes or expression spelling can change the receiving address.
+    assert published == expected, "Generation rewrote the callback action or runtime expression."
+
+
+@pytest.mark.parametrize("keyword", ["required", "dependentRequired", "dependencies"])
+def test_public_required_property_name_survives_generation(tmp_path: Path, keyword: str) -> None:
+    """Preserve a public property name containing a colon wherever it is required.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+        keyword: Unconditional required list, dependentRequired entry, or legacy dependencies list.
+    """
+    # The required name must agree exactly with the declared property.
+    source = required_property_source(keyword, "record:status", declare=True)
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # Check the property declaration and its requirement together.
+    assert published == expected, "Generation changed the public property or its required spelling."
+
+
+def required_property_source(keyword: str, name: str, *, declare: bool) -> str:
+    """Return OpenAPI 3.1 JSON requiring a response property by its wire name.
+
+    Args:
+        keyword: Use required for all objects or a dependency list when mode is present.
+        name: Sole member of the property name list.
+        declare: True to include the name in properties or False to allow it as an additional property.
+    """
+    # Undeclared additional properties isolate the name list from the named schema map.
+    properties = {"mode": {"type": "string"}}
+    if declare:
+        properties[name] = {"type": "string"}
+    requirement = [name] if keyword == "required" else {"mode": [name]}
+    return response_property_source("details", {"type": "object", "properties": properties, keyword: requirement})
+
+
+@pytest.mark.parametrize("keyword", ["required", "dependentRequired", "dependencies"])
+def test_private_required_property_name_stops_generation(tmp_path: Path, keyword: str) -> None:
+    """Reject a recognizable identifier found only in a list of required property names.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        keyword: Unconditional required list, dependentRequired entry, or legacy dependencies list.
+    """
+    # The identifier occurs only in the list, so the properties map cannot trigger rejection.
+    account = "c13dce65efde49fc87c2f9b00294fe0e"
+    source = required_property_source(keyword, account, declare=False)
+
+    assert_private_input_rejected(tmp_path, source, account)
+
+
+@pytest.mark.parametrize("keyword", ["required", "dependentRequired", "dependencies"])
+@pytest.mark.parametrize("nested", [False, True], ids=["direct", "nested-schema"])
+@pytest.mark.parametrize("structured", [False, True], ids=["password-label", "identifier-object"])
+def test_opaque_annotation_cannot_hide_private_data_in_a_requirement_list(tmp_path: Path, keyword: str, nested: bool, structured: bool) -> None:
+    """Reject private annotation data even when its keys resemble JSON Schema requirements.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        keyword: A required list or a dependentRequired or dependencies map inside the annotation.
+        nested: True to wrap the requirement in an additional schema key.
+        structured: True for an object containing an identifier or False for a labeled password.
+    """
+    # An unknown annotation can hold arbitrary data, including objects in a list named required.
+    sample = "c13dce65efde49fc87c2f9b00294fe0e" if structured else "synthetic"
+    entries = [{"sample": sample}] if structured else [f"password:{sample}"]
+    requirement = {keyword: entries if keyword == "required" else {"mode": entries}}
+
+    # An embedded schema key cannot turn annotation data into public property names.
+    annotation = {"schema": requirement} if nested else requirement
+    source = response_property_source("details", {"type": "string", "customAnnotation": annotation})
+
+    assert_private_input_rejected(tmp_path, source, sample)
+
+
+@pytest.mark.parametrize("keyword", ["url", "default", "enum"])
+def test_opaque_annotation_retains_url_and_record_privacy_checks(tmp_path: Path, keyword: str) -> None:
+    """Reject encoded private URLs and populated records inside a custom schema annotation.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        keyword: URL field, default record or enum of records inside the annotation.
+    """
+    # The sample alone has no identifying format outside its URL or record context.
+    sample = "synthetic"
+    record = {"status": sample}
+    values = {"url": f"https://example.test/accountId%3A{sample}", "default": record, "enum": [record]}
+    annotation = {keyword: values[keyword]}
+    source = response_property_source("details", {"type": "string", "customConstraint": annotation})
+
+    # Populated defaults and enum entries have their own record-specific diagnostic.
+    reason = "private" if keyword == "url" else "record values"
+    assert_private_input_rejected(tmp_path, source, sample, reason_fragment=reason)
+
+
+@pytest.mark.parametrize("keyword", ["properties", "parameters"])
+def test_opaque_annotation_keeps_public_named_entries(tmp_path: Path, keyword: str) -> None:
+    """Preserve public names in an annotation without treating its values as schemas.
+
+    Args:
+        tmp_path: Temporary parent for the generated client.
+        keyword: Map name inside the custom annotation.
+    """
+    # Here example and x-status name entries in a map, so neither should be removed as metadata.
+    annotation = {keyword: {"example": "Public label", "x-status": "active"}}
+    source = response_property_source("details", {"type": "string", "customConstraint": annotation})
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    assert published == expected, "Generation changed the public annotation's names or values."
