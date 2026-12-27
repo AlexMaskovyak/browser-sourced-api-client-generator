@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 
+from website_client.definitions import openapi_document
 from website_client.discovery_manifest import encoded, sha256
 from website_client.discovery_manifest.records import Artifact, Manifest, Service, Status
 from website_client.export_review import review_export
@@ -1271,3 +1272,43 @@ def test_path_item_reference_preserves_a_public_operation_sibling() -> None:
     decision = review_export("manifest.json", _definition_bytes(definition), public_text=vocabulary)
 
     assert decision.approved, "Review withheld a supported GET beside a Path Item reference"
+
+
+def test_export_withholds_a_valid_reference_to_an_inline_response() -> None:
+    """Withhold a public response alias whose target falls outside reusable responses."""
+    # Trust every term, including the exact pointer to the GET response.
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "/items",
+            "get",
+            "responses",
+            "200",
+            "description",
+            "Public",
+            "components",
+            "Alias",
+            "$ref",
+            "#/paths/~1items/get/responses/200",
+        }
+    )
+    definition = {
+        "openapi": "3.1.0",
+        "info": {"title": "Inventory", "version": "1"},
+        "paths": {"/items": {"get": {"responses": {"200": {"description": "Public"}}}}},
+        "components": {"responses": {"Alias": {"$ref": "#/paths/~1items/get/responses/200"}}},
+    }
+
+    # Confirm that ordinary OpenAPI validation accepts the document before export review.
+    candidate = _definition_bytes(openapi_document(definition))
+    decision = review_export("manifest.json", candidate, public_text=vocabulary)
+
+    assert not decision.approved, "Review approved an alias to an unsupported inline response target"

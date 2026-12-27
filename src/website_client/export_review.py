@@ -103,6 +103,10 @@ def review_export(
 ) -> ExportReview:
     """Review one manifest without writing, logging or changing the input.
 
+    Non-schema Reference Objects must reach a named component of the same kind.
+    Path Items may also target endpoint paths and webhooks. Other inline targets,
+    including individual operation responses, remain private.
+
     Args:
         filename: Only the portable handoff name, manifest.json, is supported.
         content: Exact UTF-8 bytes intended for export.
@@ -350,17 +354,20 @@ _COMPONENT_COLLECTIONS = {
 _OPERATION_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 
 
-def _resolved_component_references(document: dict[str, JSONValue]) -> dict[_Section, frozenset[str]]:
+def _resolved_component_references(
+    document: dict[str, JSONValue], *, component_collections: dict[_Section, str] = _COMPONENT_COLLECTIONS
+) -> dict[_Section, frozenset[str]]:
     """Return reachable local pointers by expected Reference Object type.
 
     Args:
         document: Validated OpenAPI definition, possibly without reusable components.
+        component_collections: Collection names by reference type. Defaults to supported non-schema components.
     """
     # Resolve each collection separately so references cannot change declaration type.
     components = document.get("components")
     collections = components if isinstance(components, dict) else {}
     targets = {}
-    for section, name in _COMPONENT_COLLECTIONS.items():
+    for section, name in component_collections.items():
         declarations = _named_declarations(f"#/components/{name}", collections.get(name))
         targets[section] = _reachable_pointers(declarations)
 
@@ -429,7 +436,7 @@ def _public_openapi(value: JSONValue, public_text: frozenset[str], *, targets: d
     """
     # A Reference Object permits documentation beside its pointer. Schema and
     # Path Item objects each define their own sibling keywords.
-    is_reference = section in _COMPONENT_COLLECTIONS and isinstance(value, dict) and "$ref" in value
+    is_reference = section in targets and section is not _Section.PATH_ITEM and isinstance(value, dict) and "$ref" in value
     if is_reference:
         return _public_reference(value, public_text, targets=targets[section])
 
@@ -558,17 +565,18 @@ def _supported_media_range(name: str) -> bool:
     return media_range is not None
 
 
-def _supported_keyword(key: str, member: JSONValue, *, section: _Section) -> bool:
+def _supported_keyword(key: str, member: JSONValue, *, section: _Section, operation_methods: frozenset[str] = _OPERATION_METHODS) -> bool:
     """Return whether a keyword is understood and does not supply a private value.
 
     Args:
         key: Keyword outside a declaration name map.
         member: Associated value. Null carries no sample.
         section: Enclosing document or schema section.
+        operation_methods: Supported operation keys. Defaults to the OpenAPI Path Item methods.
     """
     # Reject unknown Path Item siblings before applying the shared privacy checks.
     if section is _Section.PATH_ITEM:
-        supported_keyword = key in _OPERATION_METHODS or key in {"$ref", "summary", "description", "servers", "parameters"}
+        supported_keyword = key in operation_methods or key in {"$ref", "summary", "description", "servers", "parameters"}
         if not supported_keyword:
             return False
 
@@ -644,12 +652,13 @@ def _sample_field(key: str) -> bool:
     return key.casefold() in value_keywords or private_field(key)
 
 
-def _member_section(parent: _Section, key: str) -> _Section:
+def _member_section(parent: _Section, key: str, *, operation_methods: frozenset[str] = _OPERATION_METHODS) -> _Section:
     """Return the role of a checked keyword's value, defaulting to ordinary OpenAPI data.
 
     Args:
         parent: Section holding the keyword, never a map of declaration names.
         key: Supported document or schema keyword.
+        operation_methods: Supported operation keys. Defaults to the OpenAPI Path Item methods.
     """
     # Give each map its declared value type before reading any caller-chosen name.
     if parent is _Section.DOCUMENT:
@@ -682,7 +691,7 @@ def _member_section(parent: _Section, key: str) -> _Section:
         return _Section.SCOPE_DESCRIPTIONS
 
     # Inline maps have the same child definitions as their reusable counterparts.
-    is_operation = parent is _Section.PATH_ITEM and key in _OPERATION_METHODS
+    is_operation = parent is _Section.PATH_ITEM and key in operation_methods
     if is_operation:
         return _Section.OPERATION
     inline_parameters = parent in {_Section.PATH_ITEM, _Section.OPERATION} and key == "parameters"
