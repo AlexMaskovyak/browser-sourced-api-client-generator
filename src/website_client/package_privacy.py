@@ -1480,6 +1480,11 @@ def prepare_keyword_object(key: str, value: Definition, root: Definition, *, con
     if is_link_map:
         return prepare_named_entries(value, root, context="link")
 
+    # A Link can override the target operation's server with one Server Object.
+    is_link_server = context == "link" and key == "server"
+    if is_link_server:
+        return prepare_object(value, root, context="server")
+
     # Callback names lead to expression maps, whose URL keys have their own check.
     if key == "callbacks":
         return prepare_named_entries(value, root, context="callback")

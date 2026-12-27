@@ -2588,37 +2588,65 @@ def test_annotation_key_resembling_a_schema_identifier_keeps_literal_checks(tmp_
 
 
 @pytest.mark.parametrize("source_keyword", ["default", "enum"])
-def test_encoded_private_server_variable_stops_generation(tmp_path: Path, source_keyword: str) -> None:
+@pytest.mark.parametrize("location", ["document", "inline-link", "component-link"])
+def test_encoded_private_server_variable_stops_generation(tmp_path: Path, source_keyword: str, location: str) -> None:
     """Reject a private identifier supplied by a server URL variable.
 
     Args:
         tmp_path: Temporary parent for the requested project.
         source_keyword: Use the default alone or a nondefault enum choice for the private value.
+        location: Document server, inline response Link or reusable component Link.
     """
     # Only resolving the region value puts the encoded identifier in the URL.
     account = "c13dce65efde49fc87c2f9b00294fe0e"
     escaped_bytes = (f"%{byte:02X}" for byte in account.encode())
     segment = "".join(escaped_bytes)
     variable = {"default": segment} if source_keyword == "default" else {"default": "west", "enum": ["west", segment]}
-    definition = record_definition()
-    definition["servers"] = [{"url": "https://example.test/{region}", "variables": {"region": variable}}]
+    server = {"url": "https://example.test/{region}", "variables": {"region": variable}}
+    definition = record_with_server(location, server)
 
     assert_private_input_rejected(tmp_path, json.dumps(definition), account, segment)
 
 
-def test_public_server_variables_keep_host_and_path_choices(tmp_path: Path) -> None:
+def record_with_server(location: str, server: dict[str, JSONValue]) -> dict[str, JSONValue]:
+    """Return a record definition with the supplied server at the requested location.
+
+    Args:
+        location: Use document for the global list, inline-link for a response Link or component-link for a reusable Link.
+        server: OpenAPI Server Object with a URL template and its variables.
+    """
+    # The document declares a list of servers while a Link overrides just one.
+    if location == "document":
+        definition = record_definition()
+        definition["servers"] = [server]
+        return definition
+
+    # Use a runtime parameter so the server is the only possible source of private literals.
+    reusable = location == "component-link"
+    definition = json.loads(token_link_source("$request.query.session_token", reusable=reusable))
+    if reusable:
+        link = definition["components"]["links"]["NextRecord"]
+    else:
+        link = definition["paths"]["/record"]["get"]["responses"]["200"]["links"]["next"]
+    link["server"] = server
+    return definition
+
+
+@pytest.mark.parametrize("location", ["document", "inline-link", "component-link"])
+def test_public_server_variables_keep_host_and_path_choices(tmp_path: Path, location: str) -> None:
     """Keep the template, defaults and original spelling of safe host and path choices.
 
     Args:
         tmp_path: Temporary parent for the generated client.
+        location: Document server, inline response Link or reusable component Link.
     """
     # A public path choice may contain percent escapes or a named action.
     variables = {
         "region": {"default": "west", "enum": ["west", "east"]},
         "route": {"default": "%76ersion", "enum": ["%76ersion", "record:search"]},
     }
-    definition = record_definition()
-    definition["servers"] = [{"url": "https://{region}.example.test/{route}", "variables": variables}]
+    server = {"url": "https://{region}.example.test/{route}", "variables": variables}
+    definition = record_with_server(location, server)
 
     published = published_definition(tmp_path, json.dumps(definition))
 
