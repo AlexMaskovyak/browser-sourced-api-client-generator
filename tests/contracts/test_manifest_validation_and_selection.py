@@ -524,3 +524,44 @@ def test_reusable_x_prefixed_responses_are_distinct_from_operation_extensions(ve
 
     with pytest.raises(BrowserError, match=r"Disputed required fields: id, title$"):
         merge_manifests(tuple(manifests))
+
+
+@pytest.mark.parametrize(
+    ("version", "reference_location"),
+    [("3.0.3", "response"), ("3.0.3", "schema"), ("3.1.0", "schema")],
+)
+def test_schema_reference_siblings_only_count_where_the_dialect_applies_them(version: str, reference_location: str) -> None:
+    """Ignore 3.0 Reference Object siblings and keep real 3.1 Schema Object siblings.
+
+    Args:
+        version: OpenAPI dialect deciding whether a Schema Object can combine a reference and required fields.
+        reference_location: Use a reference in the response object or its body schema.
+    """
+    manifests = []
+    for required in ("id", "title"):
+        original = openapi_manifest()
+        (artifact,) = original.artifacts
+        (service,) = original.services
+        spec = json.loads(artifact.content)
+        spec["openapi"] = version
+        spec["components"] = {"schemas": {"Base": {"type": "object"}}, "responses": {"Base": {"description": "An item"}}}
+        response_schema = {"required": [required]}
+        response = {"content": {"application/json": {"schema": response_schema}}}
+        if reference_location == "response":
+            response["$ref"] = "#/components/responses/Base"
+        else:
+            response["description"] = "An item"
+            response_schema["$ref"] = "#/components/schemas/Base"
+        operation = spec["paths"]["/items/{item_id}"]["get"]
+        operation["responses"]["200"] = response
+
+        validated = openapi_document(spec)
+        updated = Artifact.create("references.json", "openapi", json.dumps(validated), "external")
+        updated_service = replace(service, schema_artifact=updated.id)
+        manifests.append(Manifest.create((updated,), (updated_service,)))
+
+    expected = r"^Conflicting schemas for one service;"
+    if version == "3.1.0":
+        expected = r"Disputed required fields: id, title$"
+    with pytest.raises(BrowserError, match=expected):
+        merge_manifests(tuple(manifests))

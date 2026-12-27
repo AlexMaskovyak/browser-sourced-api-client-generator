@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Iterator, Mapping
+from typing import NamedTuple
 
 from ..browser import BrowserError
 from ..definitions import openapi_document
@@ -72,7 +73,15 @@ MAP_CHILDREN = {
     "encodings": "encoding",
 }
 EXTENSIBLE_MAPS = frozenset({"paths", "responses", "callback"})
+REFERENCE_CONTEXTS = frozenset({"parameter", "request_body", "response", "callback"})
 FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}")
+
+
+class _SchemaDialects(NamedTuple):
+    """Record which compared documents apply Schema Object keywords alongside a reference."""
+
+    existing_applies_siblings: bool
+    candidate_applies_siblings: bool
 
 
 def disputed_fields(existing: Artifact, candidate: Artifact) -> tuple[str, ...]:
@@ -96,7 +105,11 @@ def disputed_fields(existing: Artifact, candidate: Artifact) -> tuple[str, ...]:
     try:
         existing_document = openapi_document(existing.content)
         candidate_document = openapi_document(candidate.content)
-        disagreements = _differences(existing_document, candidate_document)
+        dialects = _SchemaDialects(
+            existing_applies_siblings=existing_document["openapi"].startswith("3.1."),
+            candidate_applies_siblings=candidate_document["openapi"].startswith("3.1."),
+        )
+        disagreements = _differences(existing_document, candidate_document, dialects=dialects)
         distinct_fields = set(disagreements)
     except (BrowserError, RecursionError):
         return ()
@@ -104,22 +117,30 @@ def disputed_fields(existing: Artifact, candidate: Artifact) -> tuple[str, ...]:
     return tuple(sorted(distinct_fields))
 
 
-def _differences(existing: object, candidate: object, *, context: str = "document") -> Iterator[str]:
+def _differences(existing: object, candidate: object, *, dialects: _SchemaDialects, context: str = "document") -> Iterator[str]:
     """Yield disputed field names at matching locations, skipping sample data.
 
     Args:
         existing: Node in the selected OpenAPI definition.
         candidate: Node at the same location in the competing definition.
+        dialects: Per-document rules for siblings of a schema reference.
         context: OpenAPI container or schema location, starting at the document root by default.
     """
     # Only matching locations can establish a disagreement.
     paired_lists = isinstance(existing, list) and isinstance(candidate, list)
     if paired_lists:
         for existing_item, candidate_item in zip(existing, candidate):
-            yield from _differences(existing_item, candidate_item, context=context)
+            yield from _differences(existing_item, candidate_item, dialects=dialects, context=context)
         return
     paired_mappings = isinstance(existing, dict) and isinstance(candidate, dict)
     if not paired_mappings:
+        return
+
+    # Reference Object siblings may contain arbitrary data accepted by validators.
+    prior_is_reference = _reference_only(existing, context, dialects.existing_applies_siblings)
+    next_is_reference = _reference_only(candidate, context, dialects.candidate_applies_siblings)
+    either_is_reference = prior_is_reference or next_is_reference
+    if either_is_reference:
         return
 
     # Compare requirements only inside actual schema locations, never in example data.
@@ -129,7 +150,29 @@ def _differences(existing: object, candidate: object, *, context: str = "documen
     for key in shared_keys:
         child_context = _child_context(context, key)
         if child_context is not None:
-            yield from _differences(existing[key], candidate[key], context=child_context)
+            yield from _differences(existing[key], candidate[key], dialects=dialects, context=child_context)
+
+
+def _reference_only(
+    node: Mapping[str, object],
+    context: str,
+    applies_schema_siblings: bool,
+    *,
+    reference_contexts: frozenset[str] = REFERENCE_CONTEXTS,
+) -> bool:
+    """Return whether a reference replaces the object and its schema-bearing sibling fields.
+
+    Args:
+        node: Validated OpenAPI object at the current location.
+        context: Expected type of the object before checking for a reference.
+        applies_schema_siblings: Whether a Schema Object applies keywords alongside a reference.
+        reference_contexts: Object contexts where a reference replaces ordinary fields, default REFERENCE_CONTEXTS.
+    """
+    if "$ref" not in node:
+        return False
+    if context == "schema":
+        return not applies_schema_siblings
+    return context in reference_contexts
 
 
 def _child_context(
