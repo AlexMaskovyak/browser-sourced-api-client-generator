@@ -10,18 +10,18 @@ from unittest.mock import Mock
 import pytest
 from playwright.sync_api import Request
 
-from website_client.login_pagination import MAX_CONTROLS, CollectionExchange, PaginationGuard, _PausedEvent, collection_target, follow_next, next_control
+from website_client.login_pagination import MAX_CONTROLS, CollectionHAREntry, PaginationGuard, _PausedEvent, collection_target, follow_next, next_control
 
 
-def collection_exchange(path: str = "/messages", body: dict[str, object] | None = None) -> CollectionExchange:
-    """Build one exchange in the shape the recorder passes to pagination.
+def collection_har_entry(path: str = "/messages", body: dict[str, object] | None = None) -> CollectionHAREntry:
+    """Build a HAR entry in the shape the recorder passes to pagination.
 
     Args:
         path: Request path relative to the fixture's HTTPS origin.
         body: JSON object to serialize. Omit to supply a list and redacted cursor.
 
     Returns:
-        An exchange whose request has a URL and GET method. Its response has
+        A HAR entry whose request has a URL and GET method. Its response has
         HTTP status 200, the application/json media type and serialized JSON text.
     """
     response_body = {"items": [], "next_cursor": "[REDACTED]"} if body is None else body
@@ -42,29 +42,29 @@ def test_missing_list_or_string_continuation_yields_no_collection(body: dict[str
     Args:
         body: Synthetic JSON response missing a list, a string continuation, or both.
     """
-    entries = [collection_exchange(body=body)]
+    entries = [collection_har_entry(body=body)]
 
     selected = collection_target(entries)
 
-    assert selected is None
+    assert selected is None, "Pagination must skip a response without a list and a string cursor."
 
 
 def test_two_collection_candidates_are_ambiguous() -> None:
     """Two observed pageable collections cannot establish which Next is safe to use."""
-    entries = [collection_exchange(), collection_exchange("/records")]
+    entries = [collection_har_entry(), collection_har_entry("/records")]
 
     selected = collection_target(entries)
 
-    assert selected is None
+    assert selected is None, "Pagination must skip two competing collection URLs."
 
 
 def test_sanitized_list_and_continuation_select_the_observed_collection() -> None:
     """A single query-free collection can authorize selection without reading its cursor."""
-    entries = [collection_exchange()]
+    entries = [collection_har_entry()]
 
     selected = collection_target(entries)
 
-    assert selected == "https://example.test/messages"
+    assert selected == "https://example.test/messages", "Pagination must select the sole matching collection URL."
 
 
 def continuation_request() -> Mock:
@@ -250,7 +250,7 @@ def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch
     page.workers = []
     context = Mock(service_workers=[], pages=[page])
     capture = Mock()
-    capture.discovery.entries = [collection_exchange()]
+    capture.discovery.entries = [collection_har_entry()]
     original_entries = deepcopy(capture.discovery.entries)
     connection = Mock(on_event=None)
     session = SimpleNamespace(_context=context, _page=page, _connection=connection, _origin=("example.test", 443), _block_service_workers=True)
@@ -276,7 +276,7 @@ def test_misleading_next_cannot_send_a_write_and_prior_reads_survive(monkeypatch
     follow_next(session, capture)
 
     connection.call.assert_any_call("Fetch.failRequest", {"requestId": "write", "errorReason": "BlockedByClient"})
-    assert capture.discovery.entries == original_entries
+    assert capture.discovery.entries == original_entries, "Blocking the write must preserve the previously captured reads."
     context.unroute.assert_not_called()
 
 
@@ -294,7 +294,7 @@ def test_existing_worker_or_socket_channels_skip_the_action(channel_seen: bool, 
     page.workers = workers
     context = Mock(service_workers=service_workers, pages=[page])
     capture = Mock()
-    capture.discovery.entries = [collection_exchange()]
+    capture.discovery.entries = [collection_har_entry()]
     connection = Mock(on_event=None)
     session = SimpleNamespace(_context=context, _page=page, _connection=connection, _origin=("example.test", 443))
 
@@ -324,7 +324,7 @@ def test_socket_observed_during_preparation_prevents_click(event_stage: Literal[
     session = SimpleNamespace(_context=context, _page=page, _connection=connection, _origin=("example.test", 443), _block_service_workers=True)
     listener = LoginCapture(session)
     listener.capture = Mock()
-    listener.capture.discovery.entries = [collection_exchange()]
+    listener.capture.discovery.entries = [collection_har_entry()]
     connection.on_event = listener.event
 
     def deliver_socket_during_interception(method: str, params: dict[str, object]) -> None:
@@ -344,5 +344,5 @@ def test_socket_observed_during_preparation_prevents_click(event_stage: Literal[
 
     listener.follow_next()
 
-    assert listener.channel_seen is True
+    assert listener.channel_seen is True, "The listener must record that a socket appeared during setup."
     selected.click.assert_not_called()

@@ -324,13 +324,13 @@ class Discovery:
         max_http_version_characters: int = MAX_HTTP_VERSION_CHARACTERS,
         max_entry_duration_milliseconds: int = MAX_ENTRY_DURATION_MILLISECONDS,
     ) -> None:
-        """Sanitize one observed exchange and accumulate inferred endpoint and schema evidence.
+        """Sanitize one captured request and its available response fields to infer APIs and find definitions.
 
         Strip headers, cookies and values before retaining HAR entries. Invalid or over-limit
         observations count as omissions; successful responses may supply real definitions.
 
         Args:
-            entry: Original browser or imported HAR exchange before redaction.
+            entry: Browser capture or imported HAR entry before redaction.
             authentication_name: Pattern identifying authentication operations kept out of public evidence.
             max_http_version_characters: Maximum characters to inspect in an HTTP version field.
             max_entry_duration_milliseconds: Maximum timing value retained in the exported HAR.
@@ -368,11 +368,15 @@ class Discovery:
             if "json" in response_mime and isinstance(body, dict) and type(body.get("id")) in {str, int}:
                 response_record_id = str(body["id"]) or None
             collection_key = (base, path.rstrip("/") or "/")
-            is_rest_exchange = not graphql and not graphql_unknown
-            if method == "POST" and status == 201 and is_rest_exchange and response_record_id is not None and collection_key in self.collection_ids:
+            is_rest_request = not graphql and not graphql_unknown
+            # Learn IDs from successful writes only for a collection already observed.
+            created_rest_record = method == "POST" and status == 201 and is_rest_request
+            is_known_collection = collection_key in self.collection_ids
+            if created_rest_record and is_known_collection and response_record_id is not None:
                 record_digest = hashlib.sha256(response_record_id.encode()).digest()
                 self.collection_ids[collection_key].add(record_digest)
-            if method == "GET" and 200 <= status < 300 and is_rest_exchange:
+            read_rest_response = method == "GET" and 200 <= status < 300 and is_rest_request
+            if read_rest_response:
                 if binary_response:
                     base, path, path_params = route(request["url"], self.collection_ids)
                 elif "json" in response_mime:
@@ -520,8 +524,12 @@ class Discovery:
         except BrowserError:
             self.failures += 1
 
-    def har_text(self):
-        """Serialize sanitized exchanges after resolving observed business approval pairs."""
+    def har_text(self) -> str:
+        """Return the HAR JSON, including an empty entries list if capture retained nothing.
+
+        Finalize approval and download evidence, which can update retained entries
+        before serialization.
+        """
         self._approvals.publish(self.documents, self.document_sources)
         self._downloads.publish()
         return (
@@ -636,21 +644,50 @@ class Discovery:
         return files
 
 
-def import_har(path, max_entries=DEFAULT_MAX_ENTRIES):
-    """Load a size-bounded HAR and pass each exchange through the discovery sanitizer."""
-    try:
-        from .discovery_manifest import read_text
+def import_har(path: str | os.PathLike[str], max_entries: int = DEFAULT_MAX_ENTRIES) -> Discovery:
+    """Load a bounded HTTP Archive (HAR) and sanitize each entry before inferring APIs.
 
-        document = json.loads(read_text(path, MAX_HAR_BYTES))
-        entries = document["log"]["entries"]
-        if not isinstance(entries, list):
-            raise ValueError()
-    except Exception:
-        raise BrowserError("Supply a valid HAR file no larger than 32 MiB.") from None
+    Args:
+        path: HAR filename or "-" to read standard input.
+        max_entries: Maximum sanitized HAR entries to retain, from 1 to 10,000.
+            Defaults to 1,000 entries.
+
+    Returns:
+        Discovery observations, including an empty capture when the archive has no entries.
+
+    Raises:
+        BrowserError: The archive cannot be read, exceeds 32 MiB, or lacks an entry list.
+            Also raised when max_entries is outside its accepted range.
+    """
+    entries = _read_har_entries(path)
+
+    # Apply the same sanitizer as live browser capture.
     discovery = Discovery(max_entries)
     for entry in entries:
         discovery.add(entry)
     return discovery
+
+
+def _read_har_entries(path: str | os.PathLike[str], *, max_har_bytes: int = MAX_HAR_BYTES) -> list[Any]:
+    """Return the raw entries in a readable HAR, or raise BrowserError for an invalid archive.
+
+    Args:
+        path: HAR filename or "-" to read standard input.
+        max_har_bytes: Maximum UTF-8 bytes to accept from the archive.
+
+    The list can be empty. Discovery checks the individual entries during sanitization.
+    """
+    from .discovery_manifest import read_text
+
+    # Reject malformed archive containers before processing individual entries.
+    try:
+        document = json.loads(read_text(path, max_har_bytes))
+        entries = document["log"]["entries"]
+        if isinstance(entries, list):
+            return entries
+    except Exception:
+        pass
+    raise BrowserError("Supply a valid HAR file no larger than 32 MiB.") from None
 
 
 def new_output(path):

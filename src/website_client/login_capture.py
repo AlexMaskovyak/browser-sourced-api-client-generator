@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -25,7 +26,7 @@ class LoginCaptureResult:
 
 
 class LoginCapture:
-    """Retain sanitized successful same-origin JSON GET exchanges without replay."""
+    """Capture same-origin GETs, then infer APIs from HAR entries with successful JSON object responses."""
 
     def __init__(self, session):
         """Construct a passive capture collector for the session without installing a listener."""
@@ -90,13 +91,24 @@ class LoginCapture:
         return LoginCaptureResult(definition, files)
 
 
-def _successful_json_object(entry):
-    """Return whether a sanitized exchange has a successful JSON object response."""
+def _successful_json_object(entry: Mapping[str, Any]) -> bool:
+    """Return whether a sanitized HAR entry has a successful JSON object response.
+
+    Args:
+        entry: Recorder entry with a response status and content fields.
+
+    Returns:
+        True for a 2xx response with a JSON media type and a decoded object.
+        Return False if the body is missing, invalid or another JSON type.
+    """
+    # Reject replies that are unsuitable for JSON object inference before parsing.
     response = entry["response"]
     content = response["content"]
     if not 200 <= response["status"] < 300:
         return False
-    if not (content["mimeType"] == "application/json" or content["mimeType"].endswith("+json")):
+    media_type = content["mimeType"]
+    is_json_media_type = media_type == "application/json" or media_type.endswith("+json")
+    if not is_json_media_type:
         return False
     try:
         body = json.loads(content.get("text", ""))

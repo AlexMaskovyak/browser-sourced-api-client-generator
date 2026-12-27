@@ -3,6 +3,7 @@
 import json
 from collections.abc import Callable
 from functools import partial
+from http import HTTPStatus
 from typing import Never, TextIO
 from unittest.mock import Mock, call
 
@@ -63,21 +64,23 @@ def test_capture_discards_request_headers_and_sanitizes_response_values() -> Non
 
     pending_request = capture.pending["one"]["request"]
     assert "headers" not in pending_request, "Pending requests should omit browser headers."
-    assert "private-token" not in json.dumps(capture.pending)
+    assert "private-token" not in json.dumps(capture.pending), "The pending request must omit the original header value."
 
     _send_response(capture)
     capture.event("Network.loadingFinished", {"requestId": "one"})
 
     exported_files = capture.discovery.files("browser")
-    [exported_exchange] = json.loads(exported_files["capture.har"])["log"]["entries"]
-    observed_body = json.loads(exported_exchange["response"]["content"]["text"])
-    assert observed_body == {"id": "[REDACTED]"}
-    assert exported_exchange["request"]["headers"] == []
+    exported_entries = json.loads(exported_files["capture.har"])["log"]["entries"]
+    assert len(exported_entries) == 1, "Capture must export one entry for the observed request."
+    [exported_entry] = exported_entries
+    observed_body = json.loads(exported_entry["response"]["content"]["text"])
+    assert observed_body == {"id": "[REDACTED]"}, "The saved response must keep the id field with a redacted value."
+    assert exported_entry["request"]["headers"] == [], "The saved HAR entry must omit request headers."
     files_with_private_values = [name for name, content in exported_files.items() if "private-token" in content or "private-response" in content]
-    assert files_with_private_values == []
+    assert files_with_private_values == [], "No capture file may include the fixture header or body value."
 
 
-def test_same_origin_redirect_records_both_exchanges_without_retaining_prior_body_bytes() -> None:
+def test_same_origin_redirect_records_both_har_entries_and_releases_prior_body_bytes() -> None:
     """A reused request ID records the redirect before the final response under that ID."""
     capture, connection = _network_capture()
     original_body = '{"count":1}'
@@ -99,8 +102,11 @@ def test_same_origin_redirect_records_both_exchanges_without_retaining_prior_bod
     _send_response(capture)
     capture.event("Network.loadingFinished", {"requestId": "one"})
 
-    observed_exchanges = [(entry["request"]["url"], entry["response"]["status"]) for entry in capture.discovery.entries]
-    assert observed_exchanges == [("https://example.test/start", 303), ("https://example.test/items", 200)]
+    observed_entries = [(entry["request"]["url"], entry["response"]["status"]) for entry in capture.discovery.entries]
+    assert observed_entries == [
+        ("https://example.test/start", 303),
+        ("https://example.test/items", 200),
+    ], "The redirect entry must retain HTTP 303 and precede the final HTTP 200 entry."
     connection.call.assert_called_once_with("Network.getResponseBody", {"requestId": "one"})
 
 
@@ -134,7 +140,7 @@ def test_reversed_completions_pair_each_body_with_its_request(defer_bodies: bool
     _send_request(capture, identifier="first", url="https://example.test/first")
     _send_request(capture, identifier="second", url="https://example.test/second")
 
-    expected_exchanges = [
+    expected_entries = [
         ("https://example.test/second", 201, {"second_field"}),
         ("https://example.test/first", 200, {"first_field"}),
     ]
@@ -149,7 +155,7 @@ def test_reversed_completions_pair_each_body_with_its_request(defer_bodies: bool
     capture.event("Network.loadingFinished", {"requestId": "first"})
     capture.drain()
 
-    observed_exchanges = [
+    observed_entries = [
         (
             entry["request"]["url"],
             entry["response"]["status"],
@@ -157,9 +163,9 @@ def test_reversed_completions_pair_each_body_with_its_request(defer_bodies: bool
         )
         for entry in capture.discovery.entries
     ]
-    assert observed_exchanges == expected_exchanges
-    assert connection.call.call_args_list == expected_body_calls
-    assert not capture.pending
+    assert observed_entries == expected_entries, "Each response must stay with its request in completion order."
+    assert connection.call.call_args_list == expected_body_calls, "Capture must read each response body once in completion order."
+    assert not capture.pending, "Completed requests must leave the pending queue."
 
 
 @pytest.mark.parametrize(
@@ -228,12 +234,14 @@ def test_response_body_failure_preserves_endpoint_metadata_and_reports_gap(monke
     capture.event("Network.loadingFinished", {"requestId": "one"})
     capture.drain()
 
-    assert capture.body_failures == 1
-    [exchange] = capture.discovery.entries
-    assert exchange["request"]["url"] == "https://example.test/items"
-    assert exchange["response"]["status"] == 200
-    assert "text" not in exchange["response"]["content"]
-    assert len(capture.discovery.endpoints) == 1
+    assert capture.body_failures == 1, "Capture must count the unreadable response body."
+    retained_entries = capture.discovery.entries
+    assert len(retained_entries) == 1, "Capture must keep one HAR entry even when its response body is unavailable."
+    [entry] = retained_entries
+    assert entry["request"]["url"] == "https://example.test/items", "The HAR entry must retain the original request URL."
+    assert entry["response"]["status"] == HTTPStatus.OK, "The missing body must leave the HTTP status intact."
+    assert "text" not in entry["response"]["content"], "The entry must omit text when the browser cannot supply the body."
+    assert len(capture.discovery.endpoints) == 1, "The request and response metadata must still identify one endpoint."
 
 
 def test_manual_capture_applies_browser_buffer_and_cleans_up_when_cancelled(

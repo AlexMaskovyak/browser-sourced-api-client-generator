@@ -38,14 +38,14 @@ class _CollectionContent(TypedDict):
 
 
 class _CollectionResponse(TypedDict):
-    """HTTP status and content fields read from an exchange."""
+    """HTTP status and content fields read from a HAR entry."""
 
     status: int
     content: _CollectionContent
 
 
-class CollectionExchange(TypedDict):
-    """Fields pagination reads from an exchange retained by the recorder."""
+class CollectionHAREntry(TypedDict):
+    """Request and response fields pagination reads from a sanitized HAR entry."""
 
     request: _CollectionRequest
     response: _CollectionResponse
@@ -219,11 +219,11 @@ def block_new_workers(session: BrowserSession) -> bool:
     return not result.get("exceptionDetails") and result.get("result", {}).get("value") is True
 
 
-def collection_target(entries: Iterable[CollectionExchange]) -> str | None:
+def collection_target(entries: Iterable[CollectionHAREntry]) -> str | None:
     """Find the collection that a single optional Next click may read.
 
     Args:
-        entries: Sanitized exchanges. Each request supplies its URL and HTTP method.
+        entries: Sanitized HAR entries. Each request supplies its URL and HTTP method.
             Each response supplies its status, MIME type and optional body text.
 
     Returns:
@@ -232,24 +232,42 @@ def collection_target(entries: Iterable[CollectionExchange]) -> str | None:
         continuation field with a string value. Return None if there are zero
         such URLs or more than one. Repeated observations of one URL count once.
     """
-    targets: set[str] = set()
-    for entry in entries:
-        request, response = entry["request"], entry["response"]
-        content = response["content"]
-        parsed = urlsplit(request["url"])
-        if request["method"] != "GET" or parsed.query or not 200 <= response["status"] < 300:
-            continue
-        if not (content["mimeType"] == "application/json" or content["mimeType"].endswith("+json")):
-            continue
-        try:
-            body = json.loads(content.get("text", ""))
-        except ValueError:
-            continue
-        if not isinstance(body, dict):
-            continue
-        if _has_collection_shape(body):
-            targets.add(request["url"])
+    # Deduplicate repeated observations of the same collection URL.
+    eligible_urls = (_collection_url(entry) for entry in entries)
+    targets = {url for url in eligible_urls if url is not None}
     return next(iter(targets)) if len(targets) == 1 else None
+
+
+def _collection_url(entry: CollectionHAREntry) -> str | None:
+    """Return the URL of an eligible collection read, or None if the entry is unsuitable.
+
+    Args:
+        entry: Sanitized HAR entry containing request metadata and response content.
+    """
+    # Accept only successful GETs with no query and a JSON response.
+    request, response = entry["request"], entry["response"]
+    content = response["content"]
+    request_url = request["url"]
+    has_query = bool(urlsplit(request_url).query)
+    is_initial_read = request["method"] == "GET" and not has_query
+    if not is_initial_read:
+        return None
+    if not 200 <= response["status"] < 300:
+        return None
+
+    media_type = content["mimeType"]
+    is_json_media_type = media_type == "application/json" or media_type.endswith("+json")
+    if not is_json_media_type:
+        return None
+
+    # A usable response contains both collection items and a continuation value.
+    try:
+        body = json.loads(content.get("text", ""))
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    return request_url if _has_collection_shape(body) else None
 
 
 def _has_collection_shape(body: dict[str, object], *, continuation_field_pattern: re.Pattern[str] = CONTINUATION) -> bool:

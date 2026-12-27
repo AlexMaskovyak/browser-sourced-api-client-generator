@@ -10,8 +10,8 @@ OpenAPI specifications and GraphQL operation documents. You can install and run 
 package independently of this repository.
 
 On the sample message dashboard, the browser requests `GET /message?message_id=m1` and receives a
-JSON object with an `id` and a `subject`. The generator describes that exchange in OpenAPI and turns
-it into a reusable operation. With the sample client installed and signed in, these two calls fetch
+JSON object with an `id` and a `subject`. The generator describes the request and response in OpenAPI and generates a client
+method for that operation. With the sample client installed and signed in, these two calls fetch
 message `m2` from the server.
 
 **Python**
