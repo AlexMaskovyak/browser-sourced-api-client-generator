@@ -379,13 +379,9 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
     }
     if section in declaration_maps:
         # The OpenAPI validator accepts arbitrary content keys. Check the media type and optional parameters of the vetted key.
-        if section is _Section.MEDIA_NAMES:
-            token = r"[\w!#$%&'*+.^`|~-]+"
-            quoted_value = r'"(?:[ !#-\[\]-~]|\\[ -~])*"'
-            parameter = rf"[ \t]*;[ \t]*{token}=(?:{token}|{quoted_value})"
-            media_range = re.fullmatch(rf"{token}/{token}(?:{parameter})*", key, re.ASCII)
-            if media_range is None:
-                return False
+        invalid_media_name = section is _Section.MEDIA_NAMES and not _supported_media_range(key)
+        if invalid_media_name:
+            return False
 
         # Paths, operation responses and callback expressions can also contain extensions.
         permits_extensions = section in {_Section.PATHS, _Section.RESPONSES, _Section.CALLBACK}
@@ -407,6 +403,19 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
         return False
     child_section = _member_section(section, key)
     return _public_openapi(member, public_text, section=child_section)
+
+
+def _supported_media_range(name: str) -> bool:
+    """Return whether a vetted content key specifies a media type with optional parameters.
+
+    Args:
+        name: Exact OpenAPI content key. Empty names and malformed parameters fail review.
+    """
+    token = r"[\w!#$%&'*+.^`|~-]+"
+    quoted_value = r'"(?:[ !#-\[\]-~]|\\[ -~])*"'
+    parameter = rf"[ \t]*;[ \t]*{token}=(?:{token}|{quoted_value})"
+    media_range = re.fullmatch(rf"{token}/{token}(?:{parameter})*", name, re.ASCII)
+    return media_range is not None
 
 
 def _supported_keyword(key: str, member: JSONValue, *, section: _Section) -> bool:
