@@ -205,7 +205,7 @@ def test_timestamp_cannot_carry_an_arbitrary_digit_sequence() -> None:
     assert not review.approved, "Unbounded timestamp precision bypassed metadata review"
 
 
-@pytest.mark.parametrize("field", ["access_token", "Set-Cookie", "apiKey", "sample", "sessionId", "client_secret", "firstName", "accountId"])
+@pytest.mark.parametrize("field", ["session_token", "access_token", "Set-Cookie", "apiKey", "sample", "sessionId", "client_secret", "firstName", "accountId"])
 @pytest.mark.parametrize("kind", ["report", "har"])
 def test_trusted_words_cannot_authorize_private_record_values(kind: str, field: str) -> None:
     """Withhold a private record even if its field name and value are public elsewhere.
@@ -272,3 +272,78 @@ def test_openapi_properties_without_explicit_object_type_keep_public_wire_names(
     decision = review_export("manifest.json", candidate, public_text=vocabulary)
 
     assert decision.approved, "Omitting the optional object type hid a public field declaration"
+
+
+@pytest.mark.parametrize("location", ["property", "parameter", "reference"])
+def test_credential_declaration_cannot_publish_a_literal_pattern(location: str) -> None:
+    """Withhold a credential pattern even when each word is trusted independently.
+
+    Args:
+        location: Inline field, header parameter or referenced component schema.
+    """
+    # Treat the literal as trusted to isolate the policy for patterns.
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "components",
+            "schemas",
+            "Login",
+            "properties",
+            "session_token",
+            "type",
+            "string",
+            "pattern",
+            "^opaque-42Px$",
+            "parameters",
+            "Token",
+            "name",
+            "in",
+            "header",
+            "schema",
+            "$ref",
+            "#/components/schemas/Token",
+        }
+    )
+    public_bytes = _credential_definition(location, include_pattern=False)
+    private_bytes = _credential_definition(location, include_pattern=True)
+
+    # Both definitions carry the same wire name and differ only in the pattern.
+    control = review_export("manifest.json", public_bytes, public_text=vocabulary)
+    result = review_export("manifest.json", private_bytes, public_text=vocabulary)
+
+    assert control.approved, "A credential field declaration without a value should pass"
+    assert not result.approved, "A literal credential pattern passed as public documentation"
+
+
+def _credential_definition(location: str, *, include_pattern: bool) -> bytes:
+    """Return UTF-8 manifest bytes for a generated OpenAPI credential declaration.
+
+    Args:
+        location: Inline property, parameter or reference to a reusable schema.
+        include_pattern: Whether to include the synthetic value constraint.
+    """
+    # Keep the schema identical across inline and referenced declarations.
+    schema = {"type": "string"}
+    if include_pattern:
+        schema["pattern"] = "^opaque-42Px$"
+    components = {"schemas": {"Login": {"properties": {"session_token": schema}}}}
+    if location == "reference":
+        components["schemas"]["Token"] = schema
+        components["schemas"]["Login"]["properties"]["session_token"] = {"$ref": "#/components/schemas/Token"}
+    if location == "parameter":
+        parameter = {"name": "session_token", "in": "header", "schema": schema}
+        components = {"parameters": {"Token": parameter}}
+
+    # Generate valid file references and checksums for each independent candidate.
+    definition = {"openapi": "3.1.0", "info": {"title": "Inventory", "version": "1"}, "paths": {}, "components": components}
+    artifact = Artifact.create("api.json", "openapi", json.dumps(definition), "external")
+    manifest = Manifest.create((artifact,))
+    return encoded(manifest.to_dict()).encode()

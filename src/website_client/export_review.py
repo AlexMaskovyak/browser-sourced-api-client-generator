@@ -12,6 +12,7 @@ from .discovery_manifest import endpoint_url
 from .discovery_manifest.records import Artifact, Manifest, Service
 from .discovery_manifest.transport import reject_constant, unique_object
 from .discovery_manifest.wire_format import MAX_MANIFEST_BYTES, PRODUCER, ArtifactJSON, JSONValue, ManifestJSON, ProducerJSON, ServiceJSON
+from .private_fields import private_field
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,21 +273,22 @@ def _public_service(item: ServiceJSON, public_text: frozenset[str]) -> bool:
     return set(item.get("operationNames", [])) <= public_text
 
 
-def _public_openapi(value: JSONValue, public_text: frozenset[str], *, field_names: bool = False) -> bool:
+def _public_openapi(value: JSONValue, public_text: frozenset[str], *, path: tuple[str, ...] = ()) -> bool:
     """Return whether every key and value in a validated OpenAPI definition is public.
 
     Args:
         value: Definition or nested member. Empty objects and arrays contain no samples.
         public_text: Independently vetted documentation, field names and schema terms.
-        field_names: True only inside a properties map. Defaults to ordinary schema keywords.
+        path: Enclosing JSON names. The default empty tuple starts at the document root.
     """
     # A schema can declare properties without explicitly setting its type to object.
     if isinstance(value, dict):
+        declaration_map = path[-1:] == ("properties",) or path in {("components", "schemas"), ("components", "parameters")}
         members = value.items()
-        public_members = (_public_member(key, member, public_text, field_names=field_names) for key, member in members)
+        public_members = (_public_member(key, member, public_text, path=path, declaration_map=declaration_map) for key, member in members)
         return all(public_members)
     if isinstance(value, list):
-        public_items = (_public_openapi(item, public_text) for item in value)
+        public_items = (_public_openapi(item, public_text, path=path) for item in value)
         return all(public_items)
 
     # Numeric samples stay private. Booleans include schema flags such as required.
@@ -295,30 +297,33 @@ def _public_openapi(value: JSONValue, public_text: frozenset[str], *, field_name
     return value is None or isinstance(value, bool)
 
 
-def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, field_names: bool) -> bool:
+def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, path: tuple[str, ...], declaration_map: bool) -> bool:
     """Return whether a named OpenAPI member and its descendants can be shared.
 
     Args:
         key: Exact wire name or document keyword.
         member: Value associated with the name.
         public_text: Independently vetted names and documentation.
-        field_names: Whether the parent maps field names to schema declarations.
+        path: Names leading to the containing object, empty at the root.
+        declaration_map: Whether the parent maps wire or component names to declarations.
     """
     # A declared wire name such as password does not supply a credential.
     if key not in public_text:
         return False
-    if field_names:
+    member_path = (*path, key)
+    if declaration_map:
         if not isinstance(member, dict):
             return False
-        return _public_openapi(member, public_text)
+        return _public_openapi(member, public_text, path=member_path)
 
     # Extensions can carry arbitrary data outside the validated schema vocabulary.
-    if key.casefold().startswith("x-") or _unverified_evidence(key, member):
+    unsupported_member = key.casefold().startswith("x-") or _unverified_evidence(key, member)
+    if unsupported_member:
         return False
     contains_sample = _sample_field(key) and member is not None
     if contains_sample:
         return False
-    return _public_openapi(member, public_text, field_names=key == "properties")
+    return _public_openapi(member, public_text, path=member_path)
 
 
 def _unverified_evidence(key: str, member: JSONValue) -> bool:
@@ -345,4 +350,6 @@ def _sample_field(key: str) -> bool:
     Returns:
         True if a populated member must remain private even for public vocabulary.
     """
-    return key.casefold() in {"example", "examples", "default", "enum", "const", "value", "authorization", "cookie", "password", "token"}
+    # A shared schema can constrain credentials through a reference from another field.
+    value_keywords = {"example", "examples", "default", "enum", "const", "pattern", "value"}
+    return key.casefold() in value_keywords or private_field(key)
