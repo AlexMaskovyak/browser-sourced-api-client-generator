@@ -351,3 +351,52 @@ def test_conflicting_requirements_identify_only_disputed_fields() -> None:
 
         message = str(failure.value)
         assert "private-sample" not in message, "The conflict diagnostic must omit example values"
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["required-only", "property-named-default"])
+def test_schema_disputes_ignore_examples_and_preserve_required_names(nested: bool) -> None:
+    """Report only genuine schema requirements in both merge orders.
+
+    Args:
+        nested: Wrap the object under a property called default when true.
+    """
+    # Give the examples their own conflicting requirements to detect accidental traversal.
+    first = _required_field_manifest("id", "firstExample", nested)
+    second = _required_field_manifest("name", "secondExample", nested)
+
+    # Anchor the full list so extra names from the examples fail the test.
+    for inputs in ((first, second), (second, first)):
+        with pytest.raises(BrowserError, match=r"Disputed required fields: id, name$"):
+            merge_manifests(inputs)
+
+
+def _required_field_manifest(required: str, example_field: str, nested: bool) -> Manifest:
+    """Return a validated OpenAPI service with one response requirement and a schema-shaped example.
+
+    Args:
+        required: Field name required by the real schema.
+        example_field: Unrelated field name in the example.
+        nested: Put the requirement under the property named default when true.
+    """
+    # Reuse the same published route and service so only the schemas compete.
+    original = openapi_manifest()
+    (artifact,) = original.artifacts
+    (service,) = original.services
+    definition = json.loads(artifact.content)
+    operation = definition["paths"]["/items/{item_id}"]["get"]
+    response = operation["responses"]["200"]
+    media = response["content"]["application/json"]
+
+    # JSON Schema permits required names without an accompanying properties map.
+    schema = {"type": "object", "required": [required]}
+    if nested:
+        schema["properties"] = {"id": {"type": "string"}, "name": {"type": "string"}}
+        schema = {"type": "object", "properties": {"default": schema}}
+    schema["example"] = {"type": "object", "properties": {example_field: {}}, "required": [example_field]}
+    media["schema"] = schema
+
+    # Update the service reference to the modified document.
+    content = json.dumps(definition)
+    revised = Artifact.create("required.json", "openapi", content, "external")
+    updated_service = replace(service, schema_artifact=revised.id)
+    return Manifest.create((revised,), (updated_service,))

@@ -103,6 +103,7 @@ def select_schema(
         return prior
     if prior.confidence is not Confidence.INFERRED and incoming.confidence is Confidence.INFERRED:
         return prior
+    # Add field details only after confidence has failed to select a winner.
     disputed_names = disputed_fields(existing, candidate)
     if disputed_names:
         field_list = ", ".join(disputed_names)
@@ -111,7 +112,7 @@ def select_schema(
 
 
 def merge_service(prior: Service, incoming: Service, artifacts: dict[str, Artifact]) -> Service:
-    """Return the service with the selected schema and combined operation references.
+    """Return the service with the selected schema, combined operations and all HAR sources per exchange.
 
     Args:
         prior: First service record seen for this ID.
@@ -142,20 +143,34 @@ def _merge_exchanges(prior: Service, incoming: Service) -> tuple[Exchange, ...] 
         prior: Existing observations for the service.
         incoming: Observations from the next producer.
     """
-    if prior.exchanges is None and incoming.exchanges is None:
+    # Missing inventories cannot establish a zero count.
+    both_unknown = prior.exchanges is None and incoming.exchanges is None
+    if both_unknown:
         return None
-    observations = chain(prior.exchanges or (), incoming.exchanges or ())
+    # One exchange can occur in multiple reordered copies.
+    previous = prior.exchanges or ()
+    additional = incoming.exchanges or ()
+    observations = chain(previous, additional)
     sources_by_exchange: dict[str, set[str]] = {}
     for exchange in observations:
         source_ids = sources_by_exchange.setdefault(exchange.id, set())
         source_ids.update(exchange.source_artifacts)
 
-    merged = []
-    for exchange_id in sorted(sources_by_exchange):
-        ordered_sources = sorted(sources_by_exchange[exchange_id])
-        observation = Exchange(exchange_id, tuple(ordered_sources))
-        merged.append(observation)
+    # Sort both levels so input order cannot change the saved inventory.
+    ordered_ids = sorted(sources_by_exchange)
+    merged = (_exchange_with_sources(exchange_id, sources_by_exchange[exchange_id]) for exchange_id in ordered_ids)
     return tuple(merged)
+
+
+def _exchange_with_sources(exchange_id: str, sources: set[str]) -> Exchange:
+    """Return a single observation with deterministic source order.
+
+    Args:
+        exchange_id: Stable ID shared by all copies of the exchange.
+        sources: Distinct HAR IDs that contain this observation.
+    """
+    ordered_sources = sorted(sources)
+    return Exchange(exchange_id, tuple(ordered_sources))
 
 
 def merge_manifests(manifests: tuple[Manifest, ...]) -> Manifest:

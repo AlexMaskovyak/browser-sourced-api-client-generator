@@ -38,6 +38,7 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
 
     Published OpenAPI servers determine addresses; unresolved definitions remain unbound.
     GraphQL schemas and operations attach only to their observed endpoint locations.
+    Services receive exchange IDs only when the files include the matching sanitized HAR.
 
     Args:
         discovery: Observed endpoints and source locations for the exported evidence.
@@ -157,6 +158,7 @@ def _attach_exchanges(
         services: Bound REST and GraphQL services.
         paths_by_artifact: OpenAPI route and method mappings keyed by definition ID.
     """
+    # Only the exact saved HAR can substantiate every indexed exchange.
     captured_har = discovery.har_text()
     har_files = (document for document in artifacts if document.kind is Kind.HAR)
     matching_ids = (document.id for document in har_files if document.content == captured_har)
@@ -165,13 +167,29 @@ def _attach_exchanges(
     if not source_ids:
         return tuple(services)
 
-    updated_services = []
-    for service in services:
-        paths = paths_by_artifact.get(service.schema_artifact or "", {})
-        exchange_ids = _service_exchange_ids(discovery, service, paths)
-        exchanges = tuple(Exchange(exchange_id, source_ids) for exchange_id in exchange_ids)
-        updated_services.append(replace(service, exchanges=exchanges))
+    # Attach only the observations covered by each service definition.
+    updated_services = (_with_exchanges(discovery, service, paths_by_artifact, source_ids) for service in services)
     return tuple(updated_services)
+
+
+def _with_exchanges(
+    discovery: "Discovery",
+    service: Service,
+    paths_by_artifact: Mapping[str, Mapping[str, Collection[str]]],
+    source_ids: tuple[str, ...],
+) -> Service:
+    """Return a service with its observed exchanges, including an empty inventory for no matches.
+
+    Args:
+        discovery: Capture with finalized endpoint identities.
+        service: Bound service to copy.
+        paths_by_artifact: OpenAPI methods by definition ID and path, empty for GraphQL.
+        source_ids: Sorted IDs of matching sanitized HAR files.
+    """
+    paths = paths_by_artifact.get(service.schema_artifact or "", {})
+    exchange_ids = _service_exchange_ids(discovery, service, paths)
+    observations = (Exchange(exchange_id, source_ids) for exchange_id in exchange_ids)
+    return replace(service, exchanges=tuple(observations))
 
 
 def _service_exchange_ids(discovery: "Discovery", service: Service, paths: Mapping[str, Collection[str]]) -> list[str]:
@@ -182,6 +200,7 @@ def _service_exchange_ids(discovery: "Discovery", service: Service, paths: Mappi
         service: Service whose origin and protocol must match each observation.
         paths: Declared REST methods by route, empty for GraphQL.
     """
+    # Match the origin and protocol before combining route inventories.
     endpoints = discovery.endpoints.items()
     matching_routes = (route for route, endpoint in endpoints if observed_service(endpoint, service, paths))
     ids_by_route = (discovery.exchange_ids.get(route, ()) for route in matching_routes)

@@ -11,16 +11,21 @@ def test_reordered_copies_keep_both_sources_for_each_distinct_capture_time() -> 
     origin = "https://api.example.test"
     original = _capture_reads("first.har", origin, (1, 2))
     reordered = _capture_reads("copy.har", origin, (2, 1))
-    expected_sources = _har_ids(original) | _har_ids(reordered)
-    assert len(expected_sources) == 2, f"Expected two distinct HAR files, got {expected_sources}"
+    original_ids = _har_ids(original)
+    reordered_ids = _har_ids(reordered)
+    expected_sources = original_ids | reordered_ids
 
     merged = merge_manifests((original, reordered))
 
+    # Both copies must remain traceable even though they contain the same reads.
+    source_count = len(expected_sources)
+    assert source_count == 2, f"Expected two distinct HAR files, got {expected_sources}"
     (service,) = merged.services
     assert service.observation_count == 2, f"Expected two timed reads across both files, got {service.observation_count}"
     assert service.exchanges is not None, "The merged service must expose its observed exchanges"
     exchange_ids = {exchange.id for exchange in service.exchanges}
-    assert len(exchange_ids) == 2, f"Expected distinct IDs for both capture times, got {exchange_ids}"
+    distinct_count = len(exchange_ids)
+    assert distinct_count == 2, f"Expected distinct IDs for both capture times, got {exchange_ids}"
     for exchange in service.exchanges:
         observed_sources = set(exchange.source_artifacts)
         assert observed_sources == expected_sources, f"Expected both HAR files for {exchange.id}, got {observed_sources}"
@@ -34,6 +39,7 @@ def _capture_reads(filename: str, origin: str, seconds: tuple[int, ...]) -> Mani
         origin: HTTPS server that handles every read.
         seconds: Seconds within the same minute, in capture order.
     """
+    # Vary only the capture time, keeping the request and response identical.
     discovery = Discovery()
     for second in seconds:
         entry = {
@@ -44,6 +50,7 @@ def _capture_reads(filename: str, origin: str, seconds: tuple[int, ...]) -> Mani
         discovery.add(entry)
 
     files = discovery.files("har")
+    # Retain distinct filenames for the reordered copies.
     files[filename] = files.pop("capture.har")
     return capture_manifest(discovery, files)
 
@@ -54,7 +61,8 @@ def _har_ids(manifest: Manifest) -> set[str]:
     Args:
         manifest: Captured service definitions and their source files.
     """
-    return {document.id for document in manifest.artifacts if document.kind is Kind.HAR}
+    har_files = (document for document in manifest.artifacts if document.kind is Kind.HAR)
+    return {document.id for document in har_files}
 
 
 def test_matching_reads_at_different_origins_keep_separate_sources() -> None:
@@ -67,6 +75,7 @@ def test_matching_reads_at_different_origins_keep_separate_sources() -> None:
 
     merged = merge_manifests((east, west))
 
+    # Each origin must refer exclusively to its own HAR.
     observed_sources = {}
     exchange_ids = set()
     for service in merged.services:
@@ -78,7 +87,8 @@ def test_matching_reads_at_different_origins_keep_separate_sources() -> None:
         observed_sources[origin] = set(exchange.source_artifacts)
 
     assert observed_sources == expected_sources, f"Expected one HAR per origin, got {observed_sources}"
-    assert len(exchange_ids) == 2, f"Expected distinct IDs across origins, got {exchange_ids}"
+    distinct_count = len(exchange_ids)
+    assert distinct_count == 2, f"Expected distinct IDs across origins, got {exchange_ids}"
 
 
 def test_shared_origin_keeps_graphql_and_rest_observations_separate() -> None:
@@ -96,6 +106,7 @@ def test_shared_origin_keeps_graphql_and_rest_observations_separate() -> None:
     files = discovery.files("har")
     manifest = capture_manifest(discovery, files)
 
+    # A shared host must not duplicate evidence across protocols.
     counts = {service.protocol.value: service.observation_count for service in manifest.services}
     assert counts == {"openapi": 1, "graphql": 1}, f"Expected one exchange per protocol, got {counts}"
     exchange_ids = set()
@@ -103,7 +114,8 @@ def test_shared_origin_keeps_graphql_and_rest_observations_separate() -> None:
         assert service.exchanges is not None, f"Missing observations for {service.protocol}"
         (exchange,) = service.exchanges
         exchange_ids.add(exchange.id)
-    assert len(exchange_ids) == 2, f"Expected two distinct protocol-specific IDs, got {exchange_ids}"
+    distinct_count = len(exchange_ids)
+    assert distinct_count == 2, f"Expected two distinct protocol-specific IDs, got {exchange_ids}"
 
 
 def test_reversing_merge_preserves_sorted_exchange_inventory() -> None:
@@ -114,6 +126,7 @@ def test_reversing_merge_preserves_sorted_exchange_inventory() -> None:
     forward_merge = merge_manifests((first, second))
     reverse_merge = merge_manifests((second, first))
 
+    # Compare both the sorted inventory and the number of sources per read.
     (forward,) = forward_merge.services
     (reverse,) = reverse_merge.services
     assert forward.observation_count == 3, f"Expected three reads after counting the shared read once, got {forward.observation_count}"
