@@ -2431,6 +2431,23 @@ def test_private_annotation_field_stops_generation(tmp_path: Path, location: str
     assert_private_input_rejected(tmp_path, source, sample)
 
 
+@pytest.mark.parametrize("array", [False, True], ids=["object", "array-of-objects"])
+def test_credential_annotation_object_stops_generation(tmp_path: Path, array: bool) -> None:
+    """Reject a credential stored under a neutral child name inside annotation data.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        array: True to wrap the credential object in an array or False to supply it directly.
+    """
+    # Only the enclosing field identifies the stored value as a credential.
+    sample = "opaque-t9Z"
+    entry = {"value": sample}
+    annotation = {"session_token": [entry] if array else entry}
+    source = response_property_source("details", {"type": "string", "customAnnotation": annotation})
+
+    assert_private_input_rejected(tmp_path, source, sample)
+
+
 def test_public_annotation_and_real_credential_schema_survive_generation(tmp_path: Path) -> None:
     """Keep a public annotation beside a credential field declaration without a stored value.
 
@@ -2438,7 +2455,8 @@ def test_public_annotation_and_real_credential_schema_survive_generation(tmp_pat
         tmp_path: Temporary parent for the generated client.
     """
     # A schema declares a field type, while the neighboring annotation contains public data.
-    schema = {"type": "object", "properties": {"session_token": {"type": "string"}}, "customAnnotation": {"status": "active"}}
+    annotation = {"status": "active", "account": {"status": "active"}}
+    schema = {"type": "object", "properties": {"session_token": {"type": "string"}}, "customAnnotation": annotation}
     source = response_property_source("details", schema)
     expected = json.loads(source)
 
@@ -2489,3 +2507,49 @@ def test_private_reference_data_stops_generation(tmp_path: Path, annotation: boo
     source = property_reference_source(name, annotation=annotation)
 
     assert_private_input_rejected(tmp_path, source, name)
+
+
+def test_encoded_private_schema_identifier_stops_generation(tmp_path: Path) -> None:
+    """Reject a percent-encoded account identifier in an OpenAPI 3.1 schema URI.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+    """
+    # The original URI contains no uninterrupted run of hexadecimal identifier digits.
+    account = "c13dce65efde49fc87c2f9b00294fe0e"
+    escaped_bytes = (f"%{byte:02X}" for byte in account.encode())
+    segment = "".join(escaped_bytes)
+    source = response_property_source("details", {"type": "string", "$id": f"https://example.test/{segment}"})
+
+    assert_private_input_rejected(tmp_path, source, account, segment)
+
+
+def test_public_schema_identifier_keeps_its_uri_spelling(tmp_path: Path) -> None:
+    """Publish a schema URI with a public action and original percent escapes intact.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+    """
+    # A schema identifier supplies the base URI for resolving relative references.
+    identifier = "https://example.test/%76ersion/record:search"
+    source = response_property_source("details", {"type": "string", "$id": identifier})
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # Rewriting the identifier could change how consumers resolve references.
+    assert published == expected, "Generation removed or rewrote the public schema URI."
+
+
+def test_annotation_key_resembling_a_schema_identifier_keeps_literal_checks(tmp_path: Path) -> None:
+    """Reject a labeled record sample under an opaque annotation key named $id.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+    """
+    # A custom annotation does not define a new schema resource.
+    sample = "opaque-q2Z"
+    annotation = {"$id": f"record:{sample}"}
+    source = response_property_source("details", {"type": "string", "customAnnotation": annotation})
+
+    assert_private_input_rejected(tmp_path, source, sample)

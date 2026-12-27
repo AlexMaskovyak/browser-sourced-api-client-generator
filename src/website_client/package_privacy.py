@@ -1249,6 +1249,11 @@ def prepare_schema_keyword(key: str, value: JSONValue, root: Definition) -> JSON
         value: Parsed keyword value.
         root: Validated document used for local references.
     """
+    # In OpenAPI 3.1 a schema identifier is a URI reference. An annotation named $id is ordinary data.
+    is_schema_identifier = key == "$id" and isinstance(value, str) and str(root["openapi"]).startswith("3.1.")
+    if is_schema_identifier:
+        return prepare_openapi_url(value)
+
     # Only known schema-valued keywords confer schema semantics on their children.
     schema_values = {
         "allOf",
@@ -2088,6 +2093,10 @@ def prepare_value(value: JSONValue, root: Definition, *, field: str = "", contex
         item_field = field if context == "schema_annotation" else ""
         return [prepare_value(item, root, field=item_field, context=context) for item in value]
     if isinstance(value, dict):
+        # A credential name also classifies values stored below it in an opaque object.
+        is_credential_annotation = context == "schema_annotation" and credential_field(field)
+        if is_credential_annotation and annotation_has_scalar(value):
+            raise BrowserError("Remove private values from the OpenAPI contract before generation.")
         return prepare_object(value, root, field, context=context)
 
     # Rewriting executable text would change the generated request.
@@ -2096,6 +2105,23 @@ def prepare_value(value: JSONValue, root: Definition, *, field: str = "", contex
     if contains_private_text or is_private_annotation_value:
         raise BrowserError("Remove private values from the OpenAPI contract before generation.")
     return value
+
+
+def annotation_has_scalar(value: JSONValue) -> bool:
+    """Return whether opaque annotation data contains a scalar, including null.
+
+    Args:
+        value: Parsed annotation value. Empty objects and arrays contain no scalars.
+    """
+    # Check descendant values so a wrapper cannot hide a stored credential.
+    if isinstance(value, dict):
+        children = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        return True
+    child_checks = (annotation_has_scalar(child) for child in children)
+    return any(child_checks)
 
 
 def package_schema(schema: str) -> str:
