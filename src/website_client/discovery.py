@@ -491,9 +491,9 @@ class Discovery:
             # Group evidence by origin and operation even when two paths match.
             operation_name = graphql["name"] if graphql else ""
             if graphql_unknown:
-                # This name cannot collide with a GraphQL identifier or the empty REST key.
-                operation_name = "<unmodeled>"
-            endpoint_key = RouteKey(base, path, method, operation_name)
+                endpoint_key = RouteKey.unmodeled(base, path, method)
+            else:
+                endpoint_key = RouteKey(base, path, method, operation_name)
             endpoint = self.endpoints.setdefault(
                 endpoint_key,
                 {

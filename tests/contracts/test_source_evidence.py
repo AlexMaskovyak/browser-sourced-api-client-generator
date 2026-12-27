@@ -165,12 +165,12 @@ def test_default_port_copies_merge_but_nondefault_port_stays_separate() -> None:
     assert set(secondary_exchange.source_artifacts) == _har_ids(alternate), "The nondefault exchange must reference only its own HAR"
 
 
-@pytest.mark.parametrize("referenced", (False, True), ids=("inline-path", "referenced-path"))
-def test_concrete_rest_and_unmodeled_graphql_at_one_path_keep_separate_evidence(referenced: bool) -> None:
+@pytest.mark.parametrize("path_location", ("inline", "component", "array"))
+def test_concrete_rest_and_unmodeled_graphql_at_one_path_keep_separate_evidence(path_location: str) -> None:
     """Count matching exchanges in either arrival order without granting website eligibility.
 
     Args:
-        referenced: Use a bundled Path Item reference instead of an inline operation.
+        path_location: Inline declaration, local component, or item inside a local array.
     """
     url = "https://example.test/api/items/abc"
     rest = _json_exchange(url, {"action": "read"})
@@ -192,9 +192,12 @@ def test_concrete_rest_and_unmodeled_graphql_at_one_path_keep_separate_evidence(
         "paths": paths,
     }
 
-    if referenced:
+    if path_location == "component":
         specification["components"] = {"pathItems": {"ReadItem": path_item}}
         paths[declared_path] = {"$ref": "#/components/pathItems/ReadItem"}
+    elif path_location == "array":
+        specification["x-path-items"] = [path_item]
+        paths[declared_path] = {"$ref": "#/x-path-items/0"}
 
     for candidates in ((rest, graphql), (graphql, rest)):
         discovery = Discovery()
@@ -252,3 +255,26 @@ def test_unmodeled_graphql_root_retains_evidence() -> None:
     assert service.observation_count == 1, "The unmodeled GraphQL exchange must count at the root"
     website = captured_website(manifest, service)
     assert website is None, "The observation must not make the website eligible"
+
+
+def test_saved_unmodeled_graphql_keeps_its_exchange_id_on_recapture() -> None:
+    """Deduplicate a timed GraphQL read against its pre-classification sanitized HAR."""
+    url = "https://api.example.test/graphql"
+    raw = _json_exchange(url, {"query": "{ me { id } }"})
+    raw["startedDateTime"] = "2026-01-01T12:00:01Z"
+    # Version one hashed anonymous operations with an empty operation name.
+    legacy_id = "392f7eb6bac306c77c62242da83870798541523bfc4d561962813888f4b5747f"
+    original = Discovery()
+    original.add(raw)
+    (saved_entry,) = original.entries
+    legacy = Discovery()
+    legacy.add(dict(saved_entry, _exchangeId=legacy_id))
+
+    fresh_files = original.files("har")
+    legacy_files = legacy.files("har")
+    fresh_manifest = capture_manifest(original, fresh_files)
+    legacy_manifest = capture_manifest(legacy, legacy_files)
+    merged = merge_manifests((fresh_manifest, legacy_manifest))
+
+    (service,) = merged.services
+    assert service.observation_count == 1, "An older sanitized copy must share its fresh capture identity"

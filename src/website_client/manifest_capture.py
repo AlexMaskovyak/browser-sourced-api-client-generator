@@ -180,7 +180,7 @@ def _path_item_methods(spec: Mapping[str, Any], item: Mapping[str, Any]) -> set[
 
 
 def _local_path_item(spec: Mapping[str, Any], reference: str) -> Mapping[str, Any] | None:
-    """Read a bundled Path Item from local mappings, or return None if unresolved.
+    """Read a bundled Path Item from the local document, or return None if unresolved.
 
     Args:
         spec: Validated OpenAPI document root.
@@ -192,13 +192,34 @@ def _local_path_item(spec: Mapping[str, Any], reference: str) -> Mapping[str, An
     # Decode the fragment before splitting the pointer, then unescape each token.
     pointer = unquote(reference[2:])
     tokens = pointer.split("/")
-    item = spec
+    item: object = spec
     for token in tokens:
         key = token.replace("~1", "/").replace("~0", "~")
-        item = item.get(key)
-        if not isinstance(item, Mapping):
+        if isinstance(item, Mapping):
+            item = item.get(key)
+        elif isinstance(item, list):
+            item = _pointer_array_item(item, key)
+        else:
             return None
-    return item
+    return item if isinstance(item, Mapping) else None
+
+
+def _pointer_array_item(items: list[object], key: str) -> object:
+    """Return a zero-based item or None when the pointer does not select an array element.
+
+    Args:
+        items: JSON array reached while resolving a local reference.
+        key: Canonical decimal index token, with no leading zeros except for zero itself.
+    """
+    # Limit the token before conversion so oversized indexes do no unnecessary work.
+    max_digits = len(str(len(items)))
+    valid_index = len(key) <= max_digits and key.isascii() and key.isdecimal()
+    if not valid_index:
+        return None
+    index = int(key)
+    if index >= len(items) or str(index) != key:
+        return None
+    return items[index]
 
 
 def _attach_exchanges(

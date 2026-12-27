@@ -13,6 +13,7 @@ MAX_SCRIPT_REFERENCES = 100
 MAX_ARGUMENT_CHARACTERS = 8192
 MAX_PATH_SEGMENTS = 32
 MICROSECOND_DIGITS = 6
+UNMODELED_OPERATION = "<unmodeled>"
 SECOND_FRACTION = re.compile(r"^.+?[Tt ]\d{2}:?\d{2}:?\d{2}[.,](\d+)")
 Schema: TypeAlias = dict[str, Any]
 
@@ -24,6 +25,18 @@ class RouteKey(NamedTuple):
     path: str
     method: str
     operation_name: str
+
+    @classmethod
+    def unmodeled(cls, origin: str, path: str, method: str, *, marker: str = UNMODELED_OPERATION) -> "RouteKey":
+        """Return a route key for GraphQL traffic with no modeled operation.
+
+        Args:
+            origin: Sanitized HTTPS origin for the request.
+            path: Sanitized request path.
+            method: Uppercase HTTP method.
+            marker: Internal name outside GraphQL identifier syntax, default UNMODELED_OPERATION.
+        """
+        return cls(origin, path, method, marker)
 
 
 class SampleStructure(NamedTuple):
@@ -44,17 +57,23 @@ class ScriptReference(NamedTuple):
     pattern: str
 
 
-def exchange_id(endpoint: RouteKey, fingerprint: str) -> str:
+def exchange_id(endpoint: RouteKey, fingerprint: str, *, unmodeled_marker: str = UNMODELED_OPERATION) -> str:
     """Return the saved ID on reimport or hash the sample with its resolved route.
 
     Args:
         endpoint: Origin, route template, method and GraphQL operation name in that order.
         fingerprint: Sample digest or a saved exchange ID prefixed with `saved:`.
+        unmodeled_marker: Internal route name for unmodeled requests, default UNMODELED_OPERATION.
     """
     # Replaying a sanitized HAR cannot recover the original timing and request ID.
     if fingerprint.startswith("saved:"):
         return fingerprint.removeprefix("saved:")
-    route_and_sample = json.dumps((endpoint, fingerprint))
+    # Older HAR files used an empty name for unmodeled requests. Keep that identity
+    # while the separate route bucket retains its GraphQL classification.
+    identity_route = endpoint
+    if endpoint.operation_name == unmodeled_marker:
+        identity_route = endpoint._replace(operation_name="")
+    route_and_sample = json.dumps((identity_route, fingerprint))
     return sha256(route_and_sample)
 
 

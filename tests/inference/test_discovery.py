@@ -652,7 +652,7 @@ def test_created_detail_is_masked_only_with_collection_evidence_in_either_order(
     assert "/orders/created-record" in unproven.definition, "Without collection evidence a public route must stay literal"
 
 
-def test_response_shape_index_scales_and_keeps_all_variants_in_any_order(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_body_shape_indexes_scale_and_keep_all_variants_in_any_order(monkeypatch: pytest.MonkeyPatch) -> None:
     """Count shape serialization work and preserve every retained alternative in sorted order.
 
     Args:
