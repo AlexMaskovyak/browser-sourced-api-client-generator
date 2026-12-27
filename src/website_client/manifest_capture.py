@@ -217,7 +217,10 @@ def _pointer_array_item(items: list[object], key: str) -> object:
     if not valid_index:
         return None
     index = int(key)
-    if index >= len(items) or str(index) != key:
+    within_bounds = index < len(items)
+    canonical_spelling = str(index) == key
+    selects_array_item = within_bounds and canonical_spelling
+    if not selects_array_item:
         return None
     return items[index]
 
