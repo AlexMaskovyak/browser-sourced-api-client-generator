@@ -57,6 +57,26 @@ It does not establish live behavior or successful execution. A mutation may be
 fully described yet remain unexecuted. Reports retain form declarations and
 blocked request shapes without manufacturing a server schema from them.
 
+## Count requests across capture files
+
+Suppose you read `GET /orders` twice at different times. You save both reads in an HTTP Archive (HAR) file and import a copy with the entries reversed. After you merge the two manifests, the service still has two exchanges. Each exchange represents one request and its response and lists both files as sources.
+
+Use `service.observation_count` in Python or count the entries in the service’s `exchanges` array in JSON. An empty array means zero recorded exchanges. If the array is missing, the count is unknown and Python returns `None`. Older version 1 manifests keep the field absent. When only some inputs provide exchange lists, the count covers those inputs alone.
+
+Each exchange has a lowercase SHA-256 identifier in `id`. Its `sourceArtifacts` list contains the distinct IDs of the HAR files that include the exchange. The discovery report shows the distinct count in `observations` and the number of stored entries in `harEntries`.
+
+Discovery compares the server, route template, method, operation name, query names, body shapes, status, media type, capture time and request ID. An explicit HTTPS port of 443 is equivalent to an omitted port. Other ports remain separate. It compares times with offsets in UTC. File names, entry positions and sample values do not affect the ID. If the time and request ID cannot distinguish otherwise identical reads, they count once. On import, discovery keeps a correctly formatted `_exchangeId` from an entry marked `_sanitized` without verifying who supplied it.
+
+The exchange count includes retained GraphQL requests whose operations could not be described. For REST, concrete paths can count against declared path parameters on the same server and method. Neither match qualifies a website for interactive sign-in.
+
+Published services come from the OpenAPI document’s top-level servers. A path or operation can name a different server. For example, if the document lists `/api` and `POST /items` overrides it with `/other`, a POST to `/api/items` does not count toward the published `/api` service. The override alone does not create a published service. If a literal server prefix is masked, exchanges cannot establish a match for that published prefix. For example, the saved path `/{id_1}/items` cannot prove that the request went to the published server prefix `/123`. Captured exchanges remain in the HAR.
+
+If discovery masks an entire path segment, that segment can match a parameter that occupies the whole segment. For example, a saved `/items/{id_2}` can count toward `/items/{item_id}`. It cannot establish a match for `/items/{item_id}:read` because masking also removed any suffix. The exchange stays in the HAR even when it cannot count toward that service.
+
+Discovery keeps alternative request and response shapes without assuming that observed fields are required. If two equally preferred OpenAPI definitions conflict, the merge stops. The error identifies disputed required properties at matching locations in JSON or YAML definitions.
+
+Check `unresolvedUrls` in `discovery.json` for JavaScript `fetch` calls. Each entry gives the script location, character offset and a masked URL pattern. Discovery never runs the script, follows the URL or assigns the call to a service.
+
 ## Normalization and selection
 
 Normalization parses operation documents, resolves their fragments and variables,

@@ -95,6 +95,7 @@ class _PendingExchange(TypedDict):
     request: _CapturedRequest
     response: _CapturedResponse
     startedDateTime: str
+    _requestId: str
     _started: NotRequired[float]
     _bytes: NotRequired[int]
     time: NotRequired[float]
@@ -270,6 +271,7 @@ class NetworkCapture:
 
         self.pending_bytes += body_size_bytes
         self.pending[identifier] = {
+            "_requestId": identifier,
             "request": {"url": request.get("url"), "method": request.get("method"), "postData": {"text": post_data}},
             "response": {},
             "_started": params.get("timestamp", 0),

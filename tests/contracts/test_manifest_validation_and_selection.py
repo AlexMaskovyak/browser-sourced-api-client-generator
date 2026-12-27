@@ -6,9 +6,11 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.support.api_manifests import FIXTURES, graphql_manifest, openapi_manifest
 from website_client.browser import BrowserError
+from website_client.definitions import openapi_document
 from website_client.discovery_manifest import digest, encoded, merge_manifests, read_manifest, write_manifest
 from website_client.discovery_manifest.records import Artifact, Manifest, Producer, Protocol, Service, Source, Stage, Status
 from website_client.normalization import normalize_manifest, select_service
@@ -325,3 +327,415 @@ def test_form_inventory_is_retained_without_fabricating_a_callable_contract() ->
     assert normalized.artifacts[0].content == item.content, "Normalization must preserve the form report"
     with pytest.raises(BrowserError):
         select_service(normalized)
+
+
+def test_conflicting_requirements_identify_only_disputed_fields() -> None:
+    """Competing published schemas identify the changed requirement without printing examples."""
+    # Change one requirement while keeping the existing route and response.
+    original = openapi_manifest()
+    (original_schema,) = original.artifacts
+    (original_service,) = original.services
+    definition = json.loads(original_schema.content)
+    read_item = definition["paths"]["/items/{item_id}"]["get"]
+    success = read_item["responses"]["200"]
+    response_schema = success["content"]["application/json"]["schema"]
+    response_schema["required"] = ["id"]
+    response_schema["example"] = {"name": "private-sample"}
+
+    # Compare the YAML revision against the original JSON in both orders.
+    yaml_definition = yaml.safe_dump(definition)
+    revised_schema = Artifact.create("other.yaml", "openapi", yaml_definition, "external")
+    revised_service = replace(original_service, schema_artifact=revised_schema.id)
+    revised = Manifest.create((revised_schema,), (revised_service,))
+
+    for inputs in ((original, revised), (revised, original)):
+        with pytest.raises(BrowserError, match=r"Disputed required fields: name$") as failure:
+            merge_manifests(inputs)
+
+        message = str(failure.value)
+        assert "private-sample" not in message, "The conflict diagnostic must omit example values"
+
+
+@pytest.mark.parametrize("property_name", [None, "default", "x-label"], ids=["required-only", "property-named-default", "extension-like-property"])
+def test_schema_disputes_ignore_examples_and_preserve_required_names(property_name: str | None) -> None:
+    """Report only genuine schema requirements in both merge orders.
+
+    Args:
+        property_name: Name of the containing property, or None for a bare required list.
+    """
+    # Give the examples their own conflicting requirements to detect accidental traversal.
+    first = _required_field_manifest("id", "firstExample", property_name)
+    second = _required_field_manifest("name", "secondExample", property_name)
+
+    # Anchor the full list so extra names from the examples fail the test.
+    for inputs in ((first, second), (second, first)):
+        with pytest.raises(BrowserError, match=r"Disputed required fields: id, name$"):
+            merge_manifests(inputs)
+
+
+def _required_field_manifest(required: str, example_field: str, property_name: str | None) -> Manifest:
+    """Return a validated OpenAPI service with one response requirement and a schema-shaped example.
+
+    Args:
+        required: Field name required by the real schema.
+        example_field: Unrelated field name in the example.
+        property_name: Name of the containing property, or None for a bare required list.
+    """
+    # Reuse the same published route and service so only the schemas compete.
+    original = openapi_manifest()
+    (artifact,) = original.artifacts
+    (service,) = original.services
+    definition = json.loads(artifact.content)
+    operation = definition["paths"]["/items/{item_id}"]["get"]
+    responses = operation["responses"]
+    response = responses.pop("200")
+    responses["default"] = response
+    responses["x-preview"] = {"type": "object", "required": [example_field]}
+    media = response["content"]["application/json"]
+
+    # JSON Schema permits required names without an accompanying properties map.
+    schema = {"required": [required]}
+    if property_name is not None:
+        schema["properties"] = {"id": {"type": "string"}, "name": {"type": "string"}}
+        schema = {"type": "object", "properties": {property_name: schema}}
+    schema["example"] = {"type": "object", "properties": {example_field: {}}, "required": [example_field]}
+    media["schema"] = schema
+
+    # Update the service reference to the modified document.
+    content = json.dumps(definition)
+    revised = Artifact.create("required.json", "openapi", content, "external")
+    updated_service = replace(service, schema_artifact=revised.id)
+    return Manifest.create((revised,), (updated_service,))
+
+
+@pytest.mark.parametrize("name", [None, "links", "requestBody", "parameters"])
+@pytest.mark.parametrize("version", ["3.0.3", "3.1.0"])
+def test_link_values_never_supply_disputed_field_names(name: str | None, version: str) -> None:
+    """Omit schema-shaped Link literals while comparing actual requirements.
+
+    Args:
+        name: Real property containing conflicting requirements, or None for unchanged real schemas.
+        version: Dialect used to validate the Link values and the schemas.
+    """
+    first = _manifest_with_link("id", "syntheticFirst", name, version)
+    second = _manifest_with_link("title", "syntheticSecond", name, version)
+    expected = r"^Conflicting schemas for one service;"
+    if name:
+        expected = r"^Conflicting schemas for one service\. Disputed required fields: id, title$"
+
+    # Check response links and reusable links in both manifest orders.
+    for inputs in ((first, second), (second, first)):
+        with pytest.raises(BrowserError, match=expected):
+            merge_manifests(inputs)
+
+
+def _manifest_with_link(required: str, marker: str, name: str | None, version: str) -> Manifest:
+    """Return a manifest with Link literals shaped like schemas.
+
+    Args:
+        required: Genuine field requirement to put under the named property.
+        marker: Synthetic value in Link data and, in 3.1, an unknown schema annotation.
+        name: Property to hold the real schema, or None to retain the original schema.
+        version: OpenAPI version used when checking the test document.
+    """
+    original = openapi_manifest()
+    (artifact,) = original.artifacts
+    (service,) = original.services
+    definition = json.loads(artifact.content)
+    definition["openapi"] = version
+    operation = definition["paths"]["/items/{item_id}"]["get"]
+    response = operation["responses"]["200"]
+
+    # Link data can be arbitrary JSON, including objects that mimic schema structures.
+    literal = {"schema": {"required": [marker]}}
+    # The 3.0 validator accepts an object in a Link parameter as well as in its body.
+    parameter = literal if version == "3.0.3" else "$response.body#/id"
+    link = {"operationId": "create_item", "parameters": {"item_id": parameter}, "requestBody": literal}
+    response["links"] = {"next": link}
+    definition.setdefault("components", {})["links"] = {"schema": link}
+    media = response["content"]["application/json"]
+    if name:
+        media["schema"] = {"properties": {name: {"required": [required]}}}
+    if version == "3.1.0":
+        # JSON Schema permits unknown annotations, including ones that look like Components.
+        media["schema"]["schemas"] = {"custom": {"required": [marker]}}
+
+    validated = openapi_document(definition)
+    updated = Artifact.create("linked.json", "openapi", json.dumps(validated), "external")
+    updated_service = replace(service, schema_artifact=updated.id)
+    return Manifest.create((updated,), (updated_service,))
+
+
+def test_schema_disputes_follow_header_names_and_embedded_content_schemas() -> None:
+    """Report genuine requirements under an x-prefixed header and JSON string content."""
+    original = openapi_manifest()
+    (artifact,) = original.artifacts
+    (service,) = original.services
+    manifests = []
+    for prefix in ("first", "second"):
+        spec = json.loads(artifact.content)
+        operation = spec["paths"]["/items/{item_id}"]["get"]
+        response = operation["responses"]["200"]
+
+        # Both locations are real schema positions, even though they resemble metadata.
+        header_schema = {"required": [f"{prefix}HeaderField"]}
+        response["headers"] = {"x-result": {"schema": header_schema}}
+        media = response["content"]["application/json"]
+        inner_schema = {"required": [f"{prefix}ContentField"]}
+        media["schema"] = {"type": "string", "contentMediaType": "application/json", "contentSchema": inner_schema}
+
+        validated = openapi_document(spec)
+        updated = Artifact.create("actual.json", "openapi", json.dumps(validated), "external")
+        updated_service = replace(service, schema_artifact=updated.id)
+        manifests.append(Manifest.create((updated,), (updated_service,)))
+
+    expected = r"Disputed required fields: firstContentField, firstHeaderField, secondContentField, secondHeaderField$"
+    with pytest.raises(BrowserError, match=expected):
+        merge_manifests(tuple(manifests))
+
+
+@pytest.mark.parametrize("version", ["3.0.3", "3.1.0"])
+def test_reusable_x_prefixed_responses_are_distinct_from_operation_extensions(version: str) -> None:
+    """Report required fields in named reusable responses and skip response-map extensions.
+
+    Args:
+        version: OpenAPI version used to validate both response maps.
+    """
+    original = openapi_manifest()
+    (artifact,) = original.artifacts
+    (service,) = original.services
+    manifests = []
+    for genuine in ("id", "title"):
+        spec = json.loads(artifact.content)
+        spec["openapi"] = version
+        operation = spec["paths"]["/items/{item_id}"]["get"]
+
+        # The same key has different meanings in Components and in operation responses.
+        required_schema = {"required": [genuine]}
+        reusable = {"description": "Reusable response", "content": {"application/json": {"schema": required_schema}}}
+        spec["components"] = {"responses": {"x-result": reusable}}
+        extension_schema = {"required": [f"synthetic_{genuine}"]}
+        operation["responses"]["x-result"] = {"content": {"application/json": {"schema": extension_schema}}}
+
+        validated = openapi_document(spec)
+        updated = Artifact.create("responses.json", "openapi", json.dumps(validated), "external")
+        updated_service = replace(service, schema_artifact=updated.id)
+        manifests.append(Manifest.create((updated,), (updated_service,)))
+
+    with pytest.raises(BrowserError, match=r"Disputed required fields: id, title$"):
+        merge_manifests(tuple(manifests))
+
+
+@pytest.mark.parametrize(
+    ("version", "reference_location"),
+    [("3.0.3", "response"), ("3.0.3", "schema"), ("3.1.0", "schema")],
+)
+def test_schema_reference_siblings_only_count_where_the_dialect_applies_them(version: str, reference_location: str) -> None:
+    """Ignore 3.0 Reference Object siblings and keep real 3.1 Schema Object siblings.
+
+    Args:
+        version: OpenAPI dialect deciding whether a Schema Object can combine a reference and required fields.
+        reference_location: Use a reference in the response object or its body schema.
+    """
+    manifests = []
+    for required in ("id", "title"):
+        original = openapi_manifest()
+        (artifact,) = original.artifacts
+        (service,) = original.services
+        spec = json.loads(artifact.content)
+        spec["openapi"] = version
+        spec["components"] = {"schemas": {"Base": {"type": "object"}}, "responses": {"Base": {"description": "An item"}}}
+        response_schema = {"required": [required]}
+        response = {"content": {"application/json": {"schema": response_schema}}}
+        if reference_location == "response":
+            response["$ref"] = "#/components/responses/Base"
+        else:
+            response["description"] = "An item"
+            response_schema["$ref"] = "#/components/schemas/Base"
+        operation = spec["paths"]["/items/{item_id}"]["get"]
+        operation["responses"]["200"] = response
+
+        validated = openapi_document(spec)
+        updated = Artifact.create("references.json", "openapi", json.dumps(validated), "external")
+        updated_service = replace(service, schema_artifact=updated.id)
+        manifests.append(Manifest.create((updated,), (updated_service,)))
+
+    expected = r"^Conflicting schemas for one service;"
+    if version == "3.1.0":
+        expected = r"Disputed required fields: id, title$"
+    with pytest.raises(BrowserError, match=expected):
+        merge_manifests(tuple(manifests))
+
+
+@pytest.mark.parametrize(
+    ("location", "ambiguous", "expected"),
+    [
+        ("response", False, r"Disputed required fields: id, title$"),
+        ("encoding", False, r"Disputed required fields: id, title$"),
+        ("response", True, r"^Conflicting schemas for one service;"),
+        ("components", False, r"^Conflicting schemas for one service;"),
+        ("properties", False, r"^Conflicting schemas for one service;"),
+    ],
+)
+def test_schema_disputes_pair_only_unambiguous_http_header_names(location: str, ambiguous: bool, expected: str) -> None:
+    """Compare HTTP header names without folding named components or properties.
+
+    Args:
+        location: Header set or case-sensitive declaration map to compare.
+        ambiguous: Include both header spellings in the first definition when true.
+        expected: Diagnostic pattern for a real dispute or a conflict without comparable requirements.
+    """
+    first = _manifest_with_cased_schema("x-result", "id", location, ambiguous=ambiguous)
+    second = _manifest_with_cased_schema("X-Result", "title", location)
+
+    for inputs in ((first, second), (second, first)):
+        with pytest.raises(BrowserError, match=expected):
+            merge_manifests(inputs)
+
+
+def _manifest_with_cased_schema(name: str, required: str, location: str, *, ambiguous: bool = False) -> Manifest:
+    """Return a manifest with a case-variant declaration at one schema location.
+
+    Args:
+        name: Header, reusable component, or property spelling.
+        required: Field name required by the declaration's schema.
+        location: Response, encoding, components, or property map.
+        ambiguous: Also include the uppercase header spelling, default false.
+    """
+    original = openapi_manifest()
+    (artifact,) = original.artifacts
+    (service,) = original.services
+    spec = json.loads(artifact.content)
+    get_item = spec["paths"]["/items/{item_id}"]["get"]
+    response = get_item["responses"]["200"]
+    required_schema = {"required": [required]}
+    headers = {name: {"schema": required_schema}}
+    if ambiguous:
+        headers["X-Result"] = {"schema": {"required": ["ambiguousField"]}}
+
+    if location == "response":
+        response["headers"] = headers
+    elif location == "components":
+        spec["components"] = {"headers": headers}
+    elif location == "encoding":
+        upload = spec["paths"]["/items"]["post"]
+        media = {"schema": {"properties": {"file": {"type": "string"}}}, "encoding": {"file": {"headers": headers}}}
+        upload["requestBody"]["content"] = {"multipart/form-data": media}
+    else:
+        response["content"]["application/json"]["schema"] = {"properties": {name: required_schema}}
+
+    validated = openapi_document(spec)
+    updated = Artifact.create("cased.json", "openapi", json.dumps(validated), "external")
+    updated_service = replace(service, schema_artifact=updated.id)
+    return Manifest.create((updated,), (updated_service,))
+
+
+@pytest.mark.parametrize("changed", (None, "header", "query", "query-case"))
+def test_parameter_disputes_follow_location_and_name_in_either_order(changed: str | None) -> None:
+    """Compare reordered declarations with the same name in different request locations.
+
+    Args:
+        changed: Parameter change to test, or None for ordering alone.
+            Use query-case to change a query name and its requirement together.
+    """
+    original = openapi_manifest()
+    (artifact,) = original.artifacts
+    (service,) = original.services
+    manifests = []
+    for reordered in (False, True):
+        spec = json.loads(artifact.content)
+        operation = spec["paths"]["/items"]["post"]
+
+        # Both locations use the same spelling, but only HTTP headers fold case.
+        header_name = "X-FILTER" if reordered else "x-filter"
+        changes_header_requirement = reordered and changed == "header"
+        changes_query_name = reordered and changed == "query-case"
+        changes_query_requirement = reordered and changed in {"query", "query-case"}
+        header_required = "changedHeader" if changes_header_requirement else "originalHeader"
+        query_name = "X-FILTER" if changes_query_name else "x-filter"
+        query_required = "changedQuery" if changes_query_requirement else "originalQuery"
+        header = {"in": "header", "name": header_name, "schema": {"required": [header_required]}}
+        query = {"in": "query", "name": query_name, "schema": {"required": [query_required]}}
+        operation["parameters"] = [query, header] if reordered else [header, query]
+
+        validated = openapi_document(spec)
+        updated = Artifact.create("parameters.json", "openapi", json.dumps(validated), "external")
+        updated_service = replace(service, schema_artifact=updated.id)
+        manifests.append(Manifest.create((updated,), (updated_service,)))
+
+    expected_by_location = {
+        None: r"^Conflicting schemas for one service;",
+        "header": r"Disputed required fields: changedHeader, originalHeader$",
+        "query": r"Disputed required fields: changedQuery, originalQuery$",
+        "query-case": r"^Conflicting schemas for one service;",
+    }
+    expected = expected_by_location[changed]
+    for inputs in (tuple(manifests), tuple(reversed(manifests))):
+        with pytest.raises(BrowserError, match=expected):
+            merge_manifests(inputs)
+
+
+@pytest.mark.parametrize("keyword", ("anyOf", "allOf", "oneOf"))
+@pytest.mark.parametrize(
+    ("original_names", "revised_names", "expected"),
+    [
+        (("one", "two"), ("two", "one"), r"^Conflicting schemas for one service; select or rename the producer's service\.$"),
+        (("one", "two"), ("two", "three"), r"Disputed required fields: one, three$"),
+        (("one", "two"), ("three", "four"), r"^Conflicting schemas for one service; select or rename the producer's service\.$"),
+        (("one", "one", "two"), ("two", "two", "one"), r"^Conflicting schemas for one service; select or rename the producer's service\.$"),
+    ],
+    ids=("reordered", "one-unmatched-pair", "ambiguous", "duplicate-redistribution"),
+)
+def test_composition_disputes_compare_only_unambiguous_schema_branches(
+    keyword: str,
+    original_names: tuple[str, ...],
+    revised_names: tuple[str, ...],
+    expected: str,
+) -> None:
+    """Report a dispute only when unordered branch comparison supplies a single pair.
+
+    Args:
+        keyword: JSON Schema composition keyword whose branch order is immaterial.
+        original_names: Required names listed in the original branch order.
+        revised_names: Required names listed in the revised branch order.
+        expected: Diagnostic for the corresponding merge conflict.
+    """
+    original = _manifest_with_schema_array(keyword, original_names)
+    revised = _manifest_with_schema_array(keyword, revised_names)
+
+    for inputs in ((original, revised), (revised, original)):
+        with pytest.raises(BrowserError, match=expected):
+            merge_manifests(inputs)
+
+
+def _manifest_with_schema_array(keyword: str, names: tuple[str, ...]) -> Manifest:
+    """Return a published schema with one object requirement per array entry.
+
+    Args:
+        keyword: Composition keyword or ordered prefixItems in the response schema.
+        names: Required field name for each branch or tuple position.
+    """
+    original = openapi_manifest()
+    (artifact,) = original.artifacts
+    (service,) = original.services
+    spec = json.loads(artifact.content)
+    read_item = spec["paths"]["/items/{item_id}"]["get"]
+    response = read_item["responses"]["200"]
+    media = response["content"]["application/json"]
+
+    # Keep the rest of the document fixed so it cannot account for a diagnostic.
+    branches = [{"type": "object", "required": [name]} for name in names]
+    media["schema"] = {keyword: branches}
+    validated = openapi_document(spec)
+    updated = Artifact.create("composition.json", "openapi", json.dumps(validated), "external")
+    updated_service = replace(service, schema_artifact=updated.id)
+    return Manifest.create((updated,), (updated_service,))
+
+
+def test_prefix_items_disputes_keep_tuple_positions() -> None:
+    """Swapping required fields at tuple positions remains a real schema dispute."""
+    original = _manifest_with_schema_array("prefixItems", ("one", "two"))
+    reversed_tuple = _manifest_with_schema_array("prefixItems", ("two", "one"))
+
+    with pytest.raises(BrowserError, match=r"Disputed required fields: one, two$"):
+        merge_manifests((original, reversed_tuple))

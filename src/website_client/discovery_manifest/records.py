@@ -16,6 +16,7 @@ from .wire_format import (
     PRODUCER,
     VERSION,
     ArtifactJSON,
+    ExchangeJSON,
     ManifestJSON,
     NormalizationJSON,
     ProducerJSON,
@@ -330,6 +331,15 @@ class Artifact(Record[ArtifactJSON]):
 
 
 @dataclass(frozen=True, slots=True)
+class Exchange(Record[ExchangeJSON]):
+    """One observed request and response with the IDs of all HAR files that contain it."""
+
+    SCHEMA = "#/$defs/exchange"
+    id: str
+    source_artifacts: tuple[str, ...] = json_field("sourceArtifacts")
+
+
+@dataclass(frozen=True, slots=True)
 class Service(Record[ServiceJSON]):
     SCHEMA = "#/$defs/service"
     _ID_HEX_CHARACTERS: ClassVar[int] = SERVICE_ID_HEX_CHARACTERS
@@ -344,6 +354,15 @@ class Service(Record[ServiceJSON]):
     operation_names: tuple[str, ...] | None = json_field("operationNames", default=None, omit_none=True)
     source_schema_artifact: str | None = json_field("sourceSchemaArtifact", default=None, omit_none=True)
     compiled_operations_artifact: str | None = json_field("compiledOperationsArtifact", default=None, omit_none=True)
+    exchanges: tuple[Exchange, ...] | None = json_field("exchanges", default=None, omit_none=True)
+
+    @property
+    def observation_count(self) -> int | None:
+        """Return the number of distinct exchanges, or None if the manifest omitted the list."""
+        # Missing evidence cannot establish a zero count.
+        if self.exchanges is None:
+            return None
+        return len(self.exchanges)
 
     @classmethod
     def create(
@@ -401,9 +420,18 @@ class Service(Record[ServiceJSON]):
         )
 
     def __post_init__(self) -> None:
-        """Validate the record and require its stored endpoint to already be canonical HTTPS."""
+        """Reject duplicate exchange IDs or an endpoint outside the canonical HTTPS format."""
+        # Validate the record types before inspecting individual exchange IDs.
         Record.__post_init__(self)
-        if endpoint_url(self.endpoint) != self.endpoint:
+        exchanges = self.exchanges or ()
+        distinct_ids = {exchange.id for exchange in exchanges}
+        has_duplicate_ids = len(distinct_ids) != len(exchanges)
+        if has_duplicate_ids:
+            raise BrowserError("Duplicate exchange ID within a service.")
+
+        # Merges rely on the endpoint already having its canonical spelling.
+        canonical_endpoint = endpoint_url(self.endpoint)
+        if canonical_endpoint != self.endpoint:
             raise BrowserError("Service endpoint must be canonical HTTPS.")
 
 

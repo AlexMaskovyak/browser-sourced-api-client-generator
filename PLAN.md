@@ -60,6 +60,16 @@ Explain REST and GraphQL through the same manifest fields. Check Python line len
   checking the server before any retry. A documented download may make a
   separate request for the selected file.
 
+## Reconcile service evidence during discovery and merge
+
+For each service, count distinct observed exchanges and keep the source artifact IDs for each exchange. Use a stable identity independent of the artifact filename, entry order and private samples. Preserve the distinction between separate observations with different capture times or request IDs. Keep origins separate. Leave legacy version 1 records without evidence unchanged.
+
+1. Reproduce duplicate counting with synthetic HAR copies. Record exchange identities during discovery and attach their source references during capture.
+2. Validate optional evidence at the manifest boundary. Union references by exchange during merge and derive counts from the resulting records.
+3. Identify disputed required field names when schemas disagree. Keep unresolved JavaScript URL evidence visible without guessing a service or copying private URL values.
+
+Check reordered copies, independent exchanges, origin isolation, conflicting requirements, unresolved URLs, private markers, malformed references and legacy round trips. Run discovery and manifest tests and contributor checks against the base. Keep export approval independent of generation.
+
 ## Keep schema discovery working when header storage fills
 
 1. Replay synthetic browser request events to reproduce two failures. A late GraphQL request should be found after headerless requests from many origins and after the observer has stored headers for the maximum number of origins.

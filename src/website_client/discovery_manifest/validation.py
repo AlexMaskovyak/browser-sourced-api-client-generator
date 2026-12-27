@@ -69,6 +69,13 @@ def validate_manifest_json(
         if sha256(item["content"]) != item["sha256"]:
             raise BrowserError("Artifact hash mismatch; no generation was performed.")
         artifacts[item["id"]] = item
+
+    # Only captured network files can support an exchange, even when other IDs exist.
+    documents = artifacts.values()
+    har_documents = (document for document in documents if document["kind"] == "har")
+    har_ids = {document["id"] for document in har_documents}
+
+    # Check references within each service before walking document ancestry.
     ids = set()
     for target in value["services"]:
         if endpoint_url(target["endpoint"]) != target["endpoint"]:
@@ -76,6 +83,16 @@ def validate_manifest_json(
         if target["id"] in ids:
             raise BrowserError("Duplicate service ID.")
         ids.add(target["id"])
+
+        # An absent or empty inventory needs no sources. Stop at the first invalid group.
+        exchanges = target.get("exchanges", ())
+        source_groups = (exchange["sourceArtifacts"] for exchange in exchanges)
+        valid_groups = (har_ids.issuperset(source_ids) for source_ids in source_groups)
+        all_sources_are_har_files = all(valid_groups)
+        if not all_sources_are_har_files:
+            raise BrowserError("An exchange must reference existing HAR artifacts.")
+
+        # Schema and operation references may point to other document kinds.
         references = target["operationArtifacts"] + [
             target[key]
             for key in (
@@ -85,10 +102,17 @@ def validate_manifest_json(
             )
             if target.get(key)
         ]
-        if any(reference not in artifacts for reference in references):
+        missing_references = (reference not in artifacts for reference in references)
+        has_missing_reference = any(missing_references)
+        if has_missing_reference:
             raise BrowserError("A service references a missing artifact.")
+
+    # Resolve all parents before checking for cycles.
     for item in artifacts.values():
-        if any(reference not in artifacts for reference in item["provenance"]["derivedFrom"]):
+        parent_ids = item["provenance"]["derivedFrom"]
+        missing_parents = (parent not in artifacts for parent in parent_ids)
+        has_missing_parent = any(missing_parents)
+        if has_missing_parent:
             raise BrowserError("An artifact references missing source evidence.")
     complete, active = set(), set()
 

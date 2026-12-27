@@ -4,6 +4,8 @@ import ast
 import hashlib
 import json
 import re
+from collections.abc import Iterator
+from itertools import islice
 from urllib.parse import urljoin
 
 from graphql import parse, print_ast
@@ -137,16 +139,40 @@ def _form_encoding(declared: str | None, *, inherited: str | None = None) -> str
     return "application/x-www-form-urlencoded"
 
 
-def extract_documents(source):
-    """Parse bounded literal GraphQL strings from source without executing JavaScript.
+def extract_documents(source: str, *, max_module_bytes: int = MAX_MODULE_BYTES) -> list[str]:
+    """Return normalized literal GraphQL documents without executing JavaScript.
 
-    Skip interpolated templates and invalid documents; return normalized documents
-    from the supported gql/graphql and body literal patterns only.
+    Args:
+        source: Script text containing possible operation declarations.
+        max_module_bytes: Nonnegative UTF-8 byte limit, default 1 MiB. Larger scripts return an empty list.
     """
-    if len(source.encode()) > MAX_MODULE_BYTES:
+    # Enforce the public extractor budget before parsing literals.
+    module_bytes = len(source.encode())
+    if module_bytes > max_module_bytes:
         return []
+    return _literal_documents(source)
+
+
+def _literal_documents(
+    source: str,
+    *,
+    literal_pattern: re.Pattern[str] = GRAPHQL_LITERAL,
+    max_documents: int = MAX_DOCUMENTS_PER_MODULE,
+    max_tokens: int = MAX_DOCUMENT_TOKENS,
+) -> list[str]:
+    """Return parsed documents from a size-checked script, skipping interpolation and malformed literals.
+
+    Args:
+        source: Script text already checked against the module size limit.
+        literal_pattern: Pattern with a quoted literal in group one, default GRAPHQL_LITERAL.
+        max_documents: Nonnegative candidate limit, default 100.
+        max_tokens: Positive parser token limit per candidate, default 20,000.
+    """
+    # Count malformed candidates against the same budget as valid ones.
     result = []
-    for match in list(GRAPHQL_LITERAL.finditer(source))[:MAX_DOCUMENTS_PER_MODULE]:
+    candidates = literal_pattern.finditer(source)
+    bounded_candidates = islice(candidates, max_documents)
+    for match in bounded_candidates:
         raw = match.group(1)
         try:
             if raw.startswith("`"):
@@ -157,7 +183,7 @@ def extract_documents(source):
                 value = json.loads(raw)
             else:
                 value = ast.literal_eval(raw)
-            document = parse(value, max_tokens=MAX_DOCUMENT_TOKENS)
+            document = parse(value, max_tokens=max_tokens)
             result.append(print_ast(document))
         except Exception:
             continue
@@ -198,49 +224,103 @@ class FrontendContracts:
             if self.pending.pop(identifier, None) is not None:
                 self.omitted += 1
 
-    def drain(self):
+    def drain(self, *, max_module_bytes: int = MAX_MODULE_BYTES, max_source_bytes: int = MAX_SOURCE_BYTES) -> None:
         """Read bounded completed scripts and export literal named GraphQL declarations.
 
-        Track declaration locations separately from observed executions; oversized, encoded
-        or unreadable modules increment omissions rather than becoming verified contracts.
-        Read bodies here because body commands inside network callbacks can stall requests.
+        Record masked fetch hints separately from observed traffic. Count an omission
+        for each unreadable, encoded or oversized module without retrying it.
+
+        Args:
+            max_module_bytes: Nonnegative byte limit per script, default 1 MiB.
+            max_source_bytes: Nonnegative cumulative byte limit across drains, default 8 MiB.
         """
+        # Read outside network callbacks because synchronous commands can stall requests.
         completed, self.ready = self.ready, []
         for identifier, url in completed:
             try:
-                body = self.connection.call("Network.getResponseBody", {"requestId": identifier})
-                source = body.get("body", "")
-                if (
-                    body.get("base64Encoded")
-                    or not isinstance(source, str)
-                    or len(source.encode()) > MAX_MODULE_BYTES
-                    or self.bytes_read + len(source.encode()) > MAX_SOURCE_BYTES
-                ):
-                    raise ValueError()
-                self.bytes_read += len(source.encode())
-                documents = extract_documents(source)
-                names = []
-                for text in documents:
-                    for definition in parse(text).definitions:
-                        if definition.kind != "operation_definition" or definition.name is None:
-                            continue
-                        item = operation({"query": text, "operationName": definition.name.value})
-                        if item:
-                            names.append(
-                                {
-                                    "name": item["name"],
-                                    "kind": item["kind"],
-                                    "variables": item["variables"],
-                                    "source": "frontend_declaration",
-                                    "executed": False,
-                                    "endpointVerified": False,
-                                    "documentExported": item["document"] is not None,
-                                }
-                            )
-                            if item["document"]:
-                                self.discovery.documents[hashlib.sha256(item["document"].encode()).hexdigest()] = item["document"]
-                                digest = hashlib.sha256(item["document"].encode()).hexdigest()
-                                self.discovery.document_declarations.setdefault(digest, set()).add(url)
-                self.modules.append({"url": safe_address(url), "operations": names})
+                source = self._read_script(identifier, max_module_bytes, max_source_bytes)
+                self._record_script(source, url)
             except Exception:
                 self.omitted += 1
+
+    def _read_script(self, identifier: str, max_module_bytes: int, max_source_bytes: int) -> str:
+        """Read one browser response and charge its UTF-8 size to the cumulative budget.
+
+        Propagate browser errors and raise ValueError for encoded, nontext or oversized bodies.
+
+        Args:
+            identifier: Browser request ID for a completed same-origin script.
+            max_module_bytes: Nonnegative size limit for this response in bytes.
+            max_source_bytes: Nonnegative total byte limit for accepted responses.
+        """
+        # Encoded bodies cannot be inspected as JavaScript text.
+        body = self.connection.call("Network.getResponseBody", {"requestId": identifier})
+        source = body.get("body", "")
+        unreadable = body.get("base64Encoded") or not isinstance(source, str)
+        if unreadable:
+            raise ValueError("Expected a text script")
+
+        # Charge only accepted modules and use the same budget for both extractors.
+        module_bytes = len(source.encode())
+        total_bytes = self.bytes_read + module_bytes
+        exceeds_budget = module_bytes > max_module_bytes or total_bytes > max_source_bytes
+        if exceeds_budget:
+            raise ValueError("Script exceeds the capture budget")
+        self.bytes_read = total_bytes
+        return source
+
+    def _record_script(self, source: str, url: str) -> None:
+        """Save masked fetch hints and unexecuted GraphQL declarations for one module.
+
+        Args:
+            source: Text accepted by the script budget.
+            url: Original script URL, sanitized before export.
+        """
+        # Hints need a source location without query values.
+        script_url = safe_address(url)
+        location, _, _ = script_url.partition("?")
+        self.discovery.record_script_hints(source, url, location)
+
+        # Keep declarations separate from operations seen on the network.
+        declarations = self._declared_operations(source, url)
+        operations = list(declarations)
+        self.modules.append({"url": script_url, "operations": operations})
+
+    def _declared_operations(self, source: str, url: str) -> Iterator[dict[str, object]]:
+        """Yield named GraphQL declarations and record each exportable document's source URL.
+
+        Skip anonymous definitions and unsupported operations without sending requests.
+
+        Args:
+            source: Script already checked against both byte limits.
+            url: Original script URL retained for later source sanitization.
+        """
+        # Parse only static literals. The caller has already enforced the module limit.
+        documents = _literal_documents(source)
+        for text in documents:
+            definitions = parse(text).definitions
+            operations = (definition for definition in definitions if definition.kind == "operation_definition")
+            names = (definition.name.value for definition in operations if definition.name is not None)
+            for name in names:
+                declaration = operation({"query": text, "operationName": name})
+                if not declaration:
+                    continue
+
+                # A recognized operation can still lack an exportable document.
+                document = declaration["document"]
+                if document:
+                    document_bytes = document.encode()
+                    digest = hashlib.sha256(document_bytes).hexdigest()
+                    self.discovery.documents[digest] = document
+                    locations = self.discovery.document_declarations.setdefault(digest, set())
+                    locations.add(url)
+
+                yield {
+                    "name": declaration["name"],
+                    "kind": declaration["kind"],
+                    "variables": declaration["variables"],
+                    "source": "frontend_declaration",
+                    "executed": False,
+                    "endpointVerified": False,
+                    "documentExported": document is not None,
+                }
