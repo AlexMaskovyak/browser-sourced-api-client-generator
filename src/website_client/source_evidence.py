@@ -86,13 +86,16 @@ def sample_fingerprint(entry: Mapping[str, object], structure: SampleStructure, 
     return sha256(serialized_sample)
 
 
-def capture_time(timestamp: object) -> str | None:
+def capture_time(timestamp: object, *, fraction_pattern: re.Pattern[str] = SECOND_FRACTION, microsecond_digits: int = MICROSECOND_DIGITS) -> str | None:
     """Return an ISO timestamp with offsets normalized to UTC, or None for missing or invalid input.
 
     Args:
         timestamp: HAR start time before sanitization.
+        fraction_pattern: Capture fractional seconds in group one, default SECOND_FRACTION.
+        microsecond_digits: Fraction digits already retained by datetime, default six.
 
-    Raise OverflowError if the UTC conversion crosses the supported date range.
+    Raises:
+        OverflowError: The UTC conversion crosses the supported date range.
     """
     # Missing or malformed times cannot contribute to the identity.
     if not isinstance(timestamp, str):
@@ -105,10 +108,10 @@ def capture_time(timestamp: object) -> str | None:
     if instant.tzinfo:
         instant = instant.astimezone(timezone.utc)
     normalized = instant.isoformat()
-    fraction = SECOND_FRACTION.match(timestamp)
+    fraction = fraction_pattern.match(timestamp)
     if not fraction:
         return normalized
-    extra_digits = fraction.group(1)[MICROSECOND_DIGITS:].rstrip("0")
+    extra_digits = fraction.group(1)[microsecond_digits:].rstrip("0")
     if not extra_digits:
         return normalized
 

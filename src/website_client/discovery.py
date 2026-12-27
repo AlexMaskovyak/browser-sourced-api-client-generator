@@ -336,9 +336,7 @@ class Discovery:
             max_entries: Sanitized HAR entry limit from 1 through 10,000, default 1,000.
         """
         # Limit both the retained entries and the evidence indexed for later reconciliation.
-        valid_limit = isinstance(max_entries, int) and 1 <= max_entries <= MAX_CAPTURE_ENTRIES
-        if not valid_limit:
-            raise BrowserError("--max-entries must be between 1 and 10000.")
+        self._validate_entry_limit(max_entries)
         self.max_entries = max_entries
         self.entries = []
         self.exchange_ids: dict[RouteKey, set[str]] = {}
@@ -360,6 +358,18 @@ class Discovery:
         self.omitted = 0
         self.failures = 0
         self.capture_failures = 0
+
+    @staticmethod
+    def _validate_entry_limit(max_entries: int, *, maximum: int = MAX_CAPTURE_ENTRIES) -> None:
+        """Raise BrowserError if the capture size is not a positive integer within the limit.
+
+        Args:
+            max_entries: Requested number of retained entries.
+            maximum: Inclusive upper bound, default 10,000 entries.
+        """
+        valid_limit = isinstance(max_entries, int) and 1 <= max_entries <= maximum
+        if not valid_limit:
+            raise BrowserError(f"--max-entries must be between 1 and {maximum}.")
 
     def add(
         self,
@@ -432,7 +442,8 @@ class Discovery:
 
             is_rest_read = is_rest_exchange and method == "GET"
             successful = HTTPStatus.OK <= status < HTTPStatus.MULTIPLE_CHOICES
-            if is_rest_read and successful:
+            successful_rest_read = is_rest_read and successful
+            if successful_rest_read:
                 if binary_response:
                     base, path, path_params = route(request["url"], self.collection_ids)
                 elif "json" in response_mime:
@@ -531,7 +542,7 @@ class Discovery:
             )
             # Index only retained reads so a late collection can rewrite every matching entry.
             if is_rest_read:
-                self._track_read(endpoint_key, fingerprint, initial_path, status, binary_response, response_record_id)
+                self._track_read(endpoint_key, fingerprint, initial_path, successful, binary_response, response_record_id)
             if graphql and graphql["document"]:
                 self._approvals.observe(graphql, payload, body, status, base + path, request["url"], endpoint, safe_request)
             self._downloads.observe(graphql, payload, body, status, request["url"], method, response_mime, endpoint, response.get("headers", []))
@@ -630,7 +641,7 @@ class Discovery:
         endpoint: RouteKey,
         fingerprint: str,
         initial_path: str,
-        status: int,
+        successful: bool,
         binary_response: bool,
         response_record_id: str | None,
     ) -> None:
@@ -643,7 +654,7 @@ class Discovery:
             endpoint: Origin, current route, method and operation name.
             fingerprint: Value-free sample digest or saved exchange ID for this entry.
             initial_path: Path before applying identifiers learned from collections.
-            status: HTTP status, or zero for an incomplete response.
+            successful: Whether this request received a 2xx response.
             binary_response: Whether the response is a binary download.
             response_record_id: ID from a JSON object, or None if absent.
         """
@@ -651,7 +662,7 @@ class Discovery:
         entry_index = len(self.entries) - 1
         route_entries = self._route_entries.setdefault(endpoint, [])
         route_entries.append(_TrackedRead(entry_index, fingerprint))
-        if not 200 <= status < 300:
+        if not successful:
             return
 
         # A JSON detail response must confirm the final path segment.
@@ -705,6 +716,7 @@ class Discovery:
 
     def har_text(self) -> str:
         """Return sanitized HAR JSON after resolving routes, approval pairs and downloads in place."""
+        # Capture the resolved evidence before serializing the saved entries.
         self._resolve_routes()
         self._approvals.publish(self.documents, self.document_sources)
         self._downloads.publish()
@@ -831,10 +843,11 @@ class Discovery:
 
         Args:
             source: Capture source recorded in the report, such as browser or har.
-            sign_in_url: Browser starting URL saved for later interactive sign-in.
+            sign_in_url: Optional browser starting URL saved for later interactive sign-in, default None.
                 The observed requests supply the API endpoints.
-            endpoint_id_hex_characters: Number of hexadecimal characters in a generated endpoint ID.
+            endpoint_id_hex_characters: Number of hexadecimal characters in a generated endpoint ID, default 12.
         """
+        # Finalize routes before enumerating endpoints so both exports use identical paths.
         captured_har = self.har_text()
         ordered_routes = sorted(self.endpoints)
         endpoints = [self.endpoints[route_key] for route_key in ordered_routes]

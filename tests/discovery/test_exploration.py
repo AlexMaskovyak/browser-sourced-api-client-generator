@@ -154,10 +154,14 @@ def test_frontend_declarations_are_separate_from_observed_endpoints():
     assert "mutation Save" in discovery.files("browser")["operations.graphql"]
 
 
-def test_raised_script_limit_preserves_declarations_and_masked_fetch_hints() -> None:
-    """Apply the configured script budget equally to GraphQL declarations and unverified fetch calls."""
+def test_raised_script_limit_preserves_declarations_and_masked_fetch_hints(*, default_module_bytes: int = MAX_MODULE_BYTES) -> None:
+    """Apply the configured script budget equally to GraphQL declarations and unverified fetch calls.
+
+    Args:
+        default_module_bytes: Padding size in bytes, defaulting to the ordinary module limit.
+    """
     # Include a declaration after enough padding to exceed the default module limit.
-    script = " " * MAX_MODULE_BYTES + 'gql`query Orders { orders { id } }`; fetch("/api/orders")'
+    script = " " * default_module_bytes + 'gql`query Orders { orders { id } }`; fetch("/api/orders")'
     script_size = len(script.encode())
     connection = Mock()
     connection.call.return_value = {"body": script}
