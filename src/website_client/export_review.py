@@ -361,7 +361,9 @@ _OPERATION_METHODS = frozenset({"get", "put", "post", "delete", "options", "head
 def _resolved_component_references(
     document: dict[str, JSONValue], *, component_collections: dict[_Section, str] = _COMPONENT_COLLECTIONS
 ) -> dict[_Section, frozenset[str]]:
-    """Return reachable local pointers by expected Reference Object type.
+    """Return reachable local pointers by expected OpenAPI object type.
+
+    Each type maps to an empty set when no supported declaration is reachable.
 
     Args:
         document: Validated OpenAPI definition, possibly without reusable components.
@@ -405,7 +407,10 @@ def _named_declarations(prefix: str, collection: JSONValue) -> dict[str, dict[st
 
 
 def _component_schema_declarations(schemas: JSONValue) -> dict[str, dict[str, JSONValue]]:
-    """Index supported schema positions without following references.
+    """Map supported schema pointers to their object declarations without following references.
+
+    Boolean schemas map to empty objects because they terminate reference lookup.
+    Missing collections and collections without supported schemas produce an empty index.
 
     Args:
         schemas: Named component schemas, or null when absent. Boolean schemas
