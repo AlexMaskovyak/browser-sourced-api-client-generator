@@ -391,7 +391,8 @@ def test_exchange_counts_follow_effective_servers_for_published_operations(
     published_services = (service for service in manifest.services if service.confidence is Confidence.PUBLISHED)
     counts = {service.endpoint: service.observation_count for service in published_services}
     assert counts == hits, f"Expected evidence only at effective published servers, got {counts}"
-    entry_count = len(discovery.entries)
+    saved_har = json.loads(files["capture.har"])
+    entry_count = len(saved_har["log"]["entries"])
     assert entry_count == 3, "Evidence selection must preserve all requests in the HAR"
 
 
@@ -431,3 +432,45 @@ def test_referenced_path_server_is_inherited_unless_an_operation_overrides_it() 
     published_services = (service for service in manifest.services if service.confidence is Confidence.PUBLISHED)
     observed_exchanges = {service.endpoint: {exchange.id for exchange in service.exchanges or ()} for service in published_services}
     assert observed_exchanges == expected_exchanges, "The operation list must override the inherited path server for that method"
+
+
+@pytest.mark.parametrize("include_alternate", [False, True], ids=("one-published-base", "collapsed-published-bases"))
+def test_masked_server_prefix_cannot_prove_a_published_literal(include_alternate: bool) -> None:
+    """Keep the HAR even when masking erases the published server prefix.
+
+    Args:
+        include_alternate: Add a second literal top-level server that masks to the same endpoint.
+    """
+    origin = "https://example.test"
+    primary = f"{origin}/123"
+    alternate = f"{origin}/456"
+    published_servers = [{"url": primary}]
+    if include_alternate:
+        published_servers.append({"url": alternate})
+    effective_server = alternate if include_alternate else primary
+    operation = {"servers": [{"url": effective_server}], "responses": {"200": {"description": "OK"}}}
+    specification = {
+        "openapi": "3.1.0",
+        "info": {"title": "Inventory", "version": "1"},
+        "servers": published_servers,
+        "paths": {"/items": {"post": operation}},
+    }
+    discovery = Discovery()
+    for index, address in enumerate((primary, alternate)):
+        entry = _json_exchange(f"{address}/items", {"action": "read"})
+        entry["startedDateTime"] = f"2026-01-01T00:00:0{index}Z"
+        discovery.add(entry)
+
+    files = discovery.files("har")
+    files["openapi-published.json"] = json.dumps(specification)
+    manifest = capture_manifest(discovery, files)
+
+    published = (service for service in manifest.services if service.confidence is Confidence.PUBLISHED)
+    (service,) = published
+    assert service.observation_count == 0, "A masked prefix cannot prove either original server path"
+    har = files["capture.har"]
+    assert "/123/items" not in har, "The first server segment must remain masked in the HAR"
+    assert "/456/items" not in har, "The second server segment must remain masked in the HAR"
+    saved_har = json.loads(har)
+    entry_count = len(saved_har["log"]["entries"])
+    assert entry_count == 2, "The HAR must retain both requests"

@@ -37,6 +37,7 @@ class _ServerBinding(NamedTuple):
 
     endpoint: str
     address: _ServerAddress
+    prefix_is_visible: bool
 
 
 def locations(values: Iterable[str]) -> list[str]:
@@ -83,7 +84,8 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
             inferred = bool(spec.get("x-discovery-inferred"))
             source = Source.INFERRED if inferred else Source.DOWNLOADED
             canonical = json.dumps(spec, indent=2) + "\n"
-            sources = locations(discovery.definition_sources.get(("openapi", sha256(canonical)), ()))
+            definition_locations = discovery.definition_sources.get(("openapi", sha256(canonical)), ())
+            sources = locations(definition_locations)
         elif name.startswith("graphql-schema-"):
             kind, source = Kind.GRAPHQL_SCHEMA, Source.DOWNLOADED
             sources = locations(discovery.definition_sources.get((kind.value, sha256(graphql_schema(content))), ()))
@@ -109,7 +111,8 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
         artifacts[item.id] = item
         if kind is Kind.OPENAPI:
             # Keep publishing top-level servers. Apply narrower server overrides only to their evidence.
-            bases = sources or [""]
+            # Resolve relative servers against the original URL before redacting provenance.
+            bases = sorted(definition_locations) or [""]
             paths_by_endpoint = _declared_paths_by_endpoint(spec, bases)
             paths_by_artifact[item.id] = paths_by_endpoint
             for endpoint in paths_by_endpoint:
@@ -163,7 +166,9 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
 def _declared_paths_by_endpoint(
     spec: Mapping[str, Any], bases: Iterable[str], *, operation_methods: frozenset[str] = OPENAPI_METHODS
 ) -> dict[str, dict[str, set[str]]]:
-    """Return declared paths and methods for each resolvable top-level OpenAPI server.
+    """Return path/method indexes keyed by published endpoint, or empty if no server resolves.
+
+    Keep a published endpoint with an empty index when its literal prefix cannot be verified.
 
     Args:
         spec: Validated OpenAPI document with local references only.
@@ -178,6 +183,8 @@ def _declared_paths_by_endpoint(
     if not by_endpoint:
         return by_endpoint
 
+    # An observed placeholder cannot prove a specific literal in the published server prefix.
+    comparable_servers = tuple(binding for binding in defaults if binding.prefix_is_visible)
     paths = spec.get("paths", {})
     for path, item in paths.items():
         if not path.startswith("/"):
@@ -188,7 +195,7 @@ def _declared_paths_by_endpoint(
         for method in methods:
             operation = fields[method]
             overrides = operation.get("servers") or path_servers
-            eligible_servers = _eligible_servers(defaults, overrides, definition_locations)
+            eligible_servers = _eligible_servers(comparable_servers, overrides, definition_locations)
             for binding in eligible_servers:
                 path_methods = by_endpoint[binding.endpoint].setdefault(path, set())
                 path_methods.add(method)
@@ -241,7 +248,7 @@ def _eligible_servers(defaults: tuple[_ServerBinding, ...], overrides: list[dict
 
 
 def _server_bindings(servers: Iterable[Mapping[str, Any]], bases: tuple[str, ...]) -> tuple[_ServerBinding, ...]:
-    """Resolve server URLs without publishing addresses from operation or path overrides.
+    """Return unique resolved bindings in declaration order, or empty if none resolve.
 
     Args:
         servers: Server declarations from one OpenAPI level.
@@ -252,20 +259,35 @@ def _server_bindings(servers: Iterable[Mapping[str, Any]], bases: tuple[str, ...
         for base in bases:
             try:
                 url = urljoin(base, server["url"])
-                endpoint = observed_endpoint(url)
-                parsed = urlsplit(url)
-                clean_url = parsed._replace(query="", fragment="").geturl()
-                server_origin = origin(clean_url)
+                binding = _server_binding(url)
             except (BrowserError, KeyError, ValueError):
                 continue
-
-            # Compare the actual declared prefixes so different masked literals cannot look identical.
-            encoded_segments = parsed.path.rstrip("/").split("/")
-            segments = (unquote_to_bytes(segment) for segment in encoded_segments)
-            address = _ServerAddress(origin=server_origin, prefix=tuple(segments))
-            binding = _ServerBinding(endpoint=endpoint, address=address)
             bindings[binding] = None
     return tuple(bindings)
+
+
+def _server_binding(url: str, *, masked_segment_pattern: re.Pattern[str] = MASKED_PATH_SEGMENT) -> _ServerBinding:
+    """Return the exported endpoint and original origin and prefix used to compare ownership.
+
+    Invalid or unsupported URLs raise BrowserError or ValueError.
+
+    Args:
+        url: Absolute authored server URL, with any relative path already resolved.
+        masked_segment_pattern: Pattern for hidden path segments, default MASKED_PATH_SEGMENT.
+    """
+    endpoint = observed_endpoint(url)
+    parsed = urlsplit(url)
+    clean_url = parsed._replace(query="", fragment="").geturl()
+    server_origin = origin(clean_url)
+    encoded_segments = parsed.path.rstrip("/").split("/")
+    segments = (unquote_to_bytes(segment) for segment in encoded_segments)
+    address = _ServerAddress(origin=server_origin, prefix=tuple(segments))
+
+    # Preserve the last distinction that disappears when different literals get the same mask.
+    sanitized_prefix = urlsplit(endpoint).path.split("/")
+    masked_segments = (masked_segment_pattern.fullmatch(segment) is not None for segment in sanitized_prefix)
+    prefix_is_visible = not any(masked_segments)
+    return _ServerBinding(endpoint=endpoint, address=address, prefix_is_visible=prefix_is_visible)
 
 
 def _local_path_item(spec: Mapping[str, Any], reference: str) -> Mapping[str, Any] | None:
