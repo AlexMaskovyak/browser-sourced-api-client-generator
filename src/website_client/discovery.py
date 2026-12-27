@@ -8,8 +8,9 @@ import os
 import re
 from collections.abc import Iterator, Mapping
 from datetime import datetime, timezone
+from http import HTTPStatus
 from pathlib import Path
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NamedTuple, NotRequired, TypedDict
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 import yaml
@@ -23,7 +24,7 @@ from .graphql_approvals import AUTH_OPERATION, ApprovalCapture, approval_candida
 from .graphql_downloads import DownloadCapture
 from .operation_contracts import MAX_DOCUMENT_TOKENS, document_text
 from .operation_requests import sanitized_graphql_body
-from .source_evidence import RouteKey, Schema, combine_shapes, exchange_id, sample_fingerprint, unresolved_urls
+from .source_evidence import RouteKey, SampleStructure, Schema, ScriptReference, capture_time, combine_shapes, exchange_id, sample_fingerprint, unresolved_urls
 
 MAX_CAPTURE_BODY_BYTES = 1024 * 1024
 ENDPOINT_ID_HEX_CHARACTERS = 12
@@ -312,19 +313,36 @@ class _RouteSamples(TypedDict):
     responses: dict[str, _ResponseSample]
 
 
+class _ResponseShape(NamedTuple):
+    """Pair an inferred schema with its OpenAPI status and media type."""
+
+    status: str
+    media_type: str
+    schema: Schema
+
+
+class _TrackedRead(NamedTuple):
+    """Locate a retained HAR entry and its route-independent sample digest."""
+
+    index: int
+    fingerprint: str
+
+
 class Discovery:
     def __init__(self, max_entries: int = DEFAULT_MAX_ENTRIES) -> None:
         """Initialize an empty capture or raise BrowserError for an invalid entry limit.
 
         Args:
-            max_entries: Maximum number of sanitized HAR entries to retain.
+            max_entries: Sanitized HAR entry limit from 1 through 10,000, default 1,000.
         """
-        if not isinstance(max_entries, int) or not 1 <= max_entries <= MAX_CAPTURE_ENTRIES:
+        # Limit both the retained entries and the evidence indexed for later reconciliation.
+        valid_limit = isinstance(max_entries, int) and 1 <= max_entries <= MAX_CAPTURE_ENTRIES
+        if not valid_limit:
             raise BrowserError("--max-entries must be between 1 and 10000.")
         self.max_entries = max_entries
         self.entries = []
         self.exchange_ids: dict[RouteKey, set[str]] = {}
-        self.unresolved_urls: set[tuple[str, int, str]] = set()
+        self.unresolved_urls: set[ScriptReference] = set()
         self.endpoints = {}
         self.documents = {}
         self.definitions = {}
@@ -332,9 +350,11 @@ class Discovery:
         self.document_sources = {}
         self.document_declarations = {}
         self.graphql_endpoints = set()
+        # Creation alone cannot prove a collection. Keep unconfirmed digests separate.
         self.collection_ids = {}
+        self._pending_creations: dict[tuple[str, str], set[bytes]] = {}
         self._binary_by_candidate: dict[RouteKey, bool] = {}
-        self._route_entries: dict[RouteKey, list[tuple[int, str]]] = {}
+        self._route_entries: dict[RouteKey, list[_TrackedRead]] = {}
         self._approvals = ApprovalCapture()
         self._downloads = DownloadCapture()
         self.omitted = 0
@@ -357,21 +377,20 @@ class Discovery:
 
         Args:
             entry: Original browser or imported HAR exchange before redaction.
-            authentication_name: Pattern identifying authentication operations kept out of public evidence.
-            max_script_bytes: Maximum size of a script inspected for unresolved URLs.
-            max_http_version_characters: Maximum characters to inspect in an HTTP version field.
-            max_entry_duration_milliseconds: Maximum timing value retained in the exported HAR.
+            authentication_name: Pattern identifying authentication operations kept out of public evidence, default AUTH_OPERATION.
+            max_script_bytes: Nonnegative script inspection limit in bytes, default 1 MiB.
+            max_http_version_characters: HTTP version character cap, default 16.
+            max_entry_duration_milliseconds: Nonnegative duration cap in milliseconds, default 3,600,000.
         """
         if len(self.entries) >= self.max_entries:
             self.omitted += 1
             return
         try:
-            elapsed_milliseconds = float(entry.get("time", 0))
-            if not math.isfinite(elapsed_milliseconds):
-                raise ValueError()
-            nonnegative_duration = max(0, elapsed_milliseconds)
-            duration = min(nonnegative_duration, max_entry_duration_milliseconds)
+            # Validate timing before recording even a candidate endpoint or collection.
+            started_at = capture_time(entry.get("startedDateTime"))
+            duration = self._duration(entry, max_entry_duration_milliseconds)
 
+            # Classify the request before using response IDs as REST evidence.
             request, response = entry["request"], entry.get("response", {})
             base, path, path_params = route(request["url"])
             method = request["method"].upper()
@@ -402,10 +421,18 @@ class Discovery:
             initial_path = path
             collection_key = (base, path.rstrip("/") or "/")
             is_rest_exchange = not graphql and not graphql_unknown
-            if method == "POST" and status == 201 and is_rest_exchange and response_record_id is not None and collection_key in self.collection_ids:
+            # Promote creation digests only after an independent read proves the collection.
+            created_record = is_rest_exchange and method == "POST" and status == HTTPStatus.CREATED and response_record_id is not None
+            if created_record:
                 record_digest = hashlib.sha256(response_record_id.encode()).digest()
-                self.collection_ids[collection_key].add(record_digest)
-            if method == "GET" and 200 <= status < 300 and is_rest_exchange:
+                if collection_key in self.collection_ids:
+                    self.collection_ids[collection_key].add(record_digest)
+                else:
+                    self._pending_creations.setdefault(collection_key, set()).add(record_digest)
+
+            is_rest_read = is_rest_exchange and method == "GET"
+            successful = HTTPStatus.OK <= status < HTTPStatus.MULTIPLE_CHOICES
+            if is_rest_read and successful:
                 if binary_response:
                     base, path, path_params = route(request["url"], self.collection_ids)
                 elif "json" in response_mime:
@@ -413,9 +440,14 @@ class Discovery:
                         base, path, path_params = route(request["url"], self.collection_ids, response_record_id=response_record_id)
                     observed_ids = collection_record_ids(body)
                     if observed_ids:
-                        self.collection_ids.setdefault((base, path.rstrip("/") or "/"), set()).update(observed_ids)
+                        proven_key = (base, path.rstrip("/") or "/")
+                        known_ids = self.collection_ids.setdefault(proven_key, set())
+                        known_ids.update(observed_ids)
+                        known_ids.update(self._pending_creations.pop(proven_key, ()))
 
-            endpoint_key = (base, path, method, graphql["name"] if graphql else "")
+            # Group evidence by origin and operation even when two paths match.
+            operation_name = graphql["name"] if graphql else ""
+            endpoint_key = RouteKey(base, path, method, operation_name)
             endpoint = self.endpoints.setdefault(
                 endpoint_key,
                 {
@@ -433,26 +465,14 @@ class Discovery:
             )
             if post.get("text") and payload is None:
                 endpoint["requestBodyUnmodeled"] = True
+            # Count the raw structure before converting text and binary responses to OpenAPI types.
             request_shape = shape(payload)
             response_shape = shape(body)
-            sample_structure = (query_names, request_shape, status, response_mime, response_shape)
-            fingerprint = sample_fingerprint(entry, sample_structure)
-            observation_id = exchange_id(endpoint_key, fingerprint)
-            route_ids = self.exchange_ids.setdefault(endpoint_key, set())
-            route_ids.add(observation_id)
-            endpoint["observations"] = len(route_ids)
-
-            known_fields = set(endpoint["queryParameters"])
-            endpoint["queryParameters"] = sorted(known_fields.union(query_names))
-            if payload is not None and (not graphql or authorization_candidate):
-                previous_request = endpoint.get("requestSchema")
-                endpoint["requestSchema"] = combine_shapes(previous_request, request_shape)
-            if status:
-                if binary_response:
-                    response_shape = {"type": "string", "format": "binary"}
-                elif body is None and response_mime.startswith("text/"):
-                    response_shape = {"type": "string"}
-                self._add_response_shape(endpoint, str(status), response_mime, response_shape)
+            sample = SampleStructure(query_names, request_shape, status, response_mime, response_shape)
+            fingerprint = sample_fingerprint(entry, sample, started_at)
+            observation_id = self._record_exchange(endpoint_key, fingerprint)
+            include_body = payload is not None and (not graphql or authorization_candidate)
+            self._record_shapes(endpoint, sample, include_body, binary_response, body is None)
 
             if graphql and graphql["document"] and not authorization_candidate:
                 digest = hashlib.sha256(graphql["document"].encode()).hexdigest()
@@ -494,10 +514,8 @@ class Discovery:
             if body is not None:
                 safe_response["content"]["text"] = json.dumps(redact(body))
             safe_response["content"]["size"] = len(safe_response["content"].get("text", "").encode())
-            try:
-                started = datetime.fromisoformat(entry["startedDateTime"]).isoformat()
-            except Exception:
-                started = datetime.now(timezone.utc).isoformat()
+            # Supply the mandatory HAR time only after computing the observation identity.
+            started = started_at or datetime.now(timezone.utc).isoformat()
             self.entries.append(
                 {
                     "_exchangeId": observation_id,
@@ -511,13 +529,17 @@ class Discovery:
                     "_sanitized": True,
                 }
             )
-            if method == "GET" and is_rest_exchange:
+            # Index only retained reads so a late collection can rewrite every matching entry.
+            if is_rest_read:
                 self._track_read(endpoint_key, fingerprint, initial_path, status, binary_response, response_record_id)
             if graphql and graphql["document"]:
                 self._approvals.observe(graphql, payload, body, status, base + path, request["url"], endpoint, safe_request)
             self._downloads.observe(graphql, payload, body, status, request["url"], method, response_mime, endpoint, response.get("headers", []))
-            if 200 <= status < 300:
-                if "javascript" in response_mime and isinstance(raw, str) and len(raw.encode()) <= max_script_bytes:
+            # Script hints do not count as observed operations.
+            if successful:
+                readable_script = "javascript" in response_mime and isinstance(raw, str)
+                within_budget = readable_script and len(raw.encode()) <= max_script_bytes
+                if within_budget:
                     script_location = base + path
                     references = unresolved_urls(raw, script_location)
                     self.unresolved_urls.update(references)
@@ -526,23 +548,82 @@ class Discovery:
             self.omitted += 1
 
     @staticmethod
-    def _add_response_shape(endpoint: _RouteSamples, status: str, media_type: str, schema: Schema) -> None:
+    def _duration(entry: Mapping[str, Any], limit_ms: int) -> float:
+        """Clamp a HAR duration to zero through the supplied limit or reject nonfinite values.
+
+        Args:
+            entry: Exchange with an optional numeric time in milliseconds, default zero.
+            limit_ms: Nonnegative upper bound in milliseconds.
+        """
+        # Reject nonfinite values before clamping so they never enter JSON.
+        elapsed_ms = float(entry.get("time", 0))
+        if not math.isfinite(elapsed_ms):
+            raise ValueError("Invalid HAR duration")
+        nonnegative_ms = max(0, elapsed_ms)
+        return min(nonnegative_ms, limit_ms)
+
+    def _record_exchange(self, route_key: RouteKey, fingerprint: str) -> str:
+        """Update the route count and return the stable ID to save in the HAR.
+
+        Args:
+            route_key: Registered endpoint for this sample.
+            fingerprint: Value-free digest or saved identity from a sanitized HAR.
+        """
+        # Repeated copies share a count but still need an ID on every HAR entry.
+        observation_id = exchange_id(route_key, fingerprint)
+        route_ids = self.exchange_ids.setdefault(route_key, set())
+        route_ids.add(observation_id)
+        self.endpoints[route_key]["observations"] = len(route_ids)
+        return observation_id
+
+    def _record_shapes(self, endpoint: _RouteSamples, sample: SampleStructure, include_body: bool, binary: bool, missing_body: bool) -> None:
+        """Combine request fields and any observed response with earlier endpoint samples.
+
+        Args:
+            endpoint: Route evidence to update in place.
+            sample: Value-free request and response structure, with status zero for incomplete reads.
+            include_body: Whether the request has a modeled non-operation body.
+            binary: Whether to describe the response as a download.
+            missing_body: Whether the response lacked a parsed body.
+        """
+        # Keep all query names even for incomplete responses.
+        known_fields = set(endpoint["queryParameters"])
+        combined_fields = known_fields.union(sample.query_names)
+        endpoint["queryParameters"] = sorted(combined_fields)
+        if include_body:
+            previous_request = endpoint.get("requestSchema")
+            endpoint["requestSchema"] = combine_shapes(previous_request, sample.request_shape)
+
+        # Downloads and unparsed text have a known representation without inspecting their values.
+        if not sample.status:
+            return
+        schema = sample.response_shape
+        unparsed_text = missing_body and sample.media_type.startswith("text/")
+        if binary:
+            schema = {"type": "string", "format": "binary"}
+        elif unparsed_text:
+            schema = {"type": "string"}
+        response = _ResponseShape(str(sample.status), sample.media_type, schema)
+        self._add_response_shape(endpoint, response)
+
+    @staticmethod
+    def _add_response_shape(endpoint: _RouteSamples, response: _ResponseShape) -> None:
         """Merge a response shape into the matching status and media type without dropping alternatives.
 
         Args:
             endpoint: Route observations to update in place.
-            status: HTTP status as an OpenAPI response key.
-            media_type: Normalized response content type.
-            schema: Inferred response shape for the current sample.
+            response: Status, normalized media type and inferred schema to retain.
         """
+        # Keep distinct media types separate even for the same status.
+        status = response.status
         responses = endpoint["responses"]
         if status not in responses:
             responses[status] = {"description": "Observed response; inferred from samples.", "content": {}}
 
         content = responses[status]["content"]
-        media = content.setdefault(media_type, {})
+        media = content.setdefault(response.media_type, {})
         previous_schema = media.get("schema")
-        media["schema"] = combine_shapes(previous_schema, schema)
+        media["schema"] = combine_shapes(previous_schema, response.schema)
 
     def _track_read(
         self,
@@ -566,16 +647,18 @@ class Discovery:
             binary_response: Whether the response is a binary download.
             response_record_id: ID from a JSON object, or None if absent.
         """
+        # Failed reads must follow a successful read when its route is masked.
         entry_index = len(self.entries) - 1
         route_entries = self._route_entries.setdefault(endpoint, [])
-        route_entries.append((entry_index, fingerprint))
+        route_entries.append(_TrackedRead(entry_index, fingerprint))
         if not 200 <= status < 300:
             return
 
-        if not binary_response and response_record_id != _last_path_segment(initial_path):
+        # A JSON detail response must confirm the final path segment.
+        unmatched_detail = not binary_response and response_record_id != _last_path_segment(initial_path)
+        if unmatched_detail:
             return
-        origin_url, _, method, operation_name = endpoint
-        candidate = (origin_url, initial_path, method, operation_name)
+        candidate = endpoint._replace(path=initial_path)
         previously_binary = self._binary_by_candidate.get(candidate, False)
         self._binary_by_candidate[candidate] = previously_binary or binary_response
 
@@ -645,17 +728,19 @@ class Discovery:
 
     def _resolve_routes(self) -> None:
         """Recheck saved reads against collection IDs and rewrite only newly proven routes."""
+        # Ignore candidates already rewritten by an earlier export.
         pending_routes = (route_key for route_key in self._binary_by_candidate if route_key in self._route_entries)
         for original_route in pending_routes:
             has_binary_response = self._binary_by_candidate[original_route]
-            origin_url, path, method, operation_name = original_route
+            path = original_route.path
             record_id = None if has_binary_response else _last_path_segment(path)
-            observed_url = origin_url + path
+            observed_url = original_route.origin + path
             _, template, parameters = route(observed_url, self.collection_ids, record_id)
             if template == path:
                 continue
 
-            resolved_route = (origin_url, template, method, operation_name)
+            # Move both the saved entries and their inferred shapes together.
+            resolved_route = original_route._replace(path=template)
             self._rewrite_route_entries(original_route, resolved_route)
             self._merge_route_samples(original_route, resolved_route, parameters)
 
@@ -666,18 +751,20 @@ class Discovery:
             original_route: Indexed route whose entries still contain a record identifier.
             resolved_route: Same request with a parameterized path.
         """
-        _, template, _, _ = resolved_route
-        encoded_path = quote(template, safe="/%-._~")
+        # Encode the route once for every matching entry.
+        encoded_path = quote(resolved_route.path, safe="/%-._~")
         resolved_ids = self.exchange_ids.setdefault(resolved_route, set())
         saved_entries = self._route_entries.pop(original_route)
-        for entry_index, fingerprint in saved_entries:
-            entry = self.entries[entry_index]
+        for read in saved_entries:
+            # Preserve the sanitized query while replacing the concrete path.
+            entry = self.entries[read.index]
             request = entry["request"]
             address = urlsplit(request["url"])
             masked_address = address._replace(path=encoded_path)
             request["url"] = masked_address.geturl()
 
-            observation_id = exchange_id(resolved_route, fingerprint)
+            # Deduplicate again under the proven route.
+            observation_id = exchange_id(resolved_route, read.fingerprint)
             entry["_exchangeId"] = observation_id
             resolved_ids.add(observation_id)
         self.exchange_ids.pop(original_route)
@@ -690,17 +777,18 @@ class Discovery:
             resolved_route: Parameterized route with the updated exchange IDs.
             parameters: Path parameter names in route order.
         """
-        _, template, _, _ = resolved_route
+        # Reuse the original endpoint when no other sample has established the template.
         original = self.endpoints.pop(original_route)
-        original.update(path=template, pathParameters=parameters)
+        original.update(path=resolved_route.path, pathParameters=parameters)
         target = self.endpoints.setdefault(resolved_route, original)
         target["observations"] = len(self.exchange_ids[resolved_route])
         if target is original:
             return
 
+        # Fold earlier samples into the existing template without replacing alternatives.
         self._merge_request_samples(target, original)
-        for status, media_type, schema in self._response_shapes(original):
-            self._add_response_shape(target, status, media_type, schema)
+        for response in self._response_shapes(original):
+            self._add_response_shape(target, response)
 
     @staticmethod
     def _merge_request_samples(target: _RouteSamples, original: _RouteSamples) -> None:
@@ -710,6 +798,7 @@ class Discovery:
             target: Observations for the parameterized route to update.
             original: Earlier observations for the concrete path.
         """
+        # Keep query names independent of request body support.
         known_fields = set(target["queryParameters"])
         combined_fields = known_fields.union(original["queryParameters"])
         target["queryParameters"] = sorted(combined_fields)
@@ -720,19 +809,23 @@ class Discovery:
             target["requestSchema"] = combine_shapes(previous_request, original["requestSchema"])
 
     @staticmethod
-    def _response_shapes(endpoint: _RouteSamples) -> Iterator[tuple[str, str, Schema]]:
+    def _response_shapes(endpoint: _RouteSamples) -> Iterator[_ResponseShape]:
         """Yield each response schema with its HTTP status and media type, skipping incomplete reads.
 
         Args:
             endpoint: Samples for a path that now belongs to a shared template.
         """
-        for status, response in endpoint["responses"].items():
-            for media_type, media in response["content"].items():
-                yield status, media_type, media["schema"]
+        # Traverse the OpenAPI hierarchy once, without copying the schemas.
+        responses = endpoint["responses"].items()
+        for status, response in responses:
+            media_types = response["content"].items()
+            for media_type, media in media_types:
+                yield _ResponseShape(status, media_type, media["schema"])
 
     def files(self, source: str, *, sign_in_url: str | None = None, endpoint_id_hex_characters: int = ENDPOINT_ID_HEX_CHARACTERS) -> dict[str, str]:
         """Assemble sanitized HAR, inferred REST schemas, real definitions and coverage reporting.
 
+        Resolve late collection evidence in place before building the report.
         Keep GraphQL documents individually and combine them only when named definitions
         do not conflict. Inferred shapes describe the traffic observed during capture.
 
@@ -794,9 +887,10 @@ class Discovery:
                     combined[key] = definition
             if not conflicts:
                 files["operations.graphql"] = print_ast(DocumentNode(definitions=tuple(combined.values()))) + "\n"
+        # Report script hints separately from confirmed traffic.
         observation_counts = (endpoint["observations"] for endpoint in endpoints)
         ordered_references = sorted(self.unresolved_urls)
-        script_references = [{"source": location, "offset": offset, "pattern": pattern} for location, offset, pattern in ordered_references]
+        script_references = [reference._asdict() for reference in ordered_references]
         files["discovery.json"] = (
             json.dumps(
                 {

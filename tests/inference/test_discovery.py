@@ -3,6 +3,8 @@
 import base64
 import json
 import os
+from dataclasses import dataclass
+from itertools import permutations
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +15,8 @@ from website_client.browser import BrowserError
 from website_client.cli import main
 from website_client.definitions import graphql_schema, openapi_document
 from website_client.discovery import Discovery, import_har, publish
+from website_client.discovery_manifest import merge_manifests
+from website_client.manifest_capture import capture_manifest
 
 
 @pytest.fixture
@@ -416,37 +420,54 @@ def test_flags_an_unsupported_request_body_and_omits_its_value() -> None:
 
 def test_repeated_samples_keep_unique_counts_and_stable_response_shapes() -> None:
     """A timed copy counts once while a second request preserves its different shape."""
+    # A copy and a second read share a timestamp but differ in structure.
     total_read = synthetic_exchange(response={"total": 1})
     total_read.update(startedDateTime="2026-02-01T00:00:00Z", _requestId="one")
     currency_read = synthetic_exchange(response={"currency": "USD"})
     currency_read.update(startedDateTime=total_read["startedDateTime"], _requestId="two")
 
-    _, original = _discover_entries(total_read, total_read, currency_read)
-    _, reordered = _discover_entries(currency_read, total_read, total_read)
+    # Change arrival order without changing the inputs.
+    original = _discover_entries(total_read, total_read, currency_read)
+    reordered = _discover_entries(currency_read, total_read, total_read)
 
-    for files in (original, reordered):
+    # Counts and inferred fields must agree across both captures.
+    for files in (original.files, reordered.files):
         report = json.loads(files["discovery.json"])
         (endpoint,) = report["endpoints"]
         assert report["observations"] == 2, f"Expected two distinct reads in the report, got {report['observations']}"
         assert endpoint["observations"] == 2, f"Expected two reads for the route, got {endpoint['observations']}"
 
-    definition = original["openapi-inferred-0001.json"]
-    assert definition == reordered["openapi-inferred-0001.json"], "Reordering samples must preserve the inferred schema"
+    definition = original.definition
+    assert definition == reordered.definition, "Reordering samples must preserve the inferred schema"
     assert '"total"' in definition, "The first sample's total field must survive"
     assert '"currency"' in definition, "The second sample's currency field must survive"
 
 
-def _discover_entries(*entries: dict[str, Any]) -> tuple[Discovery, dict[str, str]]:
+@dataclass
+class _Capture:
+    """Pair finalized observations with their exported files."""
+
+    discovery: Discovery
+    files: dict[str, str]
+
+    @property
+    def definition(self) -> str:
+        """Return the first inferred OpenAPI document or fail if none was exported."""
+        return self.files["openapi-inferred-0001.json"]
+
+
+def _discover_entries(*entries: dict[str, Any]) -> _Capture:
     """Return finalized observations and exported file contents keyed by filename.
 
     Args:
         entries: Synthetic HAR entries to process in the supplied order.
     """
+    # Finalize once after the entire ordered stream has been seen.
     discovery = Discovery()
     for entry in entries:
         discovery.add(entry)
     files = discovery.files("har")
-    return discovery, files
+    return _Capture(discovery, files)
 
 
 def test_script_urls_remain_unresolved_without_copying_values(private_value: str) -> None:
@@ -455,13 +476,16 @@ def test_script_urls_remain_unresolved_without_copying_values(private_value: str
     Args:
         private_value: Synthetic value placed in the script and source query.
     """
+    # Put the marker in both the script location and the fetch argument.
     script_url = "https://example.test/app.js"
     entry = synthetic_exchange(f"{script_url}?key={private_value}")
     script = f'fetch("/api/{private_value}?token={private_value}"); fetch(dynamicUrl)'
     entry["response"]["content"] = {"mimeType": "application/javascript", "text": script}
 
-    _, files = _discover_entries(entry)
+    capture = _discover_entries(entry)
+    files = capture.files
 
+    # Only the observed script is traffic. Both calls remain unverified.
     report = json.loads(files["discovery.json"])
     references = report["unresolvedUrls"]
     patterns = [reference["pattern"] for reference in references]
@@ -470,7 +494,8 @@ def test_script_urls_remain_unresolved_without_copying_values(private_value: str
     assert private_value not in serialized_files, "Source text and query values must stay private"
     assert patterns == ["/api/{segment}", "{expression}"], f"Expected a masked path and an unresolved expression, got {patterns}"
     assert sources == {script_url}, f"Expected only the query-free script location, got {sources}"
-    assert len(report["endpoints"]) == 1, "Only the observed script request can count as traffic"
+    endpoint_count = len(report["endpoints"])
+    assert endpoint_count == 1, "Only the observed script request can count as traffic"
 
 
 def test_late_collection_and_sanitized_reimport_preserve_exchange_identity() -> None:
@@ -480,20 +505,23 @@ def test_late_collection_and_sanitized_reimport_preserve_exchange_identity() -> 
     detail.update(startedDateTime="2026-02-01T00:00:00Z", _requestId="first")
     other_detail = dict(detail, _requestId="second")
 
-    early, early_files = _discover_entries(collection, detail, other_detail)
-    late, late_files = _discover_entries(detail, other_detail, collection)
-
-    for discovery, files in ((early, early_files), (late, late_files)):
-        saved_har = json.loads(files["capture.har"])
+    # Finalize each order before replaying its sanitized HAR.
+    early = _discover_entries(collection, detail, other_detail)
+    late = _discover_entries(detail, other_detail, collection)
+    for capture in (early, late):
+        saved_har = json.loads(capture.files["capture.har"])
         entries = saved_har["log"]["entries"]
-        replay, _ = _discover_entries(*entries)
         saved_ids = {entry["_exchangeId"] for entry in entries}
-        assert replay.exchange_ids == discovery.exchange_ids, "Reimport must retain the original exchange identities"
-        assert len(saved_ids) == 3, f"Expected three distinct exchanges despite identical detail timestamps, got {len(saved_ids)}"
+        distinct_count = len(saved_ids)
 
-    definition = "openapi-inferred-0001.json"
-    assert early_files[definition] == late_files[definition], "A late collection must yield the same route template"
-    assert early.exchange_ids == late.exchange_ids, "A late collection must preserve exchange IDs by route"
+        # Verify the original IDs independently of the replay.
+        assert distinct_count == 3, f"Expected three distinct exchanges despite identical detail timestamps, got {distinct_count}"
+        replay = _discover_entries(*entries)
+        assert replay.discovery.exchange_ids == capture.discovery.exchange_ids, "Reimport must retain the original exchange identities"
+
+    # Collection order must not change either exported representation.
+    assert early.definition == late.definition, "A late collection must yield the same route template"
+    assert early.discovery.exchange_ids == late.discovery.exchange_ids, "A late collection must preserve exchange IDs by route"
 
 
 def test_invalid_duration_cannot_create_an_observation() -> None:
@@ -520,22 +548,105 @@ def test_failed_reads_share_proven_template_in_both_capture_orders() -> None:
     failure = synthetic_exchange(f"{collection_url}/abc", response={})
     failure["response"]["status"] = 404
 
-    early, early_files = _discover_entries(collection, first, failure, second)
-    late, late_files = _discover_entries(first, failure, second, collection)
+    # Vary when the collection proves the shared route.
+    early = _discover_entries(collection, first, failure, second)
+    late = _discover_entries(first, failure, second, collection)
 
-    for files in (early_files, late_files):
+    # Both successful and failed reads must be masked.
+    for files in (early.files, late.files):
         serialized_files = json.dumps(files)
         assert "/orders/abc" not in serialized_files, "The failed read must also hide the identified record"
         assert "/orders/def" not in serialized_files, "The second detail read must hide its identifier"
 
-    definition = "openapi-inferred-0001.json"
-    assert early_files[definition] == late_files[definition], "Collection order must preserve the inferred definition"
-    assert early.exchange_ids == late.exchange_ids, "Collection order must preserve exchange IDs by route"
+    assert early.definition == late.definition, "Collection order must preserve the inferred definition"
+    assert early.discovery.exchange_ids == late.discovery.exchange_ids, "Collection order must preserve exchange IDs by route"
     detail_path = "/orders/{id_2}"
     detail_route = (origin, detail_path, "GET", "")
-    detail_ids = early.exchange_ids.get(detail_route, set())
-    assert len(detail_ids) == 2, f"Expected one success and one failure after deduplication, got {len(detail_ids)} IDs"
-    specification = json.loads(early_files[definition])
+    detail_ids = early.discovery.exchange_ids.get(detail_route, set())
+    detail_count = len(detail_ids)
+    assert detail_count == 2, f"Expected one success and one failure after deduplication, got {detail_count} IDs"
+    specification = json.loads(early.definition)
     detail_operation = specification["paths"][detail_path]["get"]
     statuses = set(detail_operation["responses"])
     assert statuses == {"200", "404"}, f"Expected both status codes on the shared detail route, got {statuses}"
+
+
+def test_fractional_capture_times_distinguish_reads_across_time_zones() -> None:
+    """Count distinct submicrosecond instants once each, including an offset copy."""
+    # Only the final fractional digit distinguishes the two original reads.
+    first = synthetic_exchange()
+    first["startedDateTime"] = "2026-02-01T00:00:00.1234561Z"
+    second = dict(first, startedDateTime="2026-02-01T00:00:00.1234562Z")
+    copy = dict(first, startedDateTime="2026-02-01T01:00:00.12345610+01:00")
+
+    # Compare the saved identities directly so a collision cannot hide a duplicate.
+    capture = _discover_entries(first, second, copy)
+    identities = (entry["_exchangeId"] for entry in capture.discovery.entries)
+    first_id, second_id, copy_id = identities
+
+    assert first_id != second_id, "Distinct fractional seconds must produce separate exchanges"
+    assert first_id == copy_id, "Equivalent offsets and trailing zeros must preserve the exchange"
+
+
+def test_utc_underflow_rejects_the_read_before_discovery_changes() -> None:
+    """Reject a timestamp before UTC year one without recording even collection evidence."""
+    # This local time is representable until the offset is applied.
+    entry = synthetic_exchange(response={"items": [{"id": "example"}]})
+    entry["startedDateTime"] = "0001-01-01T00:00:00+01:00"
+    discovery = Discovery()
+
+    discovery.add(entry)
+
+    # No later request can use evidence from the rejected read.
+    assert discovery.omitted == 1, "A UTC underflow must count as one omission"
+    assert not discovery.entries, "The rejected read must leave no HAR entry"
+    assert not discovery.endpoints, "The rejected read must leave no endpoint"
+    assert not discovery.definitions, "The rejected read must leave no definition"
+    assert not discovery.collection_ids, "The rejected read must leave no collection IDs"
+    assert not discovery.exchange_ids, "The rejected read must leave no exchange identity"
+
+    # A later valid read still gets the first slot.
+    discovery.add(synthetic_exchange())
+    retained_count = len(discovery.entries)
+    assert retained_count == 1, "A valid read after underflow must still be retained"
+
+
+def test_utc_underflow_cannot_register_a_graphql_endpoint() -> None:
+    """Reject an out-of-range timestamp before observing a GraphQL operation."""
+    entry = synthetic_exchange(payload={"query": "query Read { items { id } }"})
+    entry["startedDateTime"] = "0001-01-01T00:00:00+01:00"
+    discovery = Discovery()
+
+    discovery.add(entry)
+
+    # Operation discovery runs earlier than REST endpoint creation.
+    assert discovery.omitted == 1, "The invalid GraphQL exchange must be omitted"
+    assert not discovery.graphql_endpoints, "A rejected request cannot establish a GraphQL endpoint"
+    assert not discovery.documents, "A rejected query cannot supply a document"
+
+
+def test_created_detail_is_masked_only_with_collection_evidence_in_either_order() -> None:
+    """Hide created IDs even when the collection arrives last without assuming every POST creates a collection."""
+    # The collection proves the route but does not contain the new record yet.
+    url = "https://example.test/orders"
+    collection = synthetic_exchange(url, response={"items": [{"id": "other"}]})
+    creation = synthetic_exchange(url, response={"id": "created-record"})
+    creation["request"]["method"] = "POST"
+    creation["response"]["status"] = 201
+    detail = synthetic_exchange(f"{url}/created-record", response={"id": "created-record"})
+
+    # The control has matching IDs but no independent collection read.
+    orders = permutations((collection, creation, detail))
+    captures = [_discover_entries(*order) for order in orders]
+    unproven = _discover_entries(creation, detail)
+    manifests = (capture_manifest(capture.discovery, capture.files) for capture in captures)
+    merged = merge_manifests(tuple(manifests))
+
+    # Check the saved evidence as well as the route used for merging.
+    for capture in captures:
+        serialized = json.dumps(capture.files)
+        assert "created-record" not in serialized, "A confirmed detail path must never expose the created ID"
+    (service,) = merged.services
+    assert service.observation_count == 3, "All six orders must agree on the same three exchanges"
+    assert not unproven.discovery.collection_ids, "Creation alone must not establish a collection"
+    assert "/orders/created-record" in unproven.definition, "Without collection evidence a public route must stay literal"
