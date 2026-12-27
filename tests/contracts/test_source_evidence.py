@@ -1,9 +1,14 @@
 """Check exchange counts and HAR references through discovery and manifest merge."""
 
+import json
+from typing import Any
+
+import pytest
+
 from website_client.discovery import Discovery
 from website_client.discovery_manifest import merge_manifests
 from website_client.discovery_manifest.records import Kind, Manifest
-from website_client.manifest_capture import capture_manifest
+from website_client.manifest_capture import capture_manifest, captured_website
 
 
 def test_reordered_copies_keep_both_sources_for_each_distinct_capture_time() -> None:
@@ -135,3 +140,115 @@ def test_reversing_merge_preserves_sorted_exchange_inventory() -> None:
     source_counts = (len(exchange.source_artifacts) for exchange in forward.exchanges)
     observed_counts = sorted(source_counts)
     assert observed_counts == [1, 1, 2], f"Only the overlapping read should have two sources, got {observed_counts}"
+
+
+def test_default_port_copies_merge_but_nondefault_port_stays_separate() -> None:
+    """Default HTTPS spellings share a definition and exchange; other ports remain distinct."""
+    plain = _capture_reads("plain.har", "https://api.example.test", (1,))
+    explicit = _capture_reads("default.har", "https://api.example.test:443", (1,))
+    alternate = _capture_reads("alternate.har", "https://api.example.test:8443", (1,))
+
+    merged = merge_manifests((plain, explicit, alternate))
+
+    # Compare both counts and source attribution across the two actual services.
+    by_endpoint = {service.endpoint: service for service in merged.services}
+    primary = by_endpoint["https://api.example.test/"]
+    secondary = by_endpoint["https://api.example.test:8443/"]
+    assert len(by_endpoint) == 2, "The nondefault port must remain a separate service"
+    assert primary.observation_count == 1, "The explicit default port must count as the same exchange"
+    assert secondary.observation_count == 1, "The other port must retain its independent exchange"
+    assert primary.exchanges and secondary.exchanges, "Both services must retain HAR provenance"
+    (primary_exchange,) = primary.exchanges
+    (secondary_exchange,) = secondary.exchanges
+    expected_sources = _har_ids(plain) | _har_ids(explicit)
+    assert set(primary_exchange.source_artifacts) == expected_sources, "The shared exchange needs both source files"
+    assert set(secondary_exchange.source_artifacts) == _har_ids(alternate), "The nondefault exchange must reference only its own HAR"
+
+
+@pytest.mark.parametrize("referenced", (False, True), ids=("inline-path", "referenced-path"))
+def test_concrete_rest_and_unmodeled_graphql_at_one_path_keep_separate_evidence(referenced: bool) -> None:
+    """Count matching exchanges in either arrival order without granting website eligibility.
+
+    Args:
+        referenced: Use a bundled Path Item reference instead of an inline operation.
+    """
+    url = "https://example.test/api/items/abc"
+    rest = _json_exchange(url, {"action": "read"})
+    graphql = _json_exchange(url, {"query": "{ me { id } }"})
+    nested = _json_exchange(f"{url}/extra", {"action": "read"})
+    other_origin = _json_exchange("https://other.example.test/api/items/abc", {"action": "read"})
+    wrong_method = _json_exchange(url, {"action": "read"}, method="GET")
+    item_parameter = {"name": "item_id", "in": "path", "required": True, "schema": {"type": "string"}}
+    read_item = {"parameters": [item_parameter], "responses": {"200": {"description": "OK"}}}
+    declared_path = "/items/{item_id}"
+    path_item = {"post": read_item}
+    extension = {"post": {"responses": {"200": {"description": "OK"}}}}
+    paths = {declared_path: path_item, "x-preview": extension}
+    extension_lookalike = _json_exchange("https://example.test/apix-preview", {"action": "read"})
+    specification: dict[str, Any] = {
+        "openapi": "3.1.0",
+        "info": {"title": "Test", "version": "1"},
+        "servers": [{"url": "https://example.test/api"}],
+        "paths": paths,
+    }
+
+    if referenced:
+        specification["components"] = {"pathItems": {"ReadItem": path_item}}
+        paths[declared_path] = {"$ref": "#/components/pathItems/ReadItem"}
+
+    for candidates in ((rest, graphql), (graphql, rest)):
+        discovery = Discovery()
+        for entry in (*candidates, nested, other_origin, wrong_method, extension_lookalike):
+            discovery.add(entry)
+        files = discovery.files("browser", sign_in_url="https://example.test/home")
+        files["openapi-published.json"] = json.dumps(specification)
+        manifest = capture_manifest(discovery, files)
+
+        # Inspect the published service and the exact GraphQL endpoint.
+        by_endpoint = {service.endpoint: service for service in manifest.services}
+        rest_service = by_endpoint["https://example.test/api"]
+        graphql_service = by_endpoint[url]
+        assert rest_service.observation_count == 1, "Only the concrete POST on the declared origin and segment should count"
+        assert graphql_service.observation_count == 1, "Unmodeled GraphQL on the exact route should count once"
+        assert rest_service.exchanges and graphql_service.exchanges, "Both matching exchanges must retain their IDs"
+        rest_index = candidates.index(rest)
+        graphql_index = candidates.index(graphql)
+        rest_id = discovery.entries[rest_index]["_exchangeId"]
+        graphql_id = discovery.entries[graphql_index]["_exchangeId"]
+        (rest_evidence,) = rest_service.exchanges
+        (graphql_evidence,) = graphql_service.exchanges
+        assert rest_evidence.id == rest_id, "The REST inventory must select the matching POST"
+        assert graphql_evidence.id == graphql_id, "The GraphQL inventory must select the unmodeled query"
+        rest_website = captured_website(manifest, rest_service, openapi_paths=paths)
+        graphql_website = captured_website(manifest, graphql_service)
+        assert rest_website is None, "A template evidence match must not grant REST website eligibility"
+        assert graphql_website is None, "Unmodeled traffic must not grant GraphQL website eligibility"
+
+
+def _json_exchange(url: str, payload: dict[str, str], *, method: str = "POST") -> dict[str, object]:
+    """Return a synthetic successful JSON exchange.
+
+    Args:
+        url: HTTPS request address.
+        payload: Synthetic JSON fields for the request.
+        method: HTTP method, default POST.
+    """
+    return {
+        "request": {"url": url, "method": method, "postData": {"text": json.dumps(payload)}},
+        "response": {"status": 200, "content": {"mimeType": "application/json", "text": "{}"}},
+    }
+
+
+def test_unmodeled_graphql_root_retains_evidence() -> None:
+    """A GraphQL request to an address without a path belongs to the canonical root service."""
+    discovery = Discovery()
+    discovery.add(_json_exchange("https://example.test:443", {"query": "{ me { id } }"}))
+
+    files = discovery.files("browser", sign_in_url="https://example.test/home")
+    manifest = capture_manifest(discovery, files)
+
+    (service,) = manifest.services
+    assert service.endpoint == "https://example.test/", "An empty URL path must become the canonical root"
+    assert service.observation_count == 1, "The unmodeled GraphQL exchange must count at the root"
+    website = captured_website(manifest, service)
+    assert website is None, "The observation must not make the website eligible"

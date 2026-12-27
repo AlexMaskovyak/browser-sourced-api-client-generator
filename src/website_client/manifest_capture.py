@@ -2,19 +2,22 @@
 
 import json
 import re
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import replace
 from itertools import chain
-from typing import TYPE_CHECKING
-from urllib.parse import urljoin, urlsplit
+from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote, urljoin, urlsplit
 
 from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
 from .discovery_manifest import observed_endpoint, sha256
 from .discovery_manifest.records import Artifact, Confidence, Exchange, Kind, Manifest, Protocol, Service, Source
+from .source_evidence import RouteKey
 
 if TYPE_CHECKING:
     from .discovery import Discovery
+
+PathTemplate = tuple[tuple[str, ...], ...]
 
 
 def locations(values: Iterable[str]) -> list[str]:
@@ -86,7 +89,7 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
             )
         artifacts[item.id] = item
         if kind is Kind.OPENAPI:
-            paths_by_artifact[item.id] = spec.get("paths", {})
+            paths_by_artifact[item.id] = _declared_path_methods(spec)
             # Published server URLs own the API address; relative URLs require
             # the observed specification location. Unresolved definitions stay
             # in the manifest for explicit binding instead of guessed endpoints.
@@ -142,6 +145,60 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
             )
     services = _attach_exchanges(discovery, artifacts.values(), targets.values(), paths_by_artifact)
     return Manifest.create(tuple(artifacts.values()), services)
+
+
+def _declared_path_methods(spec: Mapping[str, Any]) -> dict[str, set[str]]:
+    """Return method keys for declared paths, including bundled Path Items.
+
+    Args:
+        spec: Validated OpenAPI document with local references only.
+    """
+    paths = spec.get("paths", {})
+    return {path: _path_item_methods(spec, item) for path, item in paths.items() if path.startswith("/")}
+
+
+def _path_item_methods(spec: Mapping[str, Any], item: Mapping[str, Any]) -> set[str]:
+    """Collect method keys from a Path Item and its local reference chain.
+
+    Args:
+        spec: Document root used to resolve local JSON Pointers.
+        item: Path Item containing inline operations or a local reference.
+    """
+    # A repeated or unusable reference contributes no further methods.
+    visited = set()
+    methods = set(item)
+    while reference := item.get("$ref"):
+        if reference in visited:
+            break
+        visited.add(reference)
+        resolved = _local_path_item(spec, reference)
+        if resolved is None:
+            break
+        item = resolved
+        methods.update(item)
+    return methods
+
+
+def _local_path_item(spec: Mapping[str, Any], reference: str) -> Mapping[str, Any] | None:
+    """Read a bundled Path Item from local mappings, or return None if unresolved.
+
+    Args:
+        spec: Validated OpenAPI document root.
+        reference: Fragment JSON Pointer from a Path Item.
+    """
+    if not reference.startswith("#/"):
+        return None
+
+    # Decode the fragment before splitting the pointer, then unescape each token.
+    pointer = unquote(reference[2:])
+    tokens = pointer.split("/")
+    item = spec
+    for token in tokens:
+        key = token.replace("~1", "/").replace("~0", "~")
+        item = item.get(key)
+        if not isinstance(item, Mapping):
+            return None
+    return item
 
 
 def _attach_exchanges(
@@ -201,12 +258,114 @@ def _service_exchange_ids(discovery: "Discovery", service: Service, paths: Mappi
         paths: Declared REST methods by route, empty for GraphQL.
     """
     # Match the origin and protocol before combining route inventories.
-    endpoints = discovery.endpoints.items()
-    matching_routes = (route for route, endpoint in endpoints if observed_service(endpoint, service, paths))
-    ids_by_route = (discovery.exchange_ids.get(route, ()) for route in matching_routes)
+    matches = _evidence_matcher(service, paths)
+    observed_routes = discovery.exchange_ids.items()
+    ids_by_route = (ids for route, ids in observed_routes if matches(route))
     all_ids = chain.from_iterable(ids_by_route)
     unique_ids = set(all_ids)
     return sorted(unique_ids)
+
+
+def _evidence_matcher(
+    service: Service,
+    paths: Mapping[str, Collection[str]],
+) -> Callable[[RouteKey], bool]:
+    """Build a route matcher for counting retained exchanges without granting website eligibility.
+
+    Args:
+        service: Canonical service endpoint and protocol.
+        paths: Declared REST methods by path, empty for GraphQL.
+    """
+    service_url = urlsplit(service.endpoint)
+    service_origin = origin(service.endpoint)
+    service_path = service_url.path or "/"
+    patterns = _rest_evidence_paths(service_path, paths)
+
+    def matches(route: RouteKey) -> bool:
+        """Check whether a trusted discovery route supplies evidence for this service.
+
+        Args:
+            route: Canonical origin, sanitized path, HTTP method and optional GraphQL operation name.
+        """
+        # A matching path must never cross hosts or nondefault ports.
+        if origin(route.origin) != service_origin:
+            return False
+        is_graphql = bool(route.operation_name)
+        if service.protocol is Protocol.GRAPHQL:
+            return is_graphql and route.path == service_path
+        if is_graphql:
+            return False
+
+        # Match a declared method and its full path, including any server prefix.
+        method = route.method.lower()
+        segments = route.path.split("/")
+        candidates = patterns.get((method, len(segments)), ())
+        matching_paths = (_matches_template(segments, template) for template in candidates)
+        return any(matching_paths)
+
+    return matches
+
+
+def _rest_evidence_paths(base_path: str, paths: Mapping[str, Collection[str]]) -> dict[tuple[str, int], list[PathTemplate]]:
+    """Index declared templates by HTTP method and number of path segments.
+
+    Args:
+        base_path: Path component of the service endpoint.
+        paths: OpenAPI paths and their declared method keys.
+
+    Returns:
+        Templates whose segments contain the literal text around each placeholder.
+        A segment without placeholders has just one literal.
+    """
+    patterns: dict[tuple[str, int], list[PathTemplate]] = {}
+    prefix = base_path.rstrip("/")
+    for path, methods in paths.items():
+        # Split on real slashes so no parameter can absorb an extra segment.
+        full_path = prefix + path
+        segments = full_path.split("/")
+        segment_literals = (re.split(r"\{[^{}]+\}", segment) for segment in segments)
+        template = tuple(tuple(literals) for literals in segment_literals)
+        segment_count = len(template)
+        for method in methods:
+            patterns.setdefault((method, segment_count), []).append(template)
+    return patterns
+
+
+def _matches_template(segments: list[str], template: PathTemplate) -> bool:
+    """Return whether all corresponding segments match.
+
+    Args:
+        segments: Sanitized path split on slashes, with the same length as the template.
+        template: Literal pieces for each declared path segment.
+    """
+    pairs = zip(segments, template, strict=True)
+    matching_segments = (_matches_segment(segment, literals) for segment, literals in pairs)
+    return all(matching_segments)
+
+
+def _matches_segment(segment: str, literals: tuple[str, ...]) -> bool:
+    """Match literal boundaries and leave at least one character per placeholder.
+
+    Args:
+        segment: One sanitized path segment.
+        literals: Nonempty list of literal pieces between placeholders, including the prefix and suffix.
+    """
+    if len(literals) == 1:
+        return segment == literals[0]
+
+    # Find the interior literals from left to right without regex backtracking.
+    prefix, *interior, suffix = literals
+    has_boundaries = segment.startswith(prefix) and segment.endswith(suffix)
+    if not has_boundaries:
+        return False
+    position = len(prefix)
+    suffix_start = len(segment) - len(suffix)
+    for literal in interior:
+        match = segment.find(literal, position + 1, suffix_start)
+        if match < 0:
+            return False
+        position = match + len(literal)
+    return position < suffix_start
 
 
 def captured_website(manifest: Manifest, service: Service, *, openapi_paths: Mapping[str, Collection[str]] | tuple[()] = ()) -> str | None:
@@ -272,7 +431,7 @@ def observed_service(endpoint: object, service: Service, openapi_paths: Mapping[
     path_parameter = re.compile(r"\{[^/{}]+\}")
     captured_template = path_parameter.sub("{}", recorded_path)
     api_base_path = service_path.rstrip("/")
-    return any(
-        recorded_method in methods and path_parameter.sub("{}", api_base_path + declared_path) == captured_template
-        for declared_path, methods in openapi_paths.items()
-    )
+    # Extension keys are metadata, even when they resemble an operation.
+    declared_paths = ((path, methods) for path, methods in openapi_paths.items() if path.startswith("/"))
+    same_template = (path_parameter.sub("{}", api_base_path + path) == captured_template for path, methods in declared_paths if recorded_method in methods)
+    return any(same_template)

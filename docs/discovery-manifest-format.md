@@ -65,7 +65,9 @@ Use `service.observation_count` in Python or count the entries in the service’
 
 Each exchange has a lowercase SHA-256 identifier in `id`. Its `sourceArtifacts` list contains the distinct IDs of the HAR files that include the exchange. The discovery report shows the distinct count in `observations` and the number of stored entries in `harEntries`.
 
-Discovery compares the server, route template, method, operation name, query names, body shapes, status, media type, capture time and request ID. It compares times with offsets in UTC. File names, entry positions and sample values do not affect the ID. If the time and request ID cannot distinguish otherwise identical reads, they count once. On import, discovery keeps a correctly formatted `_exchangeId` from an entry marked `_sanitized` without verifying who supplied it.
+Discovery compares the server, route template, method, operation name, query names, body shapes, status, media type, capture time and request ID. An explicit HTTPS port of 443 is equivalent to an omitted port. Other ports remain separate. It compares times with offsets in UTC. File names, entry positions and sample values do not affect the ID. If the time and request ID cannot distinguish otherwise identical reads, they count once. On import, discovery keeps a correctly formatted `_exchangeId` from an entry marked `_sanitized` without verifying who supplied it.
+
+The exchange count includes retained GraphQL requests whose operations could not be described. For REST, concrete paths can count against declared path parameters on the same server and method. Neither match qualifies a website for interactive sign-in.
 
 Discovery keeps alternative request and response shapes without assuming that observed fields are required. If two equally preferred OpenAPI definitions conflict, the merge stops. The error identifies disputed required properties at matching locations in JSON or YAML definitions.
 

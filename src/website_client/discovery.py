@@ -20,11 +20,12 @@ from graphql.language.visitor import Visitor, visit
 
 from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
+from .discovery_manifest.wire_format import endpoint_url
 from .graphql_approvals import AUTH_OPERATION, ApprovalCapture, approval_candidate
 from .graphql_downloads import DownloadCapture
 from .operation_contracts import MAX_DOCUMENT_TOKENS, document_text
 from .operation_requests import sanitized_graphql_body
-from .source_evidence import RouteKey, SampleStructure, Schema, ScriptReference, capture_time, combine_shapes, exchange_id, sample_fingerprint, unresolved_urls
+from .source_evidence import RouteKey, SampleStructure, ScriptReference, ShapeVariants, capture_time, exchange_id, sample_fingerprint, unresolved_urls
 
 MAX_CAPTURE_BODY_BYTES = 1024 * 1024
 ENDPOINT_ID_HEX_CHARACTERS = 12
@@ -45,17 +46,47 @@ HEX_RECORD_ID = re.compile(r"[0-9a-f]{24}", re.IGNORECASE)
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f-]{27,}$", re.I)
 
 
-def route(url, collection_ids=None, response_record_id=None):
+class SanitizedRoute(NamedTuple):
+    """Describe an HTTPS request without query values or identified record IDs."""
+
+    origin: str
+    path: str
+    parameters: list[str]
+
+
+def route(
+    url: str,
+    collection_ids: Mapping[tuple[str, str], set[bytes]] | None = None,
+    response_record_id: str | None = None,
+    *,
+    authentication_path: re.Pattern[str] = AUTH,
+    hex_record_id: re.Pattern[str] = HEX_RECORD_ID,
+    uuid_pattern: re.Pattern[str] = UUID,
+    min_anonymized_characters: int = MIN_ANONYMIZED_SEGMENT_CHARACTERS,
+) -> SanitizedRoute:
     """Validate a nonauthentication URL and replace likely identifier segments with parameters.
 
-    Return its HTTPS base, sanitized path and parameter names without query values.
-    JSON details also require a matching terminal record ID from the same collection.
+    Return the canonical HTTPS origin, sanitized path and parameter names in path order.
+    Raise BrowserError for invalid HTTPS URLs or ValueError for authentication paths.
+
+    Args:
+        url: HTTPS request URL before redaction.
+        collection_ids: Record ID digests by origin and collection path, default None.
+        response_record_id: Optional JSON record ID, default None. When supplied, collection
+            matching also requires it to equal the final request path segment.
+        authentication_path: Pattern for excluded authentication paths, default AUTH.
+        hex_record_id: Pattern identifying hexadecimal record IDs, default HEX_RECORD_ID.
+        uuid_pattern: Pattern identifying UUIDs, default UUID.
+        min_anonymized_characters: Length at which any segment is masked, default 32 characters.
     """
     origin(url)
     parsed = urlsplit(url)
-    if AUTH.search(parsed.path):
+    if authentication_path.search(parsed.path):
         raise ValueError()
+    # Normalize explicit default ports while keeping other legacy route spellings.
     base = f"https://{parsed.netloc.lower()}"
+    if parsed.port == 443:
+        base = endpoint_url(base).rstrip("/")
     segments, parameters = [], []
     last_segment_index = parsed.path.rstrip("/").count("/")
     for index, raw in enumerate(parsed.path.split("/")):
@@ -69,9 +100,9 @@ def route(url, collection_ids=None, response_record_id=None):
             parameters.append(segment[1:-1])
         elif (
             segment.isdigit()
-            or UUID.match(segment)
-            or HEX_RECORD_ID.fullmatch(segment)
-            or len(segment) >= MIN_ANONYMIZED_SEGMENT_CHARACTERS
+            or uuid_pattern.match(segment)
+            or hex_record_id.fullmatch(segment)
+            or len(segment) >= min_anonymized_characters
             or "@" in segment
             or collection_record
         ):
@@ -80,7 +111,8 @@ def route(url, collection_ids=None, response_record_id=None):
             parameters.append(name)
         else:
             segments.append(quote(segment, safe="-._~"))
-    return base, "/".join(segments) or "/", parameters
+    path = "/".join(segments) or "/"
+    return SanitizedRoute(base, path, parameters)
 
 
 def collection_record_ids(body):
@@ -301,7 +333,7 @@ class _ResponseSample(TypedDict):
     """Response description and schema for each observed media type."""
 
     description: str
-    content: dict[str, dict[str, Schema]]
+    content: dict[str, ShapeVariants]
 
 
 class _RouteSamples(TypedDict):
@@ -309,16 +341,16 @@ class _RouteSamples(TypedDict):
 
     queryParameters: list[str]
     requestBodyUnmodeled: NotRequired[bool]
-    requestSchema: NotRequired[Schema]
+    requestSchema: NotRequired[ShapeVariants]
     responses: dict[str, _ResponseSample]
 
 
-class _ResponseShape(NamedTuple):
-    """Pair an inferred schema with its OpenAPI status and media type."""
+class _ResponseVariants(NamedTuple):
+    """Pair indexed response shapes with their OpenAPI status and media type."""
 
     status: str
     media_type: str
-    schema: Schema
+    variants: ShapeVariants
 
 
 class _TrackedRead(NamedTuple):
@@ -458,6 +490,9 @@ class Discovery:
 
             # Group evidence by origin and operation even when two paths match.
             operation_name = graphql["name"] if graphql else ""
+            if graphql_unknown:
+                # This name cannot collide with a GraphQL identifier or the empty REST key.
+                operation_name = "<unmodeled>"
             endpoint_key = RouteKey(base, path, method, operation_name)
             endpoint = self.endpoints.setdefault(
                 endpoint_key,
@@ -602,8 +637,10 @@ class Discovery:
         combined_fields = known_fields.union(sample.query_names)
         endpoint["queryParameters"] = sorted(combined_fields)
         if include_body:
-            previous_request = endpoint.get("requestSchema")
-            endpoint["requestSchema"] = combine_shapes(previous_request, sample.request_shape)
+            request_variants = endpoint.get("requestSchema")
+            if request_variants is None:
+                request_variants = endpoint["requestSchema"] = ShapeVariants()
+            request_variants.add(sample.request_shape)
 
         # Downloads and unparsed text have a known representation without inspecting their values.
         if not sample.status:
@@ -614,27 +651,29 @@ class Discovery:
             schema = {"type": "string", "format": "binary"}
         elif unparsed_text:
             schema = {"type": "string"}
-        response = _ResponseShape(str(sample.status), sample.media_type, schema)
-        self._add_response_shape(endpoint, response)
+        status = str(sample.status)
+        variants = self._response_bucket(endpoint, status, sample.media_type)
+        variants.add(schema)
 
     @staticmethod
-    def _add_response_shape(endpoint: _RouteSamples, response: _ResponseShape) -> None:
-        """Merge a response shape into the matching status and media type without dropping alternatives.
+    def _response_bucket(endpoint: _RouteSamples, status: str, media_type: str) -> ShapeVariants:
+        """Return the mutable shape index for a response, creating it when absent.
 
         Args:
             endpoint: Route observations to update in place.
-            response: Status, normalized media type and inferred schema to retain.
+            status: Completed HTTP status as an OpenAPI response key.
+            media_type: Normalized response media type.
         """
-        # Keep distinct media types separate even for the same status.
-        status = response.status
         responses = endpoint["responses"]
         if status not in responses:
             responses[status] = {"description": "Observed response; inferred from samples.", "content": {}}
 
+        # Keep separate indexes for media types within the same HTTP status.
         content = responses[status]["content"]
-        media = content.setdefault(response.media_type, {})
-        previous_schema = media.get("schema")
-        media["schema"] = combine_shapes(previous_schema, response.schema)
+        variants = content.get(media_type)
+        if variants is None:
+            variants = content[media_type] = ShapeVariants()
+        return variants
 
     def _track_read(
         self,
@@ -799,8 +838,10 @@ class Discovery:
 
         # Fold earlier samples into the existing template without replacing alternatives.
         self._merge_request_samples(target, original)
-        for response in self._response_shapes(original):
-            self._add_response_shape(target, response)
+        responses = self._response_variants(original)
+        for response in responses:
+            variants = self._response_bucket(target, response.status, response.media_type)
+            variants.merge(response.variants)
 
     @staticmethod
     def _merge_request_samples(target: _RouteSamples, original: _RouteSamples) -> None:
@@ -817,12 +858,16 @@ class Discovery:
         if original.get("requestBodyUnmodeled"):
             target["requestBodyUnmodeled"] = True
         if "requestSchema" in original:
-            previous_request = target.get("requestSchema")
-            target["requestSchema"] = combine_shapes(previous_request, original["requestSchema"])
+            original_variants = original["requestSchema"]
+            target_variants = target.get("requestSchema")
+            if target_variants is None:
+                target["requestSchema"] = original_variants
+            else:
+                target_variants.merge(original_variants)
 
     @staticmethod
-    def _response_shapes(endpoint: _RouteSamples) -> Iterator[_ResponseShape]:
-        """Yield each response schema with its HTTP status and media type, skipping incomplete reads.
+    def _response_variants(endpoint: _RouteSamples) -> Iterator[_ResponseVariants]:
+        """Yield each shape index with its HTTP status and media type, skipping incomplete reads.
 
         Args:
             endpoint: Samples for a path that now belongs to a shared template.
@@ -832,7 +877,7 @@ class Discovery:
         for status, response in responses:
             media_types = response["content"].items()
             for media_type, media in media_types:
-                yield _ResponseShape(status, media_type, media["schema"])
+                yield _ResponseVariants(status, media_type, media)
 
     def files(self, source: str, *, sign_in_url: str | None = None, endpoint_id_hex_characters: int = ENDPOINT_ID_HEX_CHARACTERS) -> dict[str, str]:
         """Assemble sanitized HAR, inferred REST schemas, real definitions and coverage reporting.
@@ -850,7 +895,8 @@ class Discovery:
         # Finalize routes before enumerating endpoints so both exports use identical paths.
         captured_har = self.har_text()
         ordered_routes = sorted(self.endpoints)
-        endpoints = [self.endpoints[route_key] for route_key in ordered_routes]
+        indexed_endpoints = (self.endpoints[route_key] for route_key in ordered_routes)
+        endpoints = [self._export_endpoint(endpoint) for endpoint in indexed_endpoints]
         groups = {}
         for endpoint in endpoints:
             if endpoint["graphql"] or endpoint.get("graphqlUnmodeled"):
@@ -933,6 +979,27 @@ class Discovery:
             + "\n"
         )
         return files
+
+    @staticmethod
+    def _export_endpoint(endpoint: Mapping[str, Any]) -> dict[str, Any]:
+        """Render indexed shapes as JSON-ready schemas without changing the indexes.
+
+        Args:
+            endpoint: Internal route with shape indexes and report metadata.
+        """
+        # The report and inferred contract use the same rendered schemas.
+        exported = dict(endpoint)
+        responses = {}
+        for status, response in endpoint["responses"].items():
+            media_types = response["content"].items()
+            schemas = {media_type: {"schema": variants.export()} for media_type, variants in media_types}
+            responses[status] = {"description": response["description"], "content": schemas}
+        exported["responses"] = responses
+
+        request_variants = endpoint.get("requestSchema")
+        if request_variants is not None:
+            exported["requestSchema"] = request_variants.export()
+        return exported
 
 
 def _last_path_segment(path: str) -> str:

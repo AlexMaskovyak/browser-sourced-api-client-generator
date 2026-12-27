@@ -2,9 +2,9 @@
 
 import json
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from datetime import datetime, timezone
-from itertools import chain, islice
+from itertools import islice
 from typing import Any, NamedTuple, TypeAlias
 
 from .discovery_manifest import sha256
@@ -178,35 +178,37 @@ def _masked_segment(segment: str) -> str:
     return "{segment}"
 
 
-def combine_shapes(previous: Schema | None, observed: Schema) -> Schema:
-    """Return a stable union of observed types without declaring sample fields required.
+class ShapeVariants:
+    """Index one shape per distinct retained sample in a request or response bucket."""
 
-    Args:
-        previous: Shape accumulated for this request or response, or None for the first sample.
-        observed: New bounded shape for the same operation and media type.
-    """
-    # Repeated observations do not introduce a union.
-    unchanged = previous is None or previous == observed
-    if unchanged:
-        return observed
+    def __init__(self) -> None:
+        """Start with an empty index."""
+        self._variants: dict[str, Schema] = {}
 
-    # Canonical order keeps inferred definitions stable across input permutations.
-    previous_shapes = _variants(previous)
-    observed_shapes = _variants(observed)
-    variants = chain(previous_shapes, observed_shapes)
-    by_structure = {json.dumps(variant, sort_keys=True): variant for variant in variants}
-    ordered_keys = sorted(by_structure)
-    return {"anyOf": [by_structure[key] for key in ordered_keys]}
+    def add(self, schema: Schema) -> None:
+        """Index one sample shape by its canonical JSON.
 
+        Args:
+            schema: Bounded inferred shape without request or response values.
+        """
+        key = json.dumps(schema, sort_keys=True)
+        self._variants.setdefault(key, schema)
 
-def _variants(schema: Schema) -> Iterator[Schema]:
-    """Yield each alternative once per occurrence, or the schema itself for a single shape.
+    def merge(self, other: "ShapeVariants") -> None:
+        """Combine two route buckets without reserializing any sample shapes.
 
-    Args:
-        schema: Inferred shape that may already combine multiple samples.
-    """
-    # Flatten earlier unions before deduplication.
-    if "anyOf" in schema:
-        yield from schema["anyOf"]
-    else:
-        yield schema
+        Args:
+            other: Bucket for the same request or response after route reconciliation.
+        """
+        self._variants.update(other._variants)
+
+    def export(self) -> Schema:
+        """Return an unconstrained schema for no samples, otherwise a single shape or sorted union."""
+        if not self._variants:
+            return {}
+        if len(self._variants) == 1:
+            return next(iter(self._variants.values()))
+
+        # Sort once at export so capture order does not affect the public schema.
+        ordered_keys = sorted(self._variants)
+        return {"anyOf": [self._variants[key] for key in ordered_keys]}

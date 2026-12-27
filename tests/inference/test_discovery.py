@@ -650,3 +650,50 @@ def test_created_detail_is_masked_only_with_collection_evidence_in_either_order(
     assert service.observation_count == 3, "All six orders must agree on the same three exchanges"
     assert not unproven.discovery.collection_ids, "Creation alone must not establish a collection"
     assert "/orders/created-record" in unproven.definition, "Without collection evidence a public route must stay literal"
+
+
+def test_response_shape_index_scales_and_keeps_all_variants_in_any_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Count shape serialization work and preserve every retained alternative in sorted order.
+
+    Args:
+        monkeypatch: Restores the JSON serializer after counting canonical keys.
+    """
+    # Vary both request and response shapes so each index must do bounded work.
+    entries = [synthetic_exchange(payload={f"input_{index}": index}, response={f"field_{index}": index}) for index in range(160)]
+    serializer = json.dumps
+    shape_serializations = 0
+
+    def count_serialization(value: object, **options: Any) -> str:
+        """Count canonical serializations of individual inferred request and response shapes.
+
+        Args:
+            value: Object passed to the JSON serializer.
+            options: Keyword options forwarded to the original serializer.
+        """
+        nonlocal shape_serializations
+        canonical_shape = options.get("sort_keys") and isinstance(value, dict) and "properties" in value
+        if canonical_shape:
+            shape_serializations += 1
+        return serializer(value, **options)
+
+    monkeypatch.setattr(json, "dumps", count_serialization)
+    first = _discover_entries(*entries)
+    second = _discover_entries(*reversed(entries))
+
+    # Each sample contributes at most one canonical key to the index.
+    samples = len(entries)
+    expected_keys = samples * 2 * 2
+    assert shape_serializations == expected_keys, f"Expected one canonical key per body in each capture, got {shape_serializations}"
+    definition = json.loads(first.definition)
+    (operation,) = definition["paths"].values()
+    post = operation["post"]
+    response = post["responses"]["200"]["content"]["application/json"]
+    variants = response["schema"]["anyOf"]
+    variant_count = len(variants)
+    assert variant_count == samples, f"Expected all {samples} distinct shapes, got {variant_count}"
+    request_body = post["requestBody"]["content"]["application/json"]
+    request_variant_count = len(request_body["schema"]["anyOf"])
+    assert request_variant_count == samples, f"Expected all {samples} request shapes, got {request_variant_count}"
+    assert first.definition == second.definition, "Reversing samples must preserve the complete ordered union"
+    observation_count = len(first.discovery.entries)
+    assert observation_count == samples, "Indexing schema details must retain all HAR observations"
