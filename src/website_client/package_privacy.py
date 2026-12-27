@@ -3,8 +3,8 @@
 import base64
 import binascii
 import re
-from collections.abc import Iterator
-from typing import TypeAlias
+from collections.abc import Callable, Iterator
+from typing import Literal, TypeAlias
 from urllib.parse import unquote
 
 from graphql import (
@@ -34,6 +34,7 @@ from .private_fields import private_field
 
 Definition: TypeAlias = dict[str, JSONValue]
 Parent: TypeAlias = Node | tuple[Node, ...]
+ObjectContext: TypeAlias = Literal["document", "components", "oauth_flows", "oauth_flow", "nested"]
 
 
 def package_openapi(source: str) -> Definition:
@@ -47,17 +48,18 @@ def package_openapi(source: str) -> Definition:
     """
     # Validate both copies so removing an annotation cannot leave a broken reference.
     original = openapi_document(source)
-    prepared = prepare_object(original, original)
+    prepared = prepare_object(original, original, context="document")
     return openapi_document(prepared)
 
 
-def prepare_object(definition: Definition, root: Definition, field: str = "") -> Definition:
+def prepare_object(definition: Definition, root: Definition, field: str = "", *, context: ObjectContext = "nested") -> Definition:
     """Copy an OpenAPI object after rejecting unsafe constraints and dropping sample annotations.
 
     Args:
         definition: Object whose keys are OpenAPI keywords.
         root: Validated document used for local references.
         field: Wire or component name from the enclosing map. Defaults to an empty name.
+        context: Document root, reusable component groups, OAuth flows or an ordinary nested object (default).
 
     Raises:
         BrowserError: The object contains a private value that cannot be omitted safely.
@@ -66,8 +68,7 @@ def prepare_object(definition: Definition, root: Definition, field: str = "") ->
     declared_name = definition.get("name")
     private_wire_name = private_field(field)
     private_declared_name = isinstance(declared_name, str) and private_field(declared_name)
-    private_format = definition.get("format") in ("password", "email")
-    carries_private_data = private_wire_name or private_declared_name or private_format
+    carries_private_data = private_wire_name or private_declared_name or has_private_format(definition, root)
     if carries_private_data:
         check_private_constraints(definition, root)
 
@@ -82,8 +83,48 @@ def prepare_object(definition: Definition, root: Definition, field: str = "") ->
     result = {}
     for key, value in retained:
         is_request_data = is_link and key in {"parameters", "requestBody"}
-        result[key] = value if is_request_data else prepare_keyword(key, value, root)
+        result[key] = value if is_request_data else prepare_keyword(key, value, root, context=context)
     return result
+
+
+def has_private_format(schema: Definition, root: Definition) -> bool:
+    """Return whether the value can have a private format, including inherited formats.
+
+    Args:
+        schema: OpenAPI object that can declare a format directly or delegate to another schema.
+        root: Validated document containing bundled references.
+
+    Raises:
+        BrowserError: A reference could not be resolved in the document.
+    """
+    # An alternative can admit private data even when other alternatives are public.
+    candidates = walk_input_schemas(schema, root, children=same_value_schemas)
+    private_formats = (candidate.get("format") in ("password", "email") for candidate in candidates)
+    return any(private_formats)
+
+
+def same_value_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
+    """Yield referenced and composed schemas that can describe the same value.
+
+    Args:
+        schema: Current OpenAPI object. Objects without a reference or composition yield nothing.
+        root: Validated document used to resolve bundled references. Broken references raise BrowserError.
+    """
+    # References and parameter wrappers delegate the schema for the whole value.
+    reference = schema.get("$ref")
+    if isinstance(reference, str):
+        yield local_schema(root, reference)
+    for key in ("schema", "then", "else"):
+        child = schema.get(key)
+        if isinstance(child, dict):
+            yield child
+
+    # Array and object members have their own formats and are checked separately.
+    for key in ("allOf", "anyOf", "oneOf"):
+        alternatives = schema.get(key)
+        if isinstance(alternatives, list):
+            schemas = (alternative for alternative in alternatives if isinstance(alternative, dict))
+            yield from schemas
 
 
 def check_private_constraints(schema: Definition, root: Definition) -> None:
@@ -93,7 +134,23 @@ def check_private_constraints(schema: Definition, root: Definition) -> None:
         schema: Definition for a private name or format.
         root: Original validated definition containing referenced components.
     """
-    # A recursive schema can refer back to an object already on this path.
+    # Deleting a constraint would change which requests the client accepts.
+    candidates = walk_input_schemas(schema, root, children=input_schemas)
+    embedded_constraints = (bool({"default", "const", "enum", "pattern"}.intersection(candidate)) for candidate in candidates)
+    has_embedded_constraints = any(embedded_constraints)
+    if has_embedded_constraints:
+        raise BrowserError("Remove private defaults and constraints from the OpenAPI contract before generation.")
+
+
+def walk_input_schemas(schema: Definition, root: Definition, *, children: Callable[[Definition, Definition], Iterator[Definition]]) -> Iterator[Definition]:
+    """Yield a schema and its related schemas once, including through recursive references.
+
+    Args:
+        schema: Starting object, always yielded first.
+        root: Validated document for resolving local references.
+        children: Query that yields related objects given the current object and document.
+    """
+    # A recursive reference can point to a schema that the walk already visited.
     pending = [schema]
     visited: set[int] = set()
     while pending:
@@ -103,11 +160,8 @@ def check_private_constraints(schema: Definition, root: Definition) -> None:
             continue
         visited.add(identity)
 
-        # Deleting a constraint would change which requests the client accepts.
-        constraints = {"default", "const", "enum", "pattern"}.intersection(current)
-        if constraints:
-            raise BrowserError("Remove private defaults and constraints from the OpenAPI contract before generation.")
-        pending.extend(input_schemas(current, root))
+        yield current
+        pending.extend(children(current, root))
 
 
 def input_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
@@ -118,19 +172,19 @@ def input_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
         root: Validated document for resolving bundled references. Invalid pointers raise BrowserError.
     """
     # A referenced or composed schema still controls the same private value.
-    reference = schema.get("$ref")
-    if isinstance(reference, str):
-        yield local_schema(root, reference)
+    yield from same_value_schemas(schema, root)
 
     # Named object properties have independent meanings. prepare_object checks each by name.
-    for key in ("schema", "items", "additionalProperties", "not", "if", "then", "else", "contains"):
+    for key in ("items", "additionalProperties", "unevaluatedItems", "unevaluatedProperties", "propertyNames", "not", "if", "contains"):
         child = schema.get(key)
         if isinstance(child, dict):
             yield child
 
     # Alternatives and media types can each supply a separate constraint.
-    for key in ("oneOf", "anyOf", "allOf", "prefixItems", "content", "patternProperties"):
-        children = schema.get(key, [])
+    for key in ("prefixItems", "content", "patternProperties", "dependentSchemas"):
+        children = schema.get(key)
+        if not isinstance(children, (dict, list)):
+            continue
         candidates = children.values() if isinstance(children, dict) else children
         child_schemas = (item for item in candidates if isinstance(item, dict))
         yield from child_schemas
@@ -224,13 +278,14 @@ def keep_keyword(key: str, value: JSONValue) -> bool:
     return key not in {"example", "examples", "contact", "$comment"}
 
 
-def prepare_keyword(key: str, value: JSONValue, root: Definition) -> JSONValue:
+def prepare_keyword(key: str, value: JSONValue, root: Definition, *, context: ObjectContext) -> JSONValue:
     """Return the publishable keyword value or raise BrowserError for private request data.
 
     Args:
         key: Retained OpenAPI keyword.
         value: Its scalar, array or object payload.
         root: Validated document for resolving local references.
+        context: Location of the object that owns the keyword.
     """
     # Documentation can be replaced. Request constraints must keep their meaning.
     is_documentation = key in {"description", "summary", "title", "x-discovery-limitations"}
@@ -244,10 +299,77 @@ def prepare_keyword(key: str, value: JSONValue, root: Definition) -> JSONValue:
     is_security_list = key == "security" and isinstance(value, list)
     if is_security_list:
         return [prepare_named_entries(requirement, root) for requirement in value]
-    contains_named_entries = isinstance(value, dict) and is_name_map(key)
-    if contains_named_entries:
-        return prepare_named_entries(value, root)
+    if isinstance(value, dict):
+        return prepare_keyword_object(key, value, root, context=context)
     return prepare_value(value, root)
+
+
+def prepare_keyword_object(key: str, value: Definition, root: Definition, *, context: ObjectContext) -> Definition:
+    """Prepare an object using the rules for the map or OpenAPI object it represents.
+
+    Args:
+        key: Keyword naming the object.
+        value: Object payload, possibly empty.
+        root: Validated document for resolving local references.
+        context: Location of the object that owns the keyword.
+    """
+    # Only the root can introduce the path map and reusable component groups.
+    is_component_groups = context == "document" and key == "components"
+    if is_component_groups:
+        return prepare_object(value, root, context="components")
+    is_route_map = context == "document" and key == "paths"
+    if is_route_map:
+        return prepare_paths(value, root)
+
+    # Components can name a reusable response with the same prefix as an extension.
+    is_operation_response_map = context != "components" and key == "responses"
+    if is_operation_response_map:
+        responses = {status: response for status, response in value.items() if not status.startswith("x-")}
+        return prepare_named_entries(responses, root)
+
+    # OAuth maps scope identifiers to prose. Security requirements still use the original names.
+    if key == "flows":
+        return prepare_object(value, root, context="oauth_flows")
+    if context == "oauth_flows":
+        return prepare_object(value, root, context="oauth_flow")
+    is_oauth_scope_map = context == "oauth_flow" and key == "scopes"
+    if is_oauth_scope_map:
+        return prepare_scope_descriptions(value, root)
+
+    # Names in these maps are wire identifiers, even when they resemble annotations.
+    if is_name_map(key):
+        return prepare_named_entries(value, root)
+    return prepare_object(value, root)
+
+
+def prepare_scope_descriptions(scopes: Definition, root: Definition) -> Definition:
+    """Return the OAuth scope map with private documentation replaced.
+
+    Args:
+        scopes: Scope identifiers mapped to descriptions, possibly empty.
+        root: Validated document used for any non-string value outside the OAuth contract.
+    """
+    # Scope names are request data. Only their descriptions are replaceable.
+    return {name: public_description(text) if isinstance(text, str) else prepare_value(text, root, field=name) for name, text in scopes.items()}
+
+
+def prepare_paths(paths: Definition, root: Definition) -> Definition:
+    """Return the path map after checking literal URLs and removing unsupported extensions.
+
+    Args:
+        paths: Validated map of routes and optional specification extensions.
+        root: Validated document for resolving local references.
+
+    Raises:
+        BrowserError: A path contains recognizable private text.
+    """
+    # Check decoded URL text, but keep the original path spelling for requests.
+    route_names = (path for path in paths if path.startswith("/"))
+    private_routes = (private_text(unquote(path)) for path in route_names)
+    has_private_route = any(private_routes)
+    if has_private_route:
+        raise BrowserError("Remove private values from OpenAPI paths before generation.")
+    return prepare_object(paths, root)
 
 
 def public_description(text: str) -> str:
@@ -300,16 +422,16 @@ def contains_basic_credentials(text: str) -> bool:
 
 
 def check_record_values(keyword: str, value: JSONValue) -> None:
-    """Raise BrowserError if a constraint would publish an entire record or list.
+    """Raise BrowserError if a constraint would publish a populated record or list.
 
     Args:
         keyword: One of default, const or enum.
         value: Literal constraint or list of allowed enum values.
     """
-    # The outer enum array describes alternatives, not a sample record.
+    # Check each enum alternative separately for record data.
     is_enum_list = keyword == "enum" and isinstance(value, list)
     alternatives = value if is_enum_list else [value]
-    record_checks = (isinstance(entry, (dict, list)) for entry in alternatives)
+    record_checks = (isinstance(entry, (dict, list)) and bool(entry) for entry in alternatives)
     embeds_records = any(record_checks)
     if embeds_records:
         raise BrowserError("Remove record values from OpenAPI defaults and constraints before generation.")
@@ -347,6 +469,8 @@ def is_name_map(key: str) -> bool:
         "links",
         "callbacks",
         "webhooks",
+        "pathItems",
+        "content",
         "variables",
         "encoding",
         "mapping",

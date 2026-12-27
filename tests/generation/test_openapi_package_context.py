@@ -1,0 +1,314 @@
+"""Check OpenAPI privacy rules where a keyword's meaning depends on its surrounding object."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from tests.support.package_privacy import assert_excludes_samples, assert_project_excludes_samples, record_definition
+from website_client.browser import BrowserError
+from website_client.discovery_manifest.wire_format import JSONValue
+from website_client.generation import generate_openapi_client
+from website_client.package_privacy import package_openapi
+
+
+@pytest.mark.parametrize("composition", ["allOf", "anyOf", "reference"])
+def test_inherited_password_format_blocks_an_outer_default(tmp_path: Path, composition: str) -> None:
+    """Reject a credential default even when another schema supplies the password format.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        composition: Use allOf, anyOf or a local reference to supply the format.
+    """
+    # Keep the parameter name neutral so only the inherited format identifies the credential.
+    definition = record_definition()
+    definition["openapi"] = "3.1.0"
+    parameter = definition["paths"]["/record"]["get"]["parameters"][0]
+    parameter["name"] = "credentialValue"
+    password = {"type": "string", "format": "password"}
+    sample = "opaque-t9Z"
+    if composition == "reference":
+        definition["components"] = {"schemas": {"InputValue": password}}
+        parameter["schema"] = {"$ref": "#/components/schemas/InputValue", "default": sample}
+    else:
+        parameter["schema"] = {composition: [password], "default": sample}
+
+    assert_private_input_rejected(tmp_path, json.dumps(definition), sample)
+
+
+def assert_private_input_rejected(directory: Path, source: str, sample: str, encoded_sample: str | None = None) -> None:
+    """Require a privacy rejection with no published project or sample in the exception.
+
+    Args:
+        directory: Temporary parent without a client subdirectory.
+        source: Valid OpenAPI JSON containing private request data.
+        sample: Synthetic value that must stay out of the diagnostic.
+        encoded_sample: Alternate URL spelling to exclude, absent by default.
+    """
+    # Exercise the same publication boundary for all executable inputs.
+    output = directory / "client"
+    with pytest.raises(BrowserError) as rejection:
+        generate_openapi_client(output, "record-client", source)
+
+    # A backend error alone does not prove that the privacy check ran.
+    reason = str(rejection.value)
+    samples = (sample.encode(), encoded_sample.encode()) if encoded_sample else (sample.encode(),)
+    assert_excludes_samples(reason.encode(), samples, "OpenAPI rejection")
+    privacy_error = "private" in reason.lower()
+    assert privacy_error, "Expected rejection for private data before the upstream generator ran."
+    assert not output.exists(), "A rejected OpenAPI input must leave the output directory absent."
+
+
+@pytest.mark.parametrize("encoded", [False, True], ids=["literal", "percent-encoded"])
+def test_private_literal_route_stops_generation(tmp_path: Path, encoded: bool) -> None:
+    """Reject a route containing a private account identifier instead of publishing or rewriting it.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        encoded: True to escape every byte of the identifier in the URL.
+    """
+    # Embed the identifier in the path key, outside descriptions and parameter definitions.
+    definition = record_definition()
+    account = "c13dce65efde49fc87c2f9b00294fe0e"
+    escaped_bytes = (f"%{byte:02X}" for byte in account.encode())
+    segment = "".join(escaped_bytes) if encoded else account
+    paths = definition["paths"]
+    paths[f"/records/{segment}"] = paths.pop("/record")
+
+    assert_private_input_rejected(tmp_path, json.dumps(definition), account, segment)
+
+
+def test_public_route_preserves_a_safe_composed_default(tmp_path: Path) -> None:
+    """Keep an ordinary route and filter default when allOf supplies a public string type.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+    """
+    # Match the private cases except for the safe path segment and schema format.
+    definition = record_definition()
+    definition["openapi"] = "3.1.0"
+    paths = definition["paths"]
+    path = "/records/%63urrent"
+    paths[path] = paths.pop("/record")
+    parameter = paths[path]["get"]["parameters"][0]
+    parameter["schema"] = {"allOf": [{"type": "string"}], "default": "active"}
+
+    published = published_definition(tmp_path, json.dumps(definition))
+
+    # Both the endpoint and its default affect how a client sends requests.
+    published_paths = published["paths"]
+    assert path in published_paths, "Generation changed the safe route."
+    parameters = published_paths[path]["get"]["parameters"]
+    assert parameters[0] == parameter, "Generation changed the public filter default or schema."
+
+
+def published_definition(directory: Path, source: str) -> dict[str, JSONValue]:
+    """Generate a record client and return the OpenAPI document published alongside its SDK.
+
+    Args:
+        directory: Temporary parent without a client subdirectory.
+        source: OpenAPI JSON expected to generate successfully. Generation errors propagate.
+    """
+    # Inspect the file shipped to the user after the upstream SDK has accepted the input.
+    output = directory / "client"
+    generate_openapi_client(output, "record-client", source)
+    return json.loads((output / "openapi.json").read_text())
+
+
+@pytest.mark.parametrize("keyword", ["unevaluatedItems", "unevaluatedProperties"])
+def test_private_container_blocks_nested_schema_defaults(tmp_path: Path, keyword: str) -> None:
+    """Reject a token default in the schema for remaining array entries or object properties.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        keyword: OpenAPI 3.1 unevaluatedItems or unevaluatedProperties.
+    """
+    # Supply items for the SDK while testing a separate schema for unevaluated entries.
+    sample = "opaque-t9Z"
+    container = "array" if keyword == "unevaluatedItems" else "object"
+    schema = {"type": container, keyword: {"type": "string", "default": sample}}
+    if container == "array":
+        schema["items"] = {"type": "string"}
+    source = response_property_source("session_token", schema)
+
+    assert_private_input_rejected(tmp_path, source, sample)
+
+
+def response_property_source(field: str, schema: dict[str, JSONValue]) -> str:
+    """Return OpenAPI 3.1 JSON with an additional record property.
+
+    Args:
+        field: Wire name of the added response field.
+        schema: Definition of that field, including the constraints under test.
+    """
+    # Keep all response cases on the same published operation.
+    definition = record_definition()
+    definition["openapi"] = "3.1.0"
+    response = definition["paths"]["/record"]["get"]["responses"]["200"]
+    record = response["content"]["application/json"]["schema"]
+    record["properties"][field] = schema
+    return json.dumps(definition)
+
+
+@pytest.mark.parametrize("keyword", ["propertyNames", "dependentSchemas"])
+def test_private_object_rejects_constraints_on_keys_and_dependencies(keyword: str) -> None:
+    """Reject a private object constraint even when applied to keys or triggered by a property.
+
+    Args:
+        keyword: OpenAPI 3.1 propertyNames or dependentSchemas.
+    """
+    # These JSON Schema rules apply during preparation even when the SDK ignores them.
+    constraint = {"default": "opaque-t9Z"}
+    nested = {"enabled": constraint} if keyword == "dependentSchemas" else constraint
+    source = response_property_source("session_token", {"type": "object", keyword: nested})
+
+    # A validation error does not establish that the private name reached the nested schema.
+    with pytest.raises(BrowserError, match="private defaults"):
+        package_openapi(source)
+
+
+def test_response_extensions_are_removed_without_deleting_named_components(tmp_path: Path) -> None:
+    """Remove operation response samples but preserve an identically named response component.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+    """
+    # The same key denotes an extension in one map and a component name in another.
+    definition = record_definition()
+    responses = definition["paths"]["/record"]["get"]["responses"]
+    sample = "entry-54Xf"
+    responses["x-samples"] = {"subject": sample}
+    component = {"description": "No matching record."}
+    definition["components"] = {"responses": {"x-samples": component}}
+
+    published = published_definition(tmp_path, json.dumps(definition))
+
+    # Check the entire project before examining the two maps.
+    assert_project_excludes_samples(tmp_path / "client", (sample.encode(),))
+    operation_responses = published["paths"]["/record"]["get"]["responses"]
+    assert "x-samples" not in operation_responses, "The operation retained a private response extension."
+    components = published["components"]["responses"]
+    assert components.get("x-samples") == component, "Generation dropped the public response component."
+
+
+def test_oauth_scope_descriptions_hide_credentials_and_keep_scope_names(tmp_path: Path) -> None:
+    """Sanitize OAuth documentation without changing required scopes or safe descriptions.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+    """
+    # Scope names can look like annotation keywords or vendor extensions.
+    definition = record_definition()
+    credential = "opaque-t9Z"
+    scopes = {"example": f"Authorization: Bearer {credential}", "x-read": "Read records."}
+    flow = {"tokenUrl": "https://example.test/token", "scopes": scopes}
+    scheme = {"type": "oauth2", "flows": {"clientCredentials": flow}}
+    definition["components"] = {"securitySchemes": {"auth": scheme}}
+    requirements = [{"auth": list(scopes)}]
+    definition["security"] = requirements
+
+    published = published_definition(tmp_path, json.dumps(definition))
+
+    # The credential must disappear while both scope names remain usable.
+    assert_project_excludes_samples(tmp_path / "client", (credential.encode(),))
+    published_scheme = published["components"]["securitySchemes"]["auth"]
+    published_scopes = published_scheme["flows"]["clientCredentials"]["scopes"]
+    assert published_scopes.keys() == scopes.keys(), "The names of the OAuth scopes changed."
+    assert published_scopes["example"] == "API documentation omitted.", "The private scope description needs a neutral replacement."
+    assert published_scopes["x-read"] == scopes["x-read"], "The public scope explanation changed."
+    assert published["security"] == requirements, "The scopes required for authentication changed."
+
+
+@pytest.mark.parametrize("keyword", ["default", "const"])
+@pytest.mark.parametrize("kind", ["array", "object"])
+def test_empty_public_collection_constraints_survive_preparation(tmp_path: Path, keyword: str, kind: str) -> None:
+    """Keep empty collection constraints that contain no record data.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+        keyword: Either default or const.
+        kind: Either array or object.
+    """
+    # The same empty values must work with both supported constraint keywords.
+    schema = collection_schema(kind, keyword, populated=False)
+    source = response_property_source("labels", schema)
+
+    # The SDK accepts collection defaults but cannot generate collection constants.
+    published = published_definition(tmp_path, source) if keyword == "default" else package_openapi(source)
+
+    # Verify the entire schema, including its type and the empty value.
+    response = published["paths"]["/record"]["get"]["responses"]["200"]
+    properties = response["content"]["application/json"]["schema"]["properties"]
+    assert properties.get("labels") == schema, "The public collection lost its empty constraint or type."
+
+
+def collection_schema(kind: str, keyword: str, *, populated: bool) -> dict[str, JSONValue]:
+    """Return a collection schema with either an empty constraint or a synthetic record.
+
+    Args:
+        kind: Array or object, in lowercase.
+        keyword: Either default or const.
+        populated: True to embed a synthetic subject, False to use an empty collection.
+    """
+    # Arrays need an item type for the upstream Python generator.
+    if kind == "array":
+        items = ["entry-54Xf"] if populated else []
+        return {"type": "array", "items": {"type": "string"}, keyword: items}
+    record = {"subject": "entry-54Xf"} if populated else {}
+    return {"type": "object", keyword: record}
+
+
+@pytest.mark.parametrize("keyword", ["default", "const"])
+@pytest.mark.parametrize("kind", ["array", "object"])
+@pytest.mark.parametrize("private_field", [False, True], ids=["populated-public", "empty-private"])
+def test_collection_exceptions_exclude_records_and_private_fields(keyword: str, kind: str, private_field: bool) -> None:
+    """Reject populated public constraints and empty constraints on private fields.
+
+    Args:
+        keyword: Either default or const.
+        kind: Either array or object.
+        private_field: True for an empty token constraint, False for a public field containing data.
+    """
+    # Distinguish the two protections so a schema validation error cannot satisfy the test.
+    field = "session_token" if private_field else "labels"
+    schema = collection_schema(kind, keyword, populated=not private_field)
+    source = response_property_source(field, schema)
+    expected_reason = "private defaults" if private_field else "record values"
+
+    with pytest.raises(BrowserError, match=expected_reason):
+        package_openapi(source)
+
+
+def test_response_content_preserves_an_extension_like_media_type(tmp_path: Path) -> None:
+    """Preserve a media type beginning with x- alongside the regular JSON response.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+    """
+    # The JSON response keeps the SDK usable while the other media type tests name preservation.
+    definition = record_definition()
+    response = definition["paths"]["/record"]["get"]["responses"]["200"]
+    content = response["content"]
+    content["x-records/json"] = {"schema": {"type": "string"}}
+
+    published = published_definition(tmp_path, json.dumps(definition))
+
+    # Check both alternatives to detect any change to the media type map.
+    published_response = published["paths"]["/record"]["get"]["responses"]["200"]
+    assert published_response["content"] == content, "Generation changed the supported response media types."
+
+
+def test_referenced_path_item_named_example_survives_preparation() -> None:
+    """Keep a local path item named example so the published reference remains valid."""
+    # The upstream SDK does not emit operations for path item references.
+    definition = record_definition()
+    definition["openapi"] = "3.1.0"
+    path_item = definition["paths"]["/record"]
+    definition["components"] = {"pathItems": {"example": path_item}}
+    definition["paths"]["/record"] = {"$ref": "#/components/pathItems/example"}
+
+    prepared = package_openapi(json.dumps(definition))
+
+    # Both the reference and its target are part of the public contract.
+    assert prepared["paths"] == definition["paths"], "The path item reference changed."
+    assert prepared["components"] == definition["components"], "The referenced path item named example disappeared."
