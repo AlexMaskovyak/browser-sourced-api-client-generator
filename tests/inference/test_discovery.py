@@ -914,3 +914,27 @@ def test_nested_collection_url_reuses_proven_ancestor_from_child_detail() -> Non
     assert observed_paths == expected_paths, f"Expected both the collection and detail routes to use the same mask, got {observed_paths}"
     serialized = json.dumps(capture.files)
     assert parent not in serialized, "An ancestor proven by the child read must also be masked in its list URL"
+
+
+def test_discovery_report_counts_a_literal_graphql_replay_once_across_route_buckets() -> None:
+    """A sanitized copy retains its exchange ID even when it loses its modeled operation."""
+    address = "https://example.test/graphql"
+    marker = "synthetic-private-filter"
+    payload = {"query": f'query Read {{ item(filter: "{marker}") {{ id }} }}'}
+    original = synthetic_exchange(address, payload=payload, response={"data": {"item": {"id": 1}}})
+    original["startedDateTime"] = "2026-01-01T00:00:00Z"
+    distinct = dict(original, startedDateTime="2026-01-01T00:00:01Z")
+    captured = _discover_entries(original)
+    saved_har = json.loads(captured.files["capture.har"])
+    (saved_entry,) = saved_har["log"]["entries"]
+
+    # In either order the same saved identity can appear in two buckets.
+    for copies in ((original, saved_entry), (saved_entry, original)):
+        combined = _discover_entries(*copies, distinct)
+        report = json.loads(combined.files["discovery.json"])
+        assert report["observations"] == 2, "The copy should count once and the separately timed read should still count"
+        assert report["harEntries"] == 3, "The HAR must retain every occurrence"
+        endpoint_count = len(report["endpoints"])
+        assert endpoint_count == 2, "The modeled and unmodeled route evidence must remain visible"
+        serialized = json.dumps(combined.files)
+        assert marker not in serialized, "The GraphQL literal must not appear in exported files"

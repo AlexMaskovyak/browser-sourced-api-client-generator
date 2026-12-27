@@ -1063,8 +1063,11 @@ class Discovery:
                     combined[key] = definition
             if not conflicts:
                 files["operations.graphql"] = print_ast(DocumentNode(definitions=tuple(combined.values()))) + "\n"
+        # A sanitized replay can keep its exchange ID under a different route classification.
+        exchange_ids_by_route = self.exchange_ids.values()
+        distinct_exchange_ids: set[str] = set().union(*exchange_ids_by_route)
+
         # Report script hints separately from confirmed traffic.
-        observation_counts = (endpoint["observations"] for endpoint in endpoints)
         ordered_references = sorted(self.unresolved_urls)
         script_references = [reference._asdict() for reference in ordered_references]
         files["discovery.json"] = (
@@ -1072,7 +1075,7 @@ class Discovery:
                 {
                     "source": source,
                     **({"website": urlsplit(sign_in_url)._replace(query="").geturl()} if sign_in_url else {}),
-                    "observations": sum(observation_counts),
+                    "observations": len(distinct_exchange_ids),
                     "unresolvedUrls": script_references,
                     "harEntries": len(self.entries),
                     "omitted": self.omitted,
