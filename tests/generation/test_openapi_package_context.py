@@ -1889,3 +1889,272 @@ def test_link_matcher_distinguishes_branch_anchors_from_group_anchors(pattern: s
     result = package_privacy.link_property_match(pattern, member)
 
     assert result == expected, "The matcher must preserve branch-level anchor semantics when classifying a Link key."
+
+
+def test_private_schema_keyword_stops_generation(tmp_path: Path) -> None:
+    """Reject an identifier used only as an OpenAPI 3.1 custom schema keyword.
+
+    Args:
+        tmp_path: Temporary parent for the requested client.
+    """
+    # Neither the field name nor its annotation value carries private data.
+    identifier = "c13dce65efde49fc87c2f9b00294fe0e"
+    source = response_property_source("state", {"type": "string", identifier: "active"})
+
+    assert_private_input_rejected(tmp_path, source, identifier)
+
+
+def test_public_schema_keyword_survives_generation(tmp_path: Path) -> None:
+    """Preserve an unfamiliar schema keyword with a public value.
+
+    Args:
+        tmp_path: Temporary parent for the generated client.
+    """
+    # OpenAPI 3.1 accepts custom JSON Schema keywords without a vendor prefix.
+    source = response_property_source("state", {"type": "string", "displayState": "active"})
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # Retain the spelling and the value of the annotation.
+    assert published == expected, "Generation changed a public schema keyword."
+
+
+@pytest.mark.parametrize("form", ["direct", "allOf", "exclusive", "reference"])
+def test_singleton_account_range_stops_generation(tmp_path: Path, form: str) -> None:
+    """Reject numeric bounds that disclose one account identifier.
+
+    Args:
+        tmp_path: Temporary parent for the requested client.
+        form: Equal bounds, allOf branches, an exclusive lower endpoint or a local reference.
+    """
+    # An exclusive lower endpoint one integer below the maximum leaves only that maximum.
+    account = 7291042
+    bounds = {
+        "direct": {"minimum": account, "maximum": account},
+        "allOf": {"allOf": [{"minimum": account}, {"maximum": account}]},
+        "exclusive": {"exclusiveMinimum": account - 1, "maximum": account},
+        "reference": {"$ref": "#/components/schemas/LowerBound", "maximum": account},
+    }
+    source = response_property_source("accountId", {"type": "integer", **bounds[form]})
+
+    # OpenAPI 3.1 applies the referenced lower limit alongside the local upper limit.
+    if form == "reference":
+        definition = json.loads(source)
+        definition["components"] = {"schemas": {"LowerBound": {"type": "integer", "minimum": account}}}
+        source = json.dumps(definition)
+
+    assert_private_input_rejected(tmp_path, source, str(account))
+
+
+@pytest.mark.parametrize(
+    ("field", "kind", "bounds"),
+    [
+        ("accountId", "integer", {"minimum": 1, "maximum": 10000}),
+        ("accountId", "integer", {"exclusiveMinimum": 23, "maximum": 25}),
+        ("accountId", "number", {"exclusiveMinimum": 24, "exclusiveMaximum": 26}),
+        ("accountId", "string", {"minimum": 25, "maximum": 25}),
+        ("pageSize", "integer", {"minimum": 25, "maximum": 25, "default": 25}),
+    ],
+)
+def test_public_numeric_constraints_survive_generation(tmp_path: Path, field: str, kind: str, bounds: dict[str, int]) -> None:
+    """Keep bounds that leave identifiers unrestricted or multivalued and a fixed public page size.
+
+    Args:
+        tmp_path: Temporary parent for the generated client.
+        field: Account identifier or public page size.
+        kind: Integer or number for numeric ranges, string when numeric limits have no effect.
+        bounds: Inclusive or exclusive numeric limits with an optional default.
+    """
+    # The open number interval allows fractional values even though only one integer fits.
+    source = response_property_source(field, {"type": kind, **bounds})
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # A scrubber must not change the numeric contract.
+    assert published == expected, "Generation changed safe numeric constraints."
+
+
+@pytest.mark.parametrize("keyword", ["allOf", "$ref"])
+def test_string_account_preserves_inapplicable_composed_bounds(tmp_path: Path, keyword: str) -> None:
+    """Keep numeric limits that cannot constrain the enclosing string account identifier.
+
+    Args:
+        tmp_path: Temporary parent for the generated client.
+        keyword: allOf for inline limits or $ref for a local component.
+    """
+    # Only the enclosing schema declares the type of the value.
+    bounds = {"minimum": 25, "maximum": 25}
+    nested = [bounds] if keyword == "allOf" else "#/components/schemas/Limits"
+    source = response_property_source("accountId", {"type": "string", keyword: nested})
+    expected = json.loads(source)
+    if keyword == "$ref":
+        expected["components"] = {"schemas": {"Limits": bounds}}
+
+    published = published_definition(tmp_path, json.dumps(expected))
+
+    # The published contract must retain both the string type and the original limits.
+    assert published == expected, "Generation altered the composed string account schema."
+
+
+@pytest.mark.parametrize("referenced", [False, True], ids=["inline", "component"])
+def test_schema_annotations_cannot_hide_a_link_password(tmp_path: Path, referenced: bool) -> None:
+    """Reject a Link literal when nested name and in keywords mimic the owning parameter.
+
+    Args:
+        tmp_path: Temporary parent for the requested client.
+        referenced: True to resolve the parameter through components.parameters.
+    """
+    # Only the owning schema declares a password format.
+    sample = "opaque-t9Z"
+    source = annotated_parameter_source(sample, referenced=referenced, password=True)
+
+    assert_private_input_rejected(tmp_path, source, sample)
+
+
+def annotated_parameter_source(value: str, *, referenced: bool, password: bool) -> str:
+    """Return OpenAPI 3.1 JSON with a parameter whose inner schema repeats its location.
+
+    Args:
+        value: Literal or runtime expression supplied by the response Link.
+        referenced: True to reference a reusable parameter or False for an inline declaration.
+        password: True for a password format or False for a public string.
+    """
+    # The nested keywords are annotations on a string schema.
+    definition = json.loads(typed_link_source("operationId", "query", value, password=password))
+    definition["openapi"] = "3.1.0"
+    parameters = definition["paths"]["/record"]["get"]["parameters"]
+    parameter = parameters[0]
+    parameter["schema"]["allOf"] = [{"name": "z-last", "in": "query"}]
+
+    # A genuine parameter reference must lead to the same declaration.
+    if referenced:
+        definition["components"] = {"parameters": {"Last": parameter}}
+        parameters[0] = {"$ref": "#/components/parameters/Last"}
+    return json.dumps(definition)
+
+
+@pytest.mark.parametrize("referenced", [False, True], ids=["inline", "component"])
+@pytest.mark.parametrize("password", [True, False], ids=["runtime", "public"])
+def test_link_preserves_safe_values_with_schema_annotations(tmp_path: Path, referenced: bool, password: bool) -> None:
+    """Keep a runtime password reference or a literal supplied to a public parameter.
+
+    Args:
+        tmp_path: Temporary parent for the generated client.
+        referenced: True to reference a reusable parameter or False to inline it.
+        password: True for a runtime password or False for a public literal.
+    """
+    # Both forms carry the same nested name and location annotations.
+    value = "$request.query.z-last" if password else "active"
+    source = annotated_parameter_source(value, referenced=referenced, password=password)
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # The parameter and Link must survive together.
+    assert published == expected, "Generation changed a public Link or its parameter schema."
+
+
+@pytest.mark.parametrize("label", ["tenant", "tenantId", "tenant_number"])
+def test_tenant_description_omits_samples_and_keeps_public_help(tmp_path: Path, label: str) -> None:
+    """Remove tenant samples throughout the project while retaining useful documentation.
+
+    Args:
+        tmp_path: Temporary parent for the generated client.
+        label: Tenant field label preceding the sample.
+    """
+    # A neighboring public description mentions tenants without naming a specific tenant.
+    definition = record_definition()
+    sample = "opaque-q2Z"
+    help_text = "Return the current tenant record."
+    definition["info"]["description"] = f"{label}: {sample}"
+    definition["paths"]["/record"]["get"]["description"] = help_text
+
+    published = published_definition(tmp_path, json.dumps(definition))
+
+    # Check the SDK and supporting files as well as the published description.
+    assert_project_excludes_samples(tmp_path / "client", (sample.encode(),))
+    description = published["paths"]["/record"]["get"]["description"]
+    assert description == help_text, "Generation removed public tenant documentation."
+
+
+@pytest.mark.parametrize("location", ["server", "tokenUrl"])
+def test_encoded_private_executable_url_stops_generation(tmp_path: Path, location: str) -> None:
+    """Reject a server or OAuth endpoint containing an encoded private identifier.
+
+    Args:
+        tmp_path: Temporary parent for the requested client.
+        location: Server URL or OAuth tokenUrl.
+    """
+    # Escape every byte so raw text inspection cannot identify a long hexadecimal run.
+    account = "c13dce65efde49fc87c2f9b00294fe0e"
+    escaped_bytes = (f"%{byte:02X}" for byte in account.encode())
+    segment = "".join(escaped_bytes)
+    source = executable_url_source(location, f"https://example.test/{segment}")
+
+    assert_private_input_rejected(tmp_path, source, account, segment)
+
+
+def executable_url_source(location: str, url: str) -> str:
+    """Return OpenAPI JSON with a server or OAuth endpoint.
+
+    Args:
+        location: Server for a base URL or tokenUrl for an OAuth endpoint.
+        url: Absolute URL, optionally containing a server region placeholder.
+    """
+    # Both URLs direct requests even without any supplied authentication data.
+    definition = record_definition()
+    if location == "server":
+        server = {"url": url}
+        if "{region}" in url:
+            server["variables"] = {"region": {"default": "west"}}
+        definition["servers"] = [server]
+    else:
+        components = oauth_components({})
+        components["securitySchemes"]["auth"]["flows"]["clientCredentials"]["tokenUrl"] = url
+        definition["components"] = components
+    return json.dumps(definition)
+
+
+@pytest.mark.parametrize("label", ["password", "accountId", "tenantId"])
+def test_private_label_in_oauth_endpoint_stops_generation(tmp_path: Path, label: str) -> None:
+    """Reject a private label followed by a stored value in an OAuth token URL.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        label: Password, account or tenant identifier label.
+    """
+    # The colon joins a private label to its value inside the URL path.
+    sample = "synthetic"
+    source = executable_url_source("tokenUrl", f"https://example.test/oauth/{label}:{sample}")
+
+    assert_private_input_rejected(tmp_path, source, sample)
+
+
+@pytest.mark.parametrize(
+    ("location", "url"),
+    [
+        ("server", "https://example.test/%76ersion"),
+        ("tokenUrl", "https://example.test/%74oken"),
+        ("server", "https://example.test/{region}/records"),
+        ("tokenUrl", "https://example.test/record:search"),
+        ("tokenUrl", "https://example.test:8443/oauth/token"),
+    ],
+)
+def test_public_executable_url_preserves_its_spelling(tmp_path: Path, location: str, url: str) -> None:
+    """Keep original percent escapes and valid runtime server variables.
+
+    Args:
+        tmp_path: Temporary parent for the generated client.
+        location: Server URL or OAuth tokenUrl.
+        url: Public endpoint with encoded text, a region variable, a named action or an explicit port.
+    """
+    # URL inspection must leave safe templates and escapes intact.
+    source = executable_url_source(location, url)
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # Include variable defaults and OAuth configuration in the comparison.
+    assert published == expected, "Generation changed a public endpoint URL or its variables."

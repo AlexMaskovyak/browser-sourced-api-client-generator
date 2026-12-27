@@ -2,11 +2,12 @@
 
 import base64
 import binascii
+import math
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from typing import Literal, TypeAlias
-from urllib.parse import unquote
+from typing import Literal, TypeAlias, TypeGuard
+from urllib.parse import unquote, urlsplit
 
 from graphql import (
     ArgumentNode,
@@ -38,8 +39,11 @@ from .private_fields import credential_field, private_field
 
 Definition: TypeAlias = dict[str, JSONValue]
 Parent: TypeAlias = Node | tuple[Node, ...]
-ObjectContext: TypeAlias = Literal["document", "components", "security_scheme", "oauth_flows", "oauth_flow", "callback", "response", "link", "nested"]
+ObjectContext: TypeAlias = Literal[
+    "document", "components", "security_scheme", "oauth_flows", "oauth_flow", "paths", "callback", "response", "link", "server", "nested"
+]
 InputPrivacy: TypeAlias = Literal["credential", "account", "public"]
+NumericKind: TypeAlias = Literal["nonnumeric", "integer", "number"]
 PatternApplicability: TypeAlias = Literal["match", "possible", "no_match"]
 MAX_LINK_PATTERN_LENGTH = 256
 MAX_LITERAL_FIELD_PATTERN_LENGTH = 512
@@ -66,6 +70,14 @@ class LinkTarget:
     path_item: Definition
 
 
+@dataclass(frozen=True)
+class NumericBound:
+    """Store one numeric limit and whether the schema permits the limit itself."""
+
+    value: int | float
+    inclusive: bool
+
+
 def package_openapi(source: str) -> Definition:
     """Return the validated OpenAPI document to share between SDK and documentation generation.
 
@@ -88,7 +100,7 @@ def prepare_object(definition: Definition, root: Definition, field: str = "", *,
         definition: Object whose keys are OpenAPI keywords.
         root: Validated document used for local references.
         field: Wire or component name from the enclosing map. Defaults to an empty name.
-        context: Document root, reusable components, a security object, callback, response, Link or nested object (default).
+        context: Document root, reusable components, security object, paths, callback, response, Link, server or nested object (default).
 
     Raises:
         BrowserError: The object contains a private value that cannot be omitted safely.
@@ -109,13 +121,25 @@ def prepare_object(definition: Definition, root: Definition, field: str = "", *,
     if is_link:
         check_link_inputs(definition, root)
 
+    # Route and callback keys were already checked with their declared runtime syntax.
+    has_keyword_names = context not in {"paths", "callback"}
+
     # Skip entire examples before inspecting their contents as contract values.
     entries = definition.items()
     retained = ((key, value) for key, value in entries if keep_keyword(key, value))
     result = {}
     for key, value in retained:
+        has_private_keyword = has_keyword_names and private_wire_key(key)
+        if has_private_keyword:
+            raise BrowserError("Remove private values from OpenAPI keyword names before generation.")
         is_request_data = is_link and key in {"parameters", "requestBody"}
-        result[key] = value if is_request_data else prepare_keyword(key, value, root, context=context)
+        is_server_url = context == "server" and key == "url" and isinstance(value, str)
+        if is_request_data:
+            result[key] = value
+        elif is_server_url:
+            result[key] = prepare_server_url(value, definition)
+        else:
+            result[key] = prepare_keyword(key, value, root, context=context)
     return result
 
 
@@ -192,12 +216,7 @@ def same_value_schemas(schema: Definition, root: Definition) -> Iterator[Definit
         root: Validated document used to resolve bundled references. Broken references raise BrowserError.
     """
     # References and parameter wrappers delegate the schema for the whole value.
-    reference = schema.get("$ref")
-    if isinstance(reference, str):
-        target = local_schema(root, reference)
-        # Boolean schemas accept or reject a value without embedding one.
-        if isinstance(target, dict):
-            yield target
+    yield from referenced_object(schema, root)
     for key in ("schema", "then", "else"):
         child = schema.get(key)
         if isinstance(child, dict):
@@ -219,7 +238,7 @@ def same_value_schemas(schema: Definition, root: Definition) -> Iterator[Definit
 
 
 def check_private_constraints(schema: Definition, root: Definition, *, credential_container: bool) -> None:
-    """Raise BrowserError if a private input embeds a default, allowed value or pattern.
+    """Raise BrowserError if a private input embeds a literal or singleton numeric range.
 
     Args:
         schema: Definition for a private name or format.
@@ -230,10 +249,130 @@ def check_private_constraints(schema: Definition, root: Definition, *, credentia
     # Deleting a constraint would change which requests the client accepts.
     children = credential_schemas if credential_container else input_schemas
     candidates = walk_input_schemas(schema, root, children=children)
-    embedded_constraints = (bool({"default", "const", "enum", "pattern"}.intersection(candidate)) for candidate in candidates)
-    has_embedded_constraints = any(embedded_constraints)
+    literal_keywords = {"default", "const", "enum", "pattern"}
+    embedded_constraints = (not literal_keywords.isdisjoint(candidate) for candidate in candidates)
+    has_embedded_constraints = any(embedded_constraints) or has_private_numeric_value(schema, root, credential_container=credential_container)
     if has_embedded_constraints:
         raise BrowserError("Remove private defaults and constraints from the OpenAPI contract before generation.")
+
+
+def has_private_numeric_value(schema: Definition, root: Definition, *, credential_container: bool) -> bool:
+    """Return whether a private value or member is fixed by numeric bounds.
+
+    Args:
+        schema: One private input schema.
+        root: Validated document used for bundled references.
+        credential_container: True to include named members of a credential.
+    """
+    # Reuse the current type for alternative schemas of the same value. Members have their own types.
+    pending: list[tuple[Definition, NumericKind]] = [(schema, "number")]
+    visited: set[tuple[int, NumericKind]] = set()
+    while pending:
+        current, inherited_kind = pending.pop()
+        identity = (id(current), inherited_kind)
+        if identity in visited:
+            continue
+        visited.add(identity)
+
+        # A reference and each allOf branch constrain the same value. Optional branches are separate.
+        definitions = tuple(walk_input_schemas(current, root, children=required_value_schemas))
+        kind = numeric_kind(definitions, inherited_kind)
+        has_singleton = kind != "nonnumeric" and has_single_numeric_value(definitions, kind)
+        if has_singleton:
+            return True
+        pending.extend((child, kind) for child in same_private_value_schemas(current, root))
+        members = nested_input_schemas(current, credential_container=credential_container)
+        pending.extend((member, "number") for member in members)
+    return False
+
+
+def numeric_kind(definitions: tuple[Definition, ...], inherited: NumericKind) -> NumericKind:
+    """Return the numeric type shared by a value's unconditional constraints.
+
+    Args:
+        definitions: Current schema and unconditional references and composition branches.
+        inherited: Numeric type already imposed on the same value by its enclosing schema.
+    """
+    # Bounds on a string schema remain inapplicable even inside a child that omits its type.
+    nonnumeric_types = (excludes_numeric_values(item.get("type")) for item in definitions)
+    if inherited == "nonnumeric" or any(nonnumeric_types):
+        return "nonnumeric"
+    integer_types = (has_integer_number_type(item.get("type")) for item in definitions)
+    return "integer" if inherited == "integer" or any(integer_types) else "number"
+
+
+def has_single_numeric_value(definitions: tuple[Definition, ...], kind: NumericKind) -> bool:
+    """Return whether the schema's unconditional bounds admit one number.
+
+    Args:
+        definitions: Unconditionally applicable schemas for the same value.
+        kind: Numeric type against which the interval is evaluated.
+    """
+    # Use the strictest lower and upper bounds, including openness at equal endpoints.
+    lower_bounds = (bound for item in definitions for bound in numeric_bounds(item, "minimum", "exclusiveMinimum"))
+    upper_bounds = (bound for item in definitions for bound in numeric_bounds(item, "maximum", "exclusiveMaximum"))
+    lower = max(lower_bounds, key=lambda bound: (bound.value, not bound.inclusive), default=None)
+    upper = min(upper_bounds, key=lambda bound: (bound.value, bound.inclusive), default=None)
+    if lower is None or upper is None:
+        return False
+
+    # Integer endpoints can leave a single value even when their written bounds differ.
+    if kind == "integer":
+        first = math.ceil(lower.value) if lower.inclusive else math.floor(lower.value) + 1
+        last = math.floor(upper.value) if upper.inclusive else math.ceil(upper.value) - 1
+        return first == last
+    return lower.value == upper.value and lower.inclusive and upper.inclusive
+
+
+def excludes_numeric_values(value: JSONValue) -> bool:
+    """Return whether an explicit schema type excludes both integer and number values.
+
+    Args:
+        value: OpenAPI type name or array of types. None leaves the type unspecified.
+    """
+    if isinstance(value, list):
+        numeric_types = (kind in ("integer", "number") for kind in value)
+        return not any(numeric_types)
+    return isinstance(value, str) and value not in {"integer", "number"}
+
+
+def has_integer_number_type(value: JSONValue) -> bool:
+    """Return whether a schema limits its numeric values to integers.
+
+    Args:
+        value: The schema's type keyword, or None when absent.
+    """
+    if not isinstance(value, list):
+        return value == "integer"
+    numeric_types = [kind for kind in value if kind in ("integer", "number")]
+    return numeric_types == ["integer"]
+
+
+def numeric_bounds(schema: Definition, inclusive_key: str, exclusive_key: str) -> Iterator[NumericBound]:
+    """Yield finite limits on one side of a numeric range for OpenAPI 3.0 or 3.1.
+
+    Args:
+        schema: Current schema with optional numeric endpoints.
+        inclusive_key: Keyword for an ordinarily inclusive limit, minimum or maximum.
+        exclusive_key: Related exclusive keyword. It is a Boolean flag in OpenAPI 3.0.
+    """
+    inclusive = schema.get(inclusive_key)
+    exclusive = schema.get(exclusive_key)
+    if is_finite_bound(inclusive):
+        yield NumericBound(value=inclusive, inclusive=exclusive is not True)
+    if is_finite_bound(exclusive):
+        yield NumericBound(value=exclusive, inclusive=False)
+
+
+def is_finite_bound(value: JSONValue) -> TypeGuard[int | float]:
+    """Return whether a value is a finite numeric endpoint, excluding Boolean flags.
+
+    Args:
+        value: Parsed schema keyword value or None if absent.
+    """
+    is_integer = type(value) is int
+    is_finite_float = isinstance(value, float) and math.isfinite(value)
+    return is_integer or is_finite_float
 
 
 def walk_input_schemas(schema: Definition, root: Definition, *, children: Callable[[Definition, Definition], Iterator[Definition]]) -> Iterator[Definition]:
@@ -265,9 +404,32 @@ def input_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
         schema: Current private input or one of its alternatives.
         root: Validated document for resolving bundled references. Invalid pointers raise BrowserError.
     """
-    # A referenced or composed schema still controls the same private value.
-    yield from same_value_schemas(schema, root)
+    yield from same_private_value_schemas(schema, root)
+    yield from nested_input_schemas(schema, credential_container=False)
 
+
+def same_private_value_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
+    """Yield related schemas that inspect the same private value.
+
+    Args:
+        schema: Current schema, possibly containing conditional tests.
+        root: Validated document for resolving local references.
+    """
+    # References and conditional tests still describe the enclosing value rather than a member.
+    yield from same_value_schemas(schema, root)
+    for key in ("not", "if"):
+        child = schema.get(key)
+        if isinstance(child, dict):
+            yield child
+
+
+def nested_input_schemas(schema: Definition, *, credential_container: bool) -> Iterator[Definition]:
+    """Yield member schemas that can have a different numeric type from their parent.
+
+    Args:
+        schema: Current schema for a container or encoded value.
+        credential_container: True to include named credential properties.
+    """
     # Unnamed children and decoded content share the enclosing field's privacy.
     child_keywords = (
         "items",
@@ -275,8 +437,6 @@ def input_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
         "unevaluatedItems",
         "unevaluatedProperties",
         "propertyNames",
-        "not",
-        "if",
         "contains",
         "contentSchema",
     )
@@ -293,6 +453,8 @@ def input_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
         candidates = children.values() if isinstance(children, dict) else children
         child_schemas = (item for item in candidates if isinstance(item, dict))
         yield from child_schemas
+    if credential_container:
+        yield from credential_members(schema)
 
 
 def credential_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
@@ -304,6 +466,15 @@ def credential_schemas(schema: Definition, root: Definition) -> Iterator[Definit
     """
     # A named member such as value holds credential data within a credential object.
     yield from input_schemas(schema, root)
+    yield from credential_members(schema)
+
+
+def credential_members(schema: Definition) -> Iterator[Definition]:
+    """Yield named member schemas that can hold part of a credential.
+
+    Args:
+        schema: Current credential object, possibly without named properties.
+    """
     properties = schema.get("properties")
     if isinstance(properties, dict):
         members = (member for member in properties.values() if isinstance(member, dict))
@@ -336,6 +507,21 @@ def local_schema(root: Definition, reference: str) -> Definition | bool:
     except (IndexError, KeyError, ValueError):
         pass
     raise BrowserError("Check the bundled OpenAPI schema references before generation.")
+
+
+def referenced_object(definition: Definition, root: Definition) -> Iterator[Definition]:
+    """Yield only the object selected by a local reference, if there is one.
+
+    Args:
+        definition: Object possibly declaring a bundled $ref.
+        root: Validated document in which to resolve it.
+    """
+    # Boolean schemas contain no members. A nested schema is independent of object identity.
+    reference = definition.get("$ref")
+    if isinstance(reference, str):
+        target = local_schema(root, reference)
+        if isinstance(target, dict):
+            yield target
 
 
 def local_pointer_keys(reference: str) -> tuple[str, ...]:
@@ -491,7 +677,7 @@ def operation_parameters(target: LinkTarget, root: Definition) -> dict[tuple[str
     owners = (target.path_item, target.operation)
     for owner in owners:
         for parameter in owner.get("parameters", []):
-            resolved = walk_input_schemas(parameter, root, children=same_value_schemas)
+            resolved = walk_input_schemas(parameter, root, children=referenced_object)
             for candidate in resolved:
                 field = candidate.get("name")
                 location = candidate.get("in")
@@ -704,24 +890,20 @@ def link_property_evaluated(schema: Definition, root: Definition, member: str) -
         member: Literal object property name.
     """
     # Optional alternatives may not run, so only an allOf member or a reference can establish coverage.
-    schemas = walk_input_schemas(schema, root, children=required_link_schemas)
+    schemas = walk_input_schemas(schema, root, children=required_value_schemas)
     member_checks = (has_link_property_rule(candidate, member) for candidate in schemas)
     return any(member_checks)
 
 
-def required_link_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
-    """Yield directly applied schemas that always evaluate the same Link body object.
+def required_value_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
+    """Yield directly applied schemas that always evaluate the same value.
 
     Args:
         schema: Current schema, which can declare a local reference or allOf.
         root: Validated document containing referenced schemas.
     """
-    # A local reference and each allOf branch both constrain the enclosing object.
-    reference = schema.get("$ref")
-    if isinstance(reference, str):
-        target = local_schema(root, reference)
-        if isinstance(target, dict):
-            yield target
+    # A local reference and each allOf branch both constrain the enclosing value.
+    yield from referenced_object(schema, root)
     alternatives = schema.get("allOf")
     if isinstance(alternatives, list):
         yield from (candidate for candidate in alternatives if isinstance(candidate, dict))
@@ -903,6 +1085,17 @@ def prepare_keyword(key: str, value: JSONValue, root: Definition, *, context: Ob
             raise BrowserError("Remove private values from OpenAPI patterns before generation.")
         return value
 
+    # URLs have URI delimiters and percent encoding, unlike description text.
+    url_keywords = {"url", "authorizationUrl", "tokenUrl", "refreshUrl", "openIdConnectUrl", "operationRef", "externalValue"}
+    is_url = key in url_keywords and isinstance(value, str)
+    if is_url:
+        return prepare_openapi_url(value)
+
+    # Server URLs can contain variables declared on each server object.
+    is_server_list = key == "servers" and isinstance(value, list)
+    if is_server_list:
+        return [prepare_value(server, root, context="server") for server in value]
+
     # Security requirements are a list of maps keyed by scheme names.
     is_security_list = key == "security" and isinstance(value, list)
     if is_security_list:
@@ -912,6 +1105,59 @@ def prepare_keyword(key: str, value: JSONValue, root: Definition, *, context: Ob
     if isinstance(value, dict):
         return prepare_keyword_object(key, value, root, context=context)
     return prepare_value(value, root)
+
+
+def prepare_openapi_url(url: str, *, allows_template: Callable[[str], bool] | None = None) -> str:
+    """Return a validated executable URL unchanged after checking private literals.
+
+    Args:
+        url: Original OpenAPI URL or relative reference, possibly percent-encoded.
+        allows_template: Optional query confirming a declared template variable. Defaults to None.
+
+    Raises:
+        BrowserError: A URL contains a recognizable private value, which is omitted from the error.
+    """
+    has_private_wire_value = private_wire_key(url, allows_template=allows_template)
+    has_private_url_value = has_private_wire_value or has_private_url_labels(url)
+    if has_private_url_value:
+        raise BrowserError("Remove private values from OpenAPI URLs before generation.")
+    return url
+
+
+def has_private_url_labels(url: str) -> bool:
+    """Check decoded path, query and fragment text for recognizable colon labels.
+
+    Args:
+        url: Original OpenAPI URL or relative reference.
+    """
+    # Hosts and port numbers are not field assignments.
+    try:
+        parts = urlsplit(url)
+        components = (parts.path, parts.query, parts.fragment)
+    except ValueError:
+        components = (url,)
+    decoded = (unquote(component) for component in components)
+    for text in decoded:
+        if private_credential_text(text, check_assignments=False):
+            return True
+
+        # Require a qualified identifier label so a public action such as record:search stays usable.
+        labels = re.finditer(r"\b([\w-]+(?:id|name|number))\s*:", text, re.IGNORECASE)
+        private_names = (private_field(label.group(1)) for label in labels)
+        if any(private_names):
+            return True
+    return False
+
+
+def prepare_server_url(url: str, server: Definition) -> str:
+    """Return a server URL unchanged if its literals and declared variables are safe.
+
+    Args:
+        url: Original server URL or URL template.
+        server: Validated Server Object with an optional variables map.
+    """
+    variables = server.get("variables", {})
+    return prepare_openapi_url(url, allows_template=lambda name: name in variables)
 
 
 def check_security_requirement(requirement: Definition) -> None:
@@ -1052,7 +1298,7 @@ def prepare_paths(paths: Definition, root: Definition) -> Definition:
     for path, item in routes:
         if private_path(path, item, root):
             raise BrowserError("Remove private values from OpenAPI paths before generation.")
-    return prepare_object(paths, root)
+    return prepare_object(paths, root, context="paths")
 
 
 def private_path(path: str, item: Definition, root: Definition) -> bool:
@@ -1104,7 +1350,7 @@ def required_path_parameters(owners: Iterable[Definition], root: Definition) -> 
     # References can supply the declaration without repeating it at the point of use.
     parameters = (item for owner in owners for item in owner.get("parameters", []))
     for parameter in parameters:
-        resolved = walk_input_schemas(parameter, root, children=same_value_schemas)
+        resolved = walk_input_schemas(parameter, root, children=referenced_object)
         for candidate in resolved:
             name = candidate.get("name")
             is_path_argument = candidate.get("in") == "path" and candidate.get("required") is True
@@ -1416,13 +1662,30 @@ def private_text(text: str) -> bool:
     has_private_literal = private_literal_text(text) or contains_private_assignment(text)
     if has_private_literal:
         return True
-    credential = r"(?:authorization|cookie|password|secret|session(?:[-_ ]?id)?|token|(?:api|access|private)[-_ ]?key)\s*(?:[:=]|\bis\s+)"
-    credential_value = r"\b(?:session[-_ ]?(?:token|id)|api[-_ ]?key|password|secret)\s+\S*[0-9_-]\S*"
+    if private_credential_text(text):
+        return True
 
     # Record labels also occur in camel case, such as accountId.
-    label = r"\b(?:sample|example|account|customer|employee|email|name|address|phone|user|record)(?:[-_ ]?(?:id|number|name|record))?\s*[:=]"
+    label = r"\b(?:sample|example|account|customer|employee|email|name|address|phone|tenant|user|record)(?:[-_ ]?(?:id|number|name|record))?\s*[:=]"
     example = r"\b(?:example|sample)\s+(?:record|value|account)\b|\{\s*[\"']"
-    patterns = (credential, credential_value, label, example)
+    patterns = (label, example)
+    matches = (re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
+    return any(matches)
+
+
+def private_credential_text(text: str, *, check_assignments: bool = True) -> bool:
+    """Return whether the text labels a credential value.
+
+    Args:
+        text: Decoded documentation or URL text, possibly empty.
+        check_assignments: Include equals signs in the label syntax by default.
+            Disable them when URI assignment syntax was checked separately.
+    """
+    # URI templates can legitimately assign a runtime value. Colon labels still expose literals.
+    separator = r"[:=]" if check_assignments else ":"
+    credential = rf"(?:authorization|cookie|password|secret|session(?:[-_ ]?id)?|token|(?:api|access|private)[-_ ]?key)\s*(?:{separator}|\bis\s+)"
+    credential_value = r"\b(?:session[-_ ]?(?:token|id)|api[-_ ]?key|password|secret)\s+\S*[0-9_-]\S*"
+    patterns = (credential, credential_value)
     matches = (re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
     return any(matches)
 

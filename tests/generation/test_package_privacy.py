@@ -17,19 +17,21 @@ from website_client.package_privacy import package_openapi, package_schema
 PRIVATE_GRAPHQL_NAME = "c13dce65efde49fc87c2f9b00294fe0e"
 
 
-def test_schema_descriptions_keep_safe_help_and_original_digest(tmp_path: Path) -> None:
-    """The schema and SDK omit a credential but keep useful field documentation.
+@pytest.mark.parametrize("label", ["Bearer", "tenant:", "tenantId:", "tenant_number:"])
+def test_schema_descriptions_keep_safe_help_and_original_digest(tmp_path: Path, label: str) -> None:
+    """The schema and SDK omit a private sample but keep useful field documentation.
 
     Args:
         tmp_path: Disposable schema, query and generated package directory.
+        label: Bearer scheme or tenant label introducing the synthetic value.
     """
     # Exercise schema documentation and operation comments with one synthetic marker.
-    credential = "session-6Dej"
+    sample = "opaque-q2Z"
     safe_help = "Return the current record."
     schema = tmp_path / "schema.graphql"
-    schema.write_text(f'"Bearer {credential}" type Query {{ "{safe_help}" record: String! }}')
+    schema.write_text(f'"{label} {sample}" type Query {{ "{safe_help}" record: String! }}')
     operations = tmp_path / "read.graphql"
-    operations.write_text(f"query Read {{ record }} # {credential}")
+    operations.write_text(f"query Read {{ record }} # {sample}")
     output = tmp_path / "client"
 
     # Record both digests before generation so changing either input would fail the test.
@@ -44,7 +46,7 @@ def test_schema_descriptions_keep_safe_help_and_original_digest(tmp_path: Path) 
     published_schema = (output / "schema.graphql").read_text()
     documented = safe_help in published_schema
     assert documented, "The published schema lost its safe field documentation."
-    assert_project_excludes_samples(output, (credential.encode(),))
+    assert_project_excludes_samples(output, (sample.encode(),))
 
 
 @pytest.mark.parametrize("with_schema", [True, False])
