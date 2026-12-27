@@ -202,3 +202,65 @@ def test_private_parameter_constraints_follow_the_schema(composition: str) -> No
 
     with pytest.raises(BrowserError, match="private defaults"):
         package_openapi(source)
+
+
+@pytest.mark.parametrize("with_schema", [True, False], ids=["declaration", "literal"])
+def test_graphql_private_enum_names_stop_generation(tmp_path: Path, capsys: pytest.CaptureFixture[str], with_schema: bool) -> None:
+    """Reject a recognizable identifier in an unused schema member or an operation literal.
+
+    Args:
+        tmp_path: Temporary parent for the inputs and requested project.
+        capsys: Capture both command streams to check diagnostic privacy.
+        with_schema: True for an unused declaration, False for an operation-only literal.
+    """
+    # Use a legal GraphQL name with the shape of a private account identifier.
+    sample = "c13dce65efde49fc87c2f9b00294fe0e"
+    inputs = enum_arguments(tmp_path, with_schema, sample)
+    output = tmp_path / "client"
+
+    status = main(["generate", *inputs, "--output", str(output)])
+
+    # The command should identify the affected construct without printing its value.
+    assert_private_rejection(status, capsys, output, sample, "enum")
+
+
+def enum_arguments(directory: Path, with_schema: bool, member: str) -> list[str]:
+    """Write an enum example and return CLI input flags for the selected generation path.
+
+    Args:
+        directory: Existing temporary directory for the input files.
+        with_schema: True to declare the member or False to use it in a standalone operation.
+        member: GraphQL enum name to exercise in exactly one location.
+    """
+    # Isolate the declaration from the literal by using a known public argument in schema mode.
+    if not with_schema:
+        return manifest_arguments(directory, f"query Read {{ record(state: {member}) }}")
+
+    # Keep the additional member unused so the schema itself must be checked.
+    schema = directory / "schema.graphql"
+    schema.write_text(f"enum State {{ ACTIVE {member} }} type Query {{ record(state: State!): String }}")
+    operations = directory / "read.graphql"
+    operations.write_text("query Read { record(state: ACTIVE) }")
+    return ["--graphql-schema", str(schema), "--operations", str(operations)]
+
+
+@pytest.mark.parametrize("with_schema", [True, False], ids=["declaration", "literal"])
+def test_graphql_keeps_public_enum_names(tmp_path: Path, with_schema: bool) -> None:
+    """Publish an ordinary state name in the schema or operation that supplied it.
+
+    Args:
+        tmp_path: Temporary parent for the inputs and generated project.
+        with_schema: True for an unused declaration, False for an operation-only literal.
+    """
+    # Both generation paths should retain a public enum name without quoting it.
+    inputs = enum_arguments(tmp_path, with_schema, "PAUSED")
+    output = tmp_path / "client"
+
+    status = main(["generate", *inputs, "--output", str(output)])
+
+    # Verify the generated input document as well as the command result.
+    assert status == 0, "A public enum name should allow generation."
+    document = output / "schema.graphql" if with_schema else output / "operations" / "read.graphql"
+    expected = "PAUSED" if with_schema else "state: PAUSED"
+    preserved = expected in document.read_text()
+    assert preserved, "Generation lost the public enum declaration or operation literal."

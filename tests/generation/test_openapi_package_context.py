@@ -774,13 +774,13 @@ def test_private_field_declarations_without_values_survive_generation(tmp_path: 
     assert published == expected, "Generation removed or renamed an ordinary private field declaration."
 
 
-@pytest.mark.parametrize("expression", ["$url", "$method", "$statusCode"])
+@pytest.mark.parametrize("expression", ["$url", "$method", "$statusCode", "$response.body#", "$request.body#"])
 def test_runtime_link_values_survive_on_a_private_parameter(tmp_path: Path, expression: str) -> None:
     """Keep an exact OpenAPI runtime reference even when it supplies a private parameter.
 
     Args:
         tmp_path: Temporary parent for the generated client.
-        expression: Runtime URL, method or response status expression.
+        expression: Runtime URL, method, status or whole-body reference with an empty JSON pointer.
     """
     # Runtime expressions carry no recorded account data.
     source = token_link_source(expression)
@@ -812,14 +812,14 @@ def token_link_source(value: str, *, reusable: bool = False) -> str:
     return json.dumps(definition)
 
 
-@pytest.mark.parametrize("expression", ["$url", "$method", "$statusCode"])
+@pytest.mark.parametrize("expression", ["$url", "$method", "$statusCode", "$response.body#", "$request.body#"])
 @pytest.mark.parametrize("prefix", [True, False], ids=["prefix", "suffix"])
 def test_link_text_around_a_runtime_expression_stops_generation(tmp_path: Path, expression: str, prefix: bool) -> None:
     """Reject private parameter values that only partly match a runtime expression.
 
     Args:
         tmp_path: Temporary parent for the requested project.
-        expression: Runtime URL, method or response status expression.
+        expression: Runtime URL, method, status or whole-body reference with an empty JSON pointer.
         prefix: True to prepend literal data, False to append it.
     """
     # Neither a prefix nor a suffix can be supplied by the runtime expression.
@@ -1511,9 +1511,9 @@ def test_operation_without_responses_rejects_a_private_parameter_default() -> No
         package_openapi(json.dumps(definition))
 
 
-@pytest.mark.parametrize("pattern", ["^session_token$", "^accountId$"])
-def test_exact_private_property_pattern_blocks_a_stored_default(tmp_path: Path, pattern: str) -> None:
-    """Apply private field rules when anchors select exactly one credential or account name.
+@pytest.mark.parametrize("pattern", ["^session_token$", "^accountId$", "session_token$"])
+def test_private_property_pattern_blocks_a_stored_default(tmp_path: Path, pattern: str) -> None:
+    """Apply private field rules to exact and suffix patterns naming private fields.
 
     Args:
         tmp_path: Temporary parent for the requested project.
@@ -1527,17 +1527,17 @@ def test_exact_private_property_pattern_blocks_a_stored_default(tmp_path: Path, 
     assert_private_input_rejected(tmp_path, source, sample)
 
 
-@pytest.mark.parametrize("pattern", ["^account_status$", "^session_token$"])
-def test_exact_property_pattern_preserves_safe_declarations(tmp_path: Path, pattern: str) -> None:
+@pytest.mark.parametrize("pattern", ["^account_status$", "^session_token$", "account_status$", "session_token$"])
+def test_property_pattern_preserves_safe_declarations(tmp_path: Path, pattern: str) -> None:
     """Keep the published anchors, a public status default and a credential declaration without data.
 
     Args:
         tmp_path: Temporary parent for the generated client.
-        pattern: Exact property name expression for a public status or a session token.
+        pattern: Exact or suffix pattern for a public status or a session token.
     """
     # Only the public field has a stored value.
     schema = {"type": "string"}
-    if pattern == "^account_status$":
+    if pattern.endswith("account_status$"):
         schema["default"] = "active"
     source = response_property_source("details", {"type": "object", "patternProperties": {pattern: schema}})
     expected = json.loads(source)
@@ -1545,7 +1545,7 @@ def test_exact_property_pattern_preserves_safe_declarations(tmp_path: Path, patt
     published = published_definition(tmp_path, source)
 
     # Deriving a field name for privacy must leave the regex unchanged.
-    assert published == expected, "The exact property expression or its safe schema changed."
+    assert published == expected, "The property expression or its safe schema changed."
 
 
 @pytest.mark.parametrize("component", ["Account", "Record"])
@@ -1748,3 +1748,79 @@ def test_account_link_preserves_a_query_object_declared_by_media_type(tmp_path: 
 
     # The published link and its typed query parameter must agree with the original contract.
     assert published == definition, "Generation changed the JSON account parameter or its linked status."
+
+
+@pytest.mark.parametrize("keyword", ["allOf", "$ref"])
+def test_link_keeps_a_public_member_evaluated_by_a_required_schema(tmp_path: Path, keyword: str) -> None:
+    """Preserve a public status when a required schema evaluates it before the password fallback.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+        keyword: allOf for an inline branch or $ref for a local schema reference.
+    """
+    # The enclosing schema supplies no properties of its own.
+    source = composed_link_source(keyword, "status", "active")
+    expected = json.loads(source)
+
+    published = published_definition(tmp_path, source)
+
+    # Both the public value and the private fallback must remain in the published contract.
+    assert published == expected, "Generation changed the public status or its composed schema."
+
+
+def composed_link_source(keyword: str, field: str, value: str) -> str:
+    """Return a linked request with a password fallback for unevaluated members.
+
+    Args:
+        keyword: allOf or $ref to require the status schema, anyOf to make its application uncertain.
+        field: Name of the sole member in the linked request body.
+        value: Literal supplied for that member.
+    """
+    # The target combines a public status declaration with a private fallback in OpenAPI 3.1.
+    definition = json.loads(component_link_source("Record", {field: value}))
+    definition["openapi"] = "3.1.0"
+    schemas = definition["components"]["schemas"]
+    public = {"type": "object", "properties": {"status": {"type": "string"}}}
+    target = {"type": "object", "unevaluatedProperties": {"type": "string", "format": "password"}}
+    schemas["Record"] = target
+
+    # An alternative branch can accept the request without evaluating the status member.
+    if keyword == "$ref":
+        schemas["Details"] = public
+        target["$ref"] = "#/components/schemas/Details"
+    elif keyword == "anyOf":
+        target["anyOf"] = [dict(public, required=["category"]), {"type": "object"}]
+    else:
+        target["allOf"] = [public]
+    return json.dumps(definition)
+
+
+@pytest.mark.parametrize(("keyword", "field"), [("allOf", "extra"), ("$ref", "extra"), ("anyOf", "status")])
+def test_link_rejects_a_literal_without_guaranteed_public_evaluation(tmp_path: Path, keyword: str, field: str) -> None:
+    """Reject a stored value when the private fallback can still apply to the linked member.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        keyword: allOf, local $ref or anyOf in the destination schema.
+        field: Undeclared extra member or status declared only in an inapplicable branch.
+    """
+    # A missing category prevents the optional status declaration from evaluating the member.
+    sample = "opaque-t9Z"
+    source = composed_link_source(keyword, field, sample)
+
+    assert_private_input_rejected(tmp_path, source, sample)
+
+
+def test_link_applies_sibling_additional_properties_to_a_composed_status(tmp_path: Path) -> None:
+    """Reject a literal when only an allOf branch declares the linked member.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+    """
+    # additionalProperties considers only declarations in its own schema.
+    sample = "opaque-t9Z"
+    definition = json.loads(composed_link_source("allOf", "status", sample))
+    target = definition["components"]["schemas"]["Record"]
+    target["additionalProperties"] = target.pop("unevaluatedProperties")
+
+    assert_private_input_rejected(tmp_path, json.dumps(definition), sample)

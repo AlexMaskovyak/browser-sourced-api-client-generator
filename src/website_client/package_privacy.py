@@ -12,6 +12,8 @@ from graphql import (
     ArgumentNode,
     DirectiveNode,
     DocumentNode,
+    EnumValueDefinitionNode,
+    EnumValueNode,
     GraphQLSchema,
     InputValueDefinitionNode,
     IntValueNode,
@@ -634,16 +636,17 @@ def link_value_schemas(schemas: tuple[Definition, ...], root: Definition, member
     for schema in schemas:
         candidates = walk_input_schemas(schema, root, children=same_value_schemas)
         for candidate in candidates:
-            members.extend(link_members(candidate, member))
+            members.extend(link_members(candidate, member, root))
     return tuple(members)
 
 
-def link_members(schema: Definition, member: str | int) -> Iterator[Definition]:
+def link_members(schema: Definition, member: str | int, root: Definition) -> Iterator[Definition]:
     """Yield member schemas from one target schema, including fallback constraints.
 
     Args:
         schema: One OpenAPI schema alternative for the enclosing value.
         member: Object key or zero-based array index.
+        root: Validated document used to resolve referenced property declarations.
     """
     if isinstance(member, int):
         yield from link_array_members(schema, member)
@@ -659,13 +662,70 @@ def link_members(schema: Definition, member: str | int) -> Iterator[Definition]:
     possible_schemas = (candidate for match, candidate in applicability if match != "no_match")
     yield from (candidate for candidate in possible_schemas if isinstance(candidate, dict))
 
-    # An ambiguous match can add constraints, but it cannot rule out fallback constraints.
+    # additionalProperties only considers declarations on the same schema.
     definite_matches = (match == "match" for match, _ in applicability)
-    is_extra = member not in properties and not any(definite_matches)
-    if is_extra:
-        extra = schema.get("additionalProperties", schema.get("unevaluatedProperties"))
-        if isinstance(extra, dict):
-            yield extra
+    has_local_match = member in properties or any(definite_matches)
+    if has_local_match:
+        return
+    if "additionalProperties" in schema:
+        additional = schema["additionalProperties"]
+        if isinstance(additional, dict):
+            yield additional
+        return
+
+    # unevaluatedProperties also considers declarations inherited through definite composition.
+    unevaluated = schema.get("unevaluatedProperties")
+    needs_fallback = isinstance(unevaluated, dict) and not link_property_evaluated(schema, root, member)
+    if needs_fallback:
+        yield unevaluated
+
+
+def link_property_evaluated(schema: Definition, root: Definition, member: str) -> bool:
+    """Return whether a Link body key is definitely evaluated by this schema or its unconditional children.
+
+    Args:
+        schema: Schema that owns unevaluatedProperties.
+        root: Validated document used to resolve local references.
+        member: Literal object property name.
+    """
+    # Optional alternatives may not run, so only an allOf member or a reference can establish coverage.
+    schemas = walk_input_schemas(schema, root, children=required_link_schemas)
+    member_checks = (has_link_property_rule(candidate, member) for candidate in schemas)
+    return any(member_checks)
+
+
+def required_link_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
+    """Yield directly applied schemas that always evaluate the same Link body object.
+
+    Args:
+        schema: Current schema, which can declare a local reference or allOf.
+        root: Validated document containing referenced schemas.
+    """
+    # A local reference and each allOf branch both constrain the enclosing object.
+    reference = schema.get("$ref")
+    if isinstance(reference, str):
+        target = local_schema(root, reference)
+        if isinstance(target, dict):
+            yield target
+    alternatives = schema.get("allOf")
+    if isinstance(alternatives, list):
+        yield from (candidate for candidate in alternatives if isinstance(candidate, dict))
+
+
+def has_link_property_rule(schema: Definition, member: str) -> bool:
+    """Return whether one schema alone applies a definite property rule to a Link key.
+
+    Args:
+        schema: A schema known to apply to the enclosing object.
+        member: Literal object property name.
+    """
+    # An explicit additionalProperties rule covers any name outside its own declarations.
+    has_direct_rule = "additionalProperties" in schema or member in schema.get("properties", {})
+    if has_direct_rule:
+        return True
+    patterns = schema.get("patternProperties", {})
+    matches = (link_property_match(pattern, member) == "match" for pattern in patterns)
+    return any(matches)
 
 
 def link_array_members(schema: Definition, index: int) -> Iterator[Definition]:
@@ -784,7 +844,7 @@ def public_link_expression(value: JSONValue) -> bool:
     if is_exchange_value:
         return True
     exchange_field = re.fullmatch(
-        r"\$(?:request|response)\.(?:body(?:#/\S*)?|(?:header|query|path)\.[\w.-]+)",
+        r"\$(?:request|response)\.(?:body(?:#(?:/\S*)?)?|(?:header|query|path)\.[\w.-]+)",
         value,
     )
     return exchange_field is not None and not private_text(value)
@@ -917,12 +977,12 @@ def prepare_pattern_properties(entries: Definition, root: Definition) -> Definit
         entries: Validated map from property-name patterns to schemas.
         root: Validated document used for local schema references.
     """
-    # An exact pattern such as ^session_token$ names the same field as a literal property key.
+    # A literal suffix has the same private ending as the names it matches.
     check_public_wire_keys(entries, location="named entries", is_private_key=private_pattern_key)
     result = {}
     for pattern, schema in entries.items():
-        exact_name = exact_pattern_name(pattern)
-        field = pattern if exact_name is None else exact_name
+        suffix = literal_pattern_suffix(pattern)
+        field = pattern if suffix is None else suffix
         result[pattern] = prepare_value(schema, root, field=field)
     return result
 
@@ -1096,10 +1156,22 @@ def exact_pattern_name(pattern: str) -> str | None:
         pattern: OpenAPI property-name regex, possibly with operators or literal escapes.
     """
     # Only two anchors and literal characters describe one exact property.
-    fully_anchored = pattern.startswith("^") and pattern.endswith("$")
-    if not fully_anchored:
+    if not pattern.startswith("^"):
         return None
-    return literal_pattern_text(pattern[1:-1])
+    return literal_pattern_suffix(pattern)
+
+
+def literal_pattern_suffix(pattern: str) -> str | None:
+    """Return the literal name or suffix before an end anchor, or None.
+
+    Args:
+        pattern: OpenAPI property-name regex, possibly anchored at both ends.
+    """
+    # The literal scanner rejects operators and a dangling escape from an escaped dollar sign.
+    if not pattern.endswith("$"):
+        return None
+    literal = pattern[:-1].removeprefix("^")
+    return literal_pattern_text(literal)
 
 
 def literal_pattern_text(pattern: str) -> str | None:
@@ -1480,6 +1552,9 @@ class PackageValues(Visitor):
         if node.kind in {"int_value", "float_value"}:
             self.check_number(node, parent)
             return None
+        if isinstance(node, (EnumValueNode, EnumValueDefinitionNode)):
+            check_graphql_enum(node)
+            return None
         if not isinstance(node, StringValueNode):
             return None
 
@@ -1509,6 +1584,18 @@ class PackageValues(Visitor):
             raise BrowserError("Supply GraphQL numeric input through variables instead of embedding record values.")
         if isinstance(parent, VariableDefinitionNode):
             self.numeric_defaults.add(parent.variable.name.value)
+
+
+def check_graphql_enum(node: EnumValueNode | EnumValueDefinitionNode) -> None:
+    """Reject an enum symbol that contains a recognizable private literal.
+
+    Args:
+        node: Enum literal in an executable input or an enum member in a schema declaration.
+    """
+    # Enum names are executable symbols and cannot be rewritten without changing the contract.
+    symbol = node.value if isinstance(node, EnumValueNode) else node.name.value
+    if private_literal_text(symbol):
+        raise BrowserError("Remove private identifiers from GraphQL enum values before generation.")
 
 
 def pagination_input(parent: Parent | None) -> bool:
