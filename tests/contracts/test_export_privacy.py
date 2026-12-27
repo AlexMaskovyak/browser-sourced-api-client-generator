@@ -972,6 +972,7 @@ def test_operation_callback_can_reference_a_vetted_callback() -> None:
         ("parameters", {}, True),
         ("schemas", {"type": "string"}, True),
         ("pathItems", {"description": "Public"}, True),
+        ("pathItems", {"sample": "Public"}, False),
     ],
 )
 def test_reference_siblings_follow_the_declaration_kind(section: str, sibling: dict[str, object], expected: bool) -> None:
@@ -1095,3 +1096,178 @@ def test_callback_aliases_decode_fragments_once(pointer: str, trust_original: bo
     decision = review_export("manifest.json", _definition_bytes(definition), public_text=vocabulary)
 
     assert decision.approved is expected, "Review failed to distinguish callback resolution from approval of the original bytes"
+
+
+@pytest.mark.parametrize(
+    ("section", "target", "expected"),
+    [
+        ("responses", "responses/Item", True),
+        ("responses", "responses/Missing", False),
+        ("responses", "responses/Alias", False),
+        ("responses", "headers/Item", False),
+        ("headers", "headers/Item", True),
+        ("headers", "headers/Missing", False),
+        ("headers", "headers/Alias", False),
+        ("headers", "parameters/Item", False),
+        ("parameters", "parameters/Item", True),
+        ("parameters", "headers/Item", False),
+    ],
+)
+def test_component_aliases_require_a_resolved_target_of_the_declared_kind(
+    section: str,
+    target: str,
+    expected: bool,
+) -> None:
+    """Withhold missing, circular or mismatched references even when all text is public.
+
+    Args:
+        section: Responses, headers or parameters collection that owns the alias.
+        target: Component collection and name reached through the intermediate reference.
+        expected: Whether the chain ends at a concrete declaration of the correct kind.
+    """
+    # Keep every pointer public so only resolution and declaration kind affect approval.
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "components",
+            "responses",
+            "headers",
+            "parameters",
+            "Item",
+            "Alias",
+            "Intermediate",
+            "$ref",
+            "description",
+            "Public",
+            "schema",
+            "type",
+            "string",
+            "name",
+            "in",
+            "query",
+            "#/components/responses/Item",
+            "#/components/responses/Missing",
+            "#/components/responses/Alias",
+            "#/components/headers/Item",
+            "#/components/parameters/Item",
+            "#/components/headers/Missing",
+            "#/components/headers/Alias",
+            "#/components/responses/Intermediate",
+            "#/components/headers/Intermediate",
+            "#/components/parameters/Intermediate",
+        }
+    )
+    components: dict[str, dict[str, object]] = {
+        "responses": {"Item": {"description": "Public"}},
+        "headers": {"Item": {"schema": {"type": "string"}}},
+        "parameters": {"Item": {"name": "Item", "in": "query", "schema": {"type": "string"}}},
+    }
+    components[section]["Alias"] = {"$ref": f"#/components/{section}/Intermediate"}
+    components[section]["Intermediate"] = {"$ref": f"#/components/{target}"}
+    definition = {"openapi": "3.1.0", "info": {"title": "Inventory", "version": "1"}, "paths": {}, "components": components}
+
+    # Exercise the complete manifest review, including embedded document validation.
+    decision = review_export("manifest.json", _definition_bytes(definition), public_text=vocabulary)
+
+    assert decision.approved is expected, f"Review mishandled the {section} alias chain ending at {target}"
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("#/components/pathItems/Item", True),
+        ("#/components/pathItems/Missing", False),
+        ("#/components/pathItems/Alias", False),
+        ("#/paths/~1items", True),
+        ("#/webhooks/Item", True),
+    ],
+)
+def test_reusable_path_item_requires_a_concrete_local_target(target: str, expected: bool) -> None:
+    """Approve a path alias only if its pointer reaches a concrete Path Item.
+
+    Args:
+        target: Vetted local pointer to a reusable path, endpoint or webhook.
+        expected: Whether the pointer resolves without a cycle.
+    """
+    # Include each supported location so the target alone determines the result.
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.1.0",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "/items",
+            "components",
+            "pathItems",
+            "webhooks",
+            "Item",
+            "Alias",
+            "$ref",
+            "#/components/pathItems/Item",
+            "#/components/pathItems/Missing",
+            "#/components/pathItems/Alias",
+            "#/paths/~1items",
+            "#/webhooks/Item",
+        }
+    )
+    definition = {
+        "openapi": "3.1.0",
+        "info": {"title": "Inventory", "version": "1"},
+        "paths": {"/items": {}},
+        "webhooks": {"Item": {}},
+        "components": {"pathItems": {"Item": {}, "Alias": {"$ref": target}}},
+    }
+
+    decision = review_export("manifest.json", _definition_bytes(definition), public_text=vocabulary)
+
+    assert decision.approved is expected, f"Review mishandled the Path Item pointer {target}"
+
+
+def test_path_item_reference_preserves_a_public_operation_sibling() -> None:
+    """Approve an OpenAPI 3.0 path that adds a public GET beside its reference."""
+    # The 3.0 validator permits operation siblings on inline paths.
+    vocabulary = frozenset(
+        {
+            "api.json",
+            "openapi",
+            "3.0.3",
+            "info",
+            "title",
+            "Inventory",
+            "version",
+            "1",
+            "paths",
+            "/items",
+            "/alias",
+            "$ref",
+            "#/paths/~1items",
+            "get",
+            "responses",
+            "200",
+            "description",
+            "Public",
+        }
+    )
+    operation = {"responses": {"200": {"description": "Public"}}}
+    definition = {
+        "openapi": "3.0.3",
+        "info": {"title": "Inventory", "version": "1"},
+        "paths": {"/items": {}, "/alias": {"$ref": "#/paths/~1items", "get": operation}},
+    }
+
+    decision = review_export("manifest.json", _definition_bytes(definition), public_text=vocabulary)
+
+    assert decision.approved, "Review withheld a supported GET beside a Path Item reference"
