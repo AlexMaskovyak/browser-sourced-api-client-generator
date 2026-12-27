@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import replace
 from itertools import chain
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import unquote, unquote_to_bytes, urljoin, urlsplit
 
 from .browser import BrowserError, origin
@@ -18,6 +18,25 @@ if TYPE_CHECKING:
     from .discovery import Discovery
 
 PathTemplate = tuple[tuple[bytes, ...], ...]
+
+
+OpenAPIPaths = Mapping[str, Collection[str]]
+PathsByEndpoint = Mapping[str, OpenAPIPaths]
+OPENAPI_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
+
+
+class _ServerAddress(NamedTuple):
+    """Identify a server before replacing private path segments in the exported URL."""
+
+    origin: tuple[str, int]
+    prefix: tuple[bytes, ...]
+
+
+class _ServerBinding(NamedTuple):
+    """Keep a published endpoint and the original address used to check ownership."""
+
+    endpoint: str
+    address: _ServerAddress
 
 
 def locations(values: Iterable[str]) -> list[str]:
@@ -53,7 +72,7 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
     """
     artifacts: dict[str, Artifact] = {}
     targets: dict[str, Service] = {}
-    paths_by_artifact: dict[str, Mapping[str, Collection[str]]] = {}
+    paths_by_artifact: dict[str, PathsByEndpoint] = {}
     gql_endpoints = locations(discovery.graphql_endpoints)
     gql_schemas, operations = [], []
     for name, content in files.items():
@@ -89,33 +108,27 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
             )
         artifacts[item.id] = item
         if kind is Kind.OPENAPI:
-            paths_by_artifact[item.id] = _declared_path_methods(spec)
-            # Published server URLs own the API address; relative URLs require
-            # the observed specification location. Unresolved definitions stay
-            # in the manifest for explicit binding instead of guessed endpoints.
+            # Keep publishing top-level servers. Apply narrower server overrides only to their evidence.
             bases = sources or [""]
-            for server in spec.get("servers", [{"url": "/"}]):
-                for base in bases:
-                    try:
-                        endpoint = observed_endpoint(urljoin(base, server["url"]))
-                        target = Service.create(
-                            Protocol.OPENAPI,
-                            endpoint,
-                            item.id,
-                            confidence=Confidence.INFERRED if inferred else Confidence.PUBLISHED,
-                        )
-                    except (BrowserError, KeyError, ValueError):
-                        continue
-                    prior = targets.get(target.id)
-                    if prior and prior.schema_artifact != target.schema_artifact:
-                        if prior.confidence is Confidence.INFERRED and not inferred:
-                            targets[target.id] = target
-                        elif not inferred and prior.confidence is not Confidence.INFERRED:
-                            # Preserve both versions as explicit choices.
-                            target = replace(target, id=target.id + "-" + item.sha256[:8])
-                            targets[target.id] = target
-                    else:
+            paths_by_endpoint = _declared_paths_by_endpoint(spec, bases)
+            paths_by_artifact[item.id] = paths_by_endpoint
+            for endpoint in paths_by_endpoint:
+                target = Service.create(
+                    Protocol.OPENAPI,
+                    endpoint,
+                    item.id,
+                    confidence=Confidence.INFERRED if inferred else Confidence.PUBLISHED,
+                )
+                prior = targets.get(target.id)
+                if prior and prior.schema_artifact != target.schema_artifact:
+                    if prior.confidence is Confidence.INFERRED and not inferred:
                         targets[target.id] = target
+                    elif not inferred and prior.confidence is not Confidence.INFERRED:
+                        # Preserve both versions as explicit choices.
+                        target = replace(target, id=target.id + "-" + item.sha256[:8])
+                        targets[target.id] = target
+                else:
+                    targets[target.id] = target
         elif kind is Kind.GRAPHQL_SCHEMA:
             gql_schemas.append((item, sources))
         elif kind is Kind.GRAPHQL_OPERATIONS and name != "operations.graphql":
@@ -147,36 +160,112 @@ def capture_manifest(discovery: "Discovery", files: Mapping[str, str]) -> Manife
     return Manifest.create(tuple(artifacts.values()), services)
 
 
-def _declared_path_methods(spec: Mapping[str, Any]) -> dict[str, set[str]]:
-    """Return method keys for declared paths, including bundled Path Items.
+def _declared_paths_by_endpoint(
+    spec: Mapping[str, Any], bases: Iterable[str], *, operation_methods: frozenset[str] = OPENAPI_METHODS
+) -> dict[str, dict[str, set[str]]]:
+    """Return declared paths and methods for each resolvable top-level OpenAPI server.
 
     Args:
         spec: Validated OpenAPI document with local references only.
+        bases: Locations of the definition for resolving relative URLs, or one empty string.
+        operation_methods: Supported OpenAPI operation keys, default OPENAPI_METHODS.
     """
+    # Only document-level defaults establish services, even if every operation overrides them.
+    definition_locations = tuple(bases)
+    servers = spec.get("servers", [{"url": "/"}])
+    defaults = _server_bindings(servers, definition_locations)
+    by_endpoint: dict[str, dict[str, set[str]]] = {binding.endpoint: {} for binding in defaults}
+    if not by_endpoint:
+        return by_endpoint
+
     paths = spec.get("paths", {})
-    return {path: _path_item_methods(spec, item) for path, item in paths.items() if path.startswith("/")}
+    for path, item in paths.items():
+        if not path.startswith("/"):
+            continue
+        fields = _path_item_fields(spec, item, operation_methods)
+        path_servers = fields.get("servers")
+        methods = fields.keys() & operation_methods
+        for method in methods:
+            operation = fields[method]
+            overrides = operation.get("servers") or path_servers
+            eligible_servers = _eligible_servers(defaults, overrides, definition_locations)
+            for binding in eligible_servers:
+                path_methods = by_endpoint[binding.endpoint].setdefault(path, set())
+                path_methods.add(method)
+    return by_endpoint
 
 
-def _path_item_methods(spec: Mapping[str, Any], item: Mapping[str, Any]) -> set[str]:
-    """Collect method keys from a Path Item and its local reference chain.
+def _path_item_fields(spec: Mapping[str, Any], item: Mapping[str, Any], methods: Collection[str]) -> dict[str, Any]:
+    """Collect operations and servers from a local Path Item chain or return empty if they conflict.
 
     Args:
         spec: Document root used to resolve local JSON Pointers.
-        item: Path Item containing inline operations or a local reference.
+        item: Path Item with inline operations or a local reference.
+        methods: HTTP method keys to keep alongside the path-level server list.
     """
-    # A repeated or unusable reference contributes no further methods.
+    # A local Path Item can add fields inline. Conflicts do not establish server ownership.
+    relevant_fields = set(methods) | {"servers"}
+    fields: dict[str, Any] = {}
     visited = set()
-    methods = set(item)
-    while reference := item.get("$ref"):
-        if reference in visited:
+    while item:
+        recognized = item.keys() & relevant_fields
+        for key in recognized:
+            value = item[key]
+            conflicting = key in fields and fields[key] != value
+            if conflicting:
+                return {}
+            fields[key] = value
+
+        reference = item.get("$ref")
+        has_unseen_reference = reference and reference not in visited
+        if not has_unseen_reference:
             break
         visited.add(reference)
-        resolved = _local_path_item(spec, reference)
-        if resolved is None:
-            break
-        item = resolved
-        methods.update(item)
-    return methods
+        item = _local_path_item(spec, reference) or {}
+    return fields
+
+
+def _eligible_servers(defaults: tuple[_ServerBinding, ...], overrides: list[dict[str, Any]] | None, bases: tuple[str, ...]) -> Iterable[_ServerBinding]:
+    """Return top-level bindings present in the effective server list.
+
+    Args:
+        defaults: Resolved top-level server bindings that can own evidence.
+        overrides: Nearest nonempty operation or path server list, or None to inherit.
+        bases: Locations used to resolve relative server URLs.
+    """
+    if not overrides:
+        return defaults
+    override_bindings = _server_bindings(overrides, bases)
+    effective_addresses = {binding.address for binding in override_bindings}
+    return (binding for binding in defaults if binding.address in effective_addresses)
+
+
+def _server_bindings(servers: Iterable[Mapping[str, Any]], bases: tuple[str, ...]) -> tuple[_ServerBinding, ...]:
+    """Resolve server URLs without publishing addresses from operation or path overrides.
+
+    Args:
+        servers: Server declarations from one OpenAPI level.
+        bases: Definition locations or one empty string if the source location is unavailable.
+    """
+    bindings = {}
+    for server in servers:
+        for base in bases:
+            try:
+                url = urljoin(base, server["url"])
+                endpoint = observed_endpoint(url)
+                parsed = urlsplit(url)
+                clean_url = parsed._replace(query="", fragment="").geturl()
+                server_origin = origin(clean_url)
+            except (BrowserError, KeyError, ValueError):
+                continue
+
+            # Compare the actual declared prefixes so different masked literals cannot look identical.
+            encoded_segments = parsed.path.rstrip("/").split("/")
+            segments = (unquote_to_bytes(segment) for segment in encoded_segments)
+            address = _ServerAddress(origin=server_origin, prefix=tuple(segments))
+            binding = _ServerBinding(endpoint=endpoint, address=address)
+            bindings[binding] = None
+    return tuple(bindings)
 
 
 def _local_path_item(spec: Mapping[str, Any], reference: str) -> Mapping[str, Any] | None:
@@ -229,7 +318,7 @@ def _attach_exchanges(
     discovery: "Discovery",
     artifacts: Iterable[Artifact],
     services: Iterable[Service],
-    paths_by_artifact: Mapping[str, Mapping[str, Collection[str]]],
+    paths_by_artifact: Mapping[str, PathsByEndpoint],
 ) -> tuple[Service, ...]:
     """Return services with matching exchanges, leaving them unchanged without the captured HAR.
 
@@ -237,7 +326,7 @@ def _attach_exchanges(
         discovery: Captured endpoint observations and exchange IDs.
         artifacts: Documents available to reference by ID.
         services: Bound REST and GraphQL services.
-        paths_by_artifact: OpenAPI route and method mappings keyed by definition ID.
+        paths_by_artifact: OpenAPI paths and methods by definition ID and service endpoint.
     """
     # Only the exact saved HAR can substantiate every indexed exchange.
     captured_har = discovery.har_text()
@@ -256,7 +345,7 @@ def _attach_exchanges(
 def _with_exchanges(
     discovery: "Discovery",
     service: Service,
-    paths_by_artifact: Mapping[str, Mapping[str, Collection[str]]],
+    paths_by_artifact: Mapping[str, PathsByEndpoint],
     source_ids: tuple[str, ...],
 ) -> Service:
     """Return a service with its observed exchanges, including an empty inventory for no matches.
@@ -264,10 +353,11 @@ def _with_exchanges(
     Args:
         discovery: Capture with finalized endpoint identities.
         service: Bound service to copy.
-        paths_by_artifact: OpenAPI methods by definition ID and path, empty for GraphQL.
+        paths_by_artifact: OpenAPI paths and methods by definition ID and service endpoint, empty for GraphQL.
         source_ids: Sorted IDs of matching sanitized HAR files.
     """
-    paths = paths_by_artifact.get(service.schema_artifact or "", {})
+    paths_by_endpoint = paths_by_artifact.get(service.schema_artifact or "", {})
+    paths = paths_by_endpoint.get(service.endpoint, {})
     exchange_ids = _service_exchange_ids(discovery, service, paths)
     observations = (Exchange(exchange_id, source_ids) for exchange_id in exchange_ids)
     return replace(service, exchanges=tuple(observations))

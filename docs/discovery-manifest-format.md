@@ -69,6 +69,8 @@ Discovery compares the server, route template, method, operation name, query nam
 
 The exchange count includes retained GraphQL requests whose operations could not be described. For REST, concrete paths can count against declared path parameters on the same server and method. Neither match qualifies a website for interactive sign-in.
 
+Published services come from the OpenAPI document’s top-level servers. A path or operation can name a different server. For example, if the document lists `/api` and `POST /items` overrides it with `/other`, a POST to `/api/items` does not count toward the published `/api` service. The override alone does not create a published service. Captured exchanges remain in the HAR.
+
 If discovery masks an entire path segment, that segment can match a parameter that occupies the whole segment. For example, a saved `/items/{id_2}` can count toward `/items/{item_id}`. It cannot establish a match for `/items/{item_id}:read` because masking also removed any suffix. The exchange stays in the HAR even when it cannot count toward that service.
 
 Discovery keeps alternative request and response shapes without assuming that observed fields are required. If two equally preferred OpenAPI definitions conflict, the merge stops. The error identifies disputed required properties at matching locations in JSON or YAML definitions.

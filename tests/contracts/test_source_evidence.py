@@ -7,7 +7,7 @@ import pytest
 
 from website_client.discovery import Discovery
 from website_client.discovery_manifest import merge_manifests
-from website_client.discovery_manifest.records import Kind, Manifest
+from website_client.discovery_manifest.records import Confidence, Kind, Manifest
 from website_client.manifest_capture import capture_manifest, captured_website
 
 
@@ -340,3 +340,94 @@ def test_masked_uuid_paths_only_prove_whole_segment_parameters(template: str, ex
     serialized_files = json.dumps(files)
     assert identifier not in serialized_files, "The UUID must not appear in exported files"
     assert service.observation_count == expected_count, f"Expected {expected_count} proven exchanges for {template}"
+
+
+@pytest.mark.parametrize(
+    ("scope", "override", "declared_override", "hits"),
+    [
+        ("path", "https://override.example.test/v2", False, {"https://example.test/api": 0}),
+        ("operation", "https://example.test/other", True, {"https://example.test/api": 0, "https://example.test/other": 1}),
+        ("operation", "https://example.test:443/%61pi/", False, {"https://example.test/api": 1}),
+        ("operation", "https://example.test:8443/api", False, {"https://example.test/api": 0}),
+    ],
+    ids=("different-path-server", "different-operation-prefix", "canonical-same-prefix", "different-port"),
+)
+def test_exchange_counts_follow_effective_servers_for_published_operations(
+    scope: str,
+    override: str,
+    declared_override: bool,
+    hits: dict[str, int],
+) -> None:
+    """Attribute a matching request only to a published service that owns the operation.
+
+    Args:
+        scope: OpenAPI level declaring the server override, path or operation.
+        override: Server URL that supersedes the top-level default.
+        declared_override: Also publish the override as a top-level service when true.
+        hits: Expected exchange count by published service endpoint.
+    """
+    primary = "https://example.test/api"
+    operation = {"responses": {"200": {"description": "OK"}}}
+    path_item: dict[str, Any] = {"post": operation}
+    owner = path_item if scope == "path" else operation
+    owner["servers"] = [{"url": override}, {"url": override}]
+    servers = [{"url": primary}]
+    if declared_override:
+        servers.append({"url": override})
+    spec = {"openapi": "3.1.0", "info": {"title": "Inventory", "version": "1"}, "servers": servers, "paths": {"/items": path_item}}
+
+    # Replay the same request at both prefixes and at an unrelated nondefault port.
+    discovery = Discovery()
+    for address in (primary, override, "https://example.test:8443/api"):
+        base = address.rstrip("/")
+        entry = _json_exchange(f"{base}/items", {"action": "read"})
+        entry["startedDateTime"] = "2026-01-01T00:00:00Z"
+        discovery.add(entry)
+
+    files = discovery.files("har")
+    files["openapi-published.json"] = json.dumps(spec)
+    manifest = capture_manifest(discovery, files)
+
+    published_services = (service for service in manifest.services if service.confidence is Confidence.PUBLISHED)
+    counts = {service.endpoint: service.observation_count for service in published_services}
+    assert counts == hits, f"Expected evidence only at effective published servers, got {counts}"
+    entry_count = len(discovery.entries)
+    assert entry_count == 3, "Evidence selection must preserve all requests in the HAR"
+
+
+def test_referenced_path_server_is_inherited_unless_an_operation_overrides_it() -> None:
+    """Resolve relative servers for a bundled Path Item and honor operation precedence."""
+    origin = "https://example.test"
+    definitions = f"{origin}/docs/openapi.json"
+    path_item = {
+        "servers": [{"url": "../other"}],
+        "get": {"responses": {"200": {"description": "OK"}}},
+        "post": {"servers": [{"url": "../api"}], "responses": {"200": {"description": "OK"}}},
+    }
+    specification = {
+        "openapi": "3.1.0",
+        "info": {"title": "Inventory", "version": "1"},
+        "servers": [{"url": "../api"}, {"url": "../other"}],
+        "paths": {"/items": {"$ref": "#/components/pathItems/Items"}},
+        "components": {"pathItems": {"Items": path_item}},
+    }
+    content = json.dumps(specification, indent=2) + "\n"
+    discovery = Discovery()
+    discovery.record_definition("openapi", content, definitions)
+    for prefix in ("/api", "/other"):
+        for method in ("GET", "POST"):
+            entry = _json_exchange(f"{origin}{prefix}/items", {"action": "read"}, method=method)
+            discovery.add(entry)
+
+    files = discovery.files("har")
+    manifest = capture_manifest(discovery, files)
+
+    # Only the POST at /api and the GET at /other belong to the published services.
+    _api_get, api_post, other_get, _other_post = discovery.entries
+    expected_exchanges = {
+        f"{origin}/api": {api_post["_exchangeId"]},
+        f"{origin}/other": {other_get["_exchangeId"]},
+    }
+    published_services = (service for service in manifest.services if service.confidence is Confidence.PUBLISHED)
+    observed_exchanges = {service.endpoint: {exchange.id for exchange in service.exchanges or ()} for service in published_services}
+    assert observed_exchanges == expected_exchanges, "The operation list must override the inherited path server for that method"
