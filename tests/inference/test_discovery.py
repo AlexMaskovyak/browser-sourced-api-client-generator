@@ -658,8 +658,10 @@ def test_body_shape_indexes_scale_and_keep_all_variants_in_any_order(monkeypatch
     Args:
         monkeypatch: Restores the JSON serializer after counting canonical keys.
     """
-    # Vary both request and response shapes so each index must do bounded work.
-    entries = [synthetic_exchange(payload={f"input_{index}": index}, response={f"field_{index}": index}) for index in range(160)]
+    # Use over a hundred distinct shapes so repeated work and accidental truncation are visible.
+    distinct_shapes = 160
+    indices = range(distinct_shapes)
+    entries = [synthetic_exchange(payload={f"input_{index}": index}, response={f"field_{index}": index}) for index in indices]
     serializer = json.dumps
     shape_serializations = 0
 
@@ -682,7 +684,9 @@ def test_body_shape_indexes_scale_and_keep_all_variants_in_any_order(monkeypatch
 
     # Each sample contributes at most one canonical key to the index.
     samples = len(entries)
-    expected_keys = samples * 2 * 2
+    capture_orders = (first, second)
+    bodies_per_sample = 2
+    expected_keys = len(capture_orders) * samples * bodies_per_sample
     assert shape_serializations == expected_keys, f"Expected one canonical key per body in each capture, got {shape_serializations}"
     definition = json.loads(first.definition)
     (operation,) = definition["paths"].values()

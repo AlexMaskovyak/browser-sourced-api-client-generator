@@ -9,6 +9,7 @@ import re
 from collections.abc import Iterator, Mapping
 from datetime import datetime, timezone
 from http import HTTPStatus
+from http.client import HTTPS_PORT
 from pathlib import Path
 from typing import Any, NamedTuple, NotRequired, TypedDict
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
@@ -20,7 +21,6 @@ from graphql.language.visitor import Visitor, visit
 
 from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
-from .discovery_manifest.wire_format import endpoint_url
 from .graphql_approvals import AUTH_OPERATION, ApprovalCapture, approval_candidate
 from .graphql_downloads import DownloadCapture
 from .operation_contracts import MAX_DOCUMENT_TOKENS, document_text
@@ -63,6 +63,7 @@ def route(
     hex_record_id: re.Pattern[str] = HEX_RECORD_ID,
     uuid_pattern: re.Pattern[str] = UUID,
     min_anonymized_characters: int = MIN_ANONYMIZED_SEGMENT_CHARACTERS,
+    default_https_port: int = HTTPS_PORT,
 ) -> SanitizedRoute:
     """Validate a nonauthentication URL and replace likely identifier segments with parameters.
 
@@ -78,6 +79,7 @@ def route(
         hex_record_id: Pattern identifying hexadecimal record IDs, default HEX_RECORD_ID.
         uuid_pattern: Pattern identifying UUIDs, default UUID.
         min_anonymized_characters: Length at which any segment is masked, default 32 characters.
+        default_https_port: Explicit HTTPS port to omit from the origin, default 443.
     """
     origin(url)
     parsed = urlsplit(url)
@@ -85,8 +87,8 @@ def route(
         raise ValueError()
     # Normalize explicit default ports while keeping other legacy route spellings.
     base = f"https://{parsed.netloc.lower()}"
-    if parsed.port == 443:
-        base = endpoint_url(base).rstrip("/")
+    if parsed.port == default_https_port:
+        base, _, _ = base.rpartition(":")
     segments, parameters = [], []
     last_segment_index = parsed.path.rstrip("/").count("/")
     for index, raw in enumerate(parsed.path.split("/")):
@@ -95,17 +97,16 @@ def route(
         collection_record = known_ids and hashlib.sha256(segment.encode()).digest() in known_ids
         if response_record_id is not None:
             collection_record = collection_record and index == last_segment_index and segment == response_record_id
-        if re.fullmatch(r"\{id_\d+\}", segment):
+        # Keep placeholders from previously sanitized HAR entries as they are.
+        existing_parameter = re.fullmatch(r"\{id_\d+\}", segment) is not None
+        if existing_parameter:
             segments.append(segment)
             parameters.append(segment[1:-1])
-        elif (
-            segment.isdigit()
-            or uuid_pattern.match(segment)
-            or hex_record_id.fullmatch(segment)
-            or len(segment) >= min_anonymized_characters
-            or "@" in segment
-            or collection_record
-        ):
+            continue
+
+        looks_like_identifier = segment.isdigit() or uuid_pattern.match(segment) is not None or hex_record_id.fullmatch(segment) is not None
+        needs_masking = looks_like_identifier or len(segment) >= min_anonymized_characters or "@" in segment or collection_record
+        if needs_masking:
             name = f"id_{index}"
             segments.append("{" + name + "}")
             parameters.append(name)

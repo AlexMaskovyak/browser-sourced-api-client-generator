@@ -6,7 +6,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import replace
 from itertools import chain
 from typing import TYPE_CHECKING, Any
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import unquote, unquote_to_bytes, urljoin, urlsplit
 
 from .browser import BrowserError, origin
 from .definitions import graphql_schema, openapi_document
@@ -17,7 +17,7 @@ from .source_evidence import RouteKey
 if TYPE_CHECKING:
     from .discovery import Discovery
 
-PathTemplate = tuple[tuple[str, ...], ...]
+PathTemplate = tuple[tuple[bytes, ...], ...]
 
 
 def locations(values: Iterable[str]) -> list[str]:
@@ -319,7 +319,9 @@ def _evidence_matcher(
 
         # Match a declared method and its full path, including any server prefix.
         method = route.method.lower()
-        segments = route.path.split("/")
+        # Decode after splitting, so an encoded slash remains inside its own segment.
+        encoded_segments = route.path.split("/")
+        segments = [unquote_to_bytes(segment) for segment in encoded_segments]
         candidates = patterns.get((method, len(segments)), ())
         matching_paths = (_matches_template(segments, template) for template in candidates)
         return any(matching_paths)
@@ -345,14 +347,24 @@ def _rest_evidence_paths(base_path: str, paths: Mapping[str, Collection[str]]) -
         full_path = prefix + path
         segments = full_path.split("/")
         segment_literals = (re.split(r"\{[^{}]+\}", segment) for segment in segments)
-        template = tuple(tuple(literals) for literals in segment_literals)
+        template = tuple(_decode_literals(literals) for literals in segment_literals)
         segment_count = len(template)
         for method in methods:
             patterns.setdefault((method, segment_count), []).append(template)
     return patterns
 
 
-def _matches_template(segments: list[str], template: PathTemplate) -> bool:
+def _decode_literals(literals: list[str]) -> tuple[bytes, ...]:
+    """Normalize encoded path literals, preserving their byte values.
+
+    Args:
+        literals: Pieces of a template segment after removing its placeholders.
+    """
+    decoded = (unquote_to_bytes(literal) for literal in literals)
+    return tuple(decoded)
+
+
+def _matches_template(segments: list[bytes], template: PathTemplate) -> bool:
     """Return whether all corresponding segments match.
 
     Args:
@@ -364,7 +376,7 @@ def _matches_template(segments: list[str], template: PathTemplate) -> bool:
     return all(matching_segments)
 
 
-def _matches_segment(segment: str, literals: tuple[str, ...]) -> bool:
+def _matches_segment(segment: bytes, literals: tuple[bytes, ...]) -> bool:
     """Match literal boundaries and leave at least one character per placeholder.
 
     Args:

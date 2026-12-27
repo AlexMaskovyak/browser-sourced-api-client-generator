@@ -157,7 +157,8 @@ def test_default_port_copies_merge_but_nondefault_port_stays_separate() -> None:
     assert len(by_endpoint) == 2, "The nondefault port must remain a separate service"
     assert primary.observation_count == 1, "The explicit default port must count as the same exchange"
     assert secondary.observation_count == 1, "The other port must retain its independent exchange"
-    assert primary.exchanges and secondary.exchanges, "Both services must retain HAR provenance"
+    assert primary.exchanges, "The default-port service must retain HAR provenance"
+    assert secondary.exchanges, "The nondefault-port service must retain HAR provenance"
     (primary_exchange,) = primary.exchanges
     (secondary_exchange,) = secondary.exchanges
     expected_sources = _har_ids(plain) | _har_ids(explicit)
@@ -213,7 +214,8 @@ def test_concrete_rest_and_unmodeled_graphql_at_one_path_keep_separate_evidence(
         graphql_service = by_endpoint[url]
         assert rest_service.observation_count == 1, "Only the concrete POST on the declared origin and segment should count"
         assert graphql_service.observation_count == 1, "Unmodeled GraphQL on the exact route should count once"
-        assert rest_service.exchanges and graphql_service.exchanges, "Both matching exchanges must retain their IDs"
+        assert rest_service.exchanges, "The REST exchange must retain its ID"
+        assert graphql_service.exchanges, "The GraphQL exchange must retain its ID"
         rest_index = candidates.index(rest)
         graphql_index = candidates.index(graphql)
         rest_id = discovery.entries[rest_index]["_exchangeId"]
@@ -278,3 +280,29 @@ def test_saved_unmodeled_graphql_keeps_its_exchange_id_on_recapture() -> None:
 
     (service,) = merged.services
     assert service.observation_count == 1, "An older sanitized copy must share its fresh capture identity"
+
+
+@pytest.mark.parametrize("suffix", (":read", "%3Aread"), ids=("literal-colon", "encoded-colon"))
+def test_template_suffix_matches_both_url_spellings_within_one_segment(suffix: str) -> None:
+    """Count requests with a declared suffix while rejecting extra path segments.
+
+    Args:
+        suffix: Literal or percent-encoded spelling of the declared suffix.
+    """
+    origin = "https://example.test"
+    path = f"/items/{{item_id}}{suffix}"
+    parameter = {"name": "item_id", "in": "path", "required": True, "schema": {"type": "string"}}
+    operation = {"parameters": [parameter], "responses": {"200": {"description": "OK"}}}
+    spec = {"openapi": "3.1.0", "info": {"title": "Test", "version": "1"}, "servers": [{"url": origin}], "paths": {path: {"post": operation}}}
+    discovery = Discovery()
+    request_paths = ("/items/abc:read", "/items/def%3Aread", "/items/abc/def:read", "/items/abc:edit", "/items/:read")
+    for request_path in request_paths:
+        discovery.add(_json_exchange(origin + request_path, {"action": "read"}))
+
+    files = discovery.files("har")
+    files["openapi-published.json"] = json.dumps(spec)
+    manifest = capture_manifest(discovery, files)
+
+    # A parameter needs a nonempty value within the same segment as the suffix.
+    (service,) = manifest.services
+    assert service.observation_count == 2, "Both suffix spellings must count without accepting empty values, extra segments or wrong suffixes"
