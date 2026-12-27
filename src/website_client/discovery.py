@@ -636,21 +636,56 @@ class Discovery:
         return files
 
 
-def import_har(path, max_entries=DEFAULT_MAX_ENTRIES):
-    """Load a size-bounded HAR and pass each exchange through the discovery sanitizer."""
-    try:
-        from .discovery_manifest import read_text
+def import_har(path: str | os.PathLike[str], max_entries: int = DEFAULT_MAX_ENTRIES) -> Discovery:
+    """Load a size-bounded HAR and pass each exchange through the discovery sanitizer.
 
-        document = json.loads(read_text(path, MAX_HAR_BYTES))
-        entries = document["log"]["entries"]
-        if not isinstance(entries, list):
-            raise ValueError()
-    except Exception:
-        raise BrowserError("Supply a valid HAR file no larger than 32 MiB.") from None
+    Args:
+        path: Input file, directory containing manifest.json, or "-" for standard input.
+        max_entries: Maximum sanitized entries to retain, from 1 to 10,000.
+            Defaults to 1,000 entries.
+
+    Returns:
+        Discovery with the sanitized entries and inferred API observations. The
+        entry list is empty when the archive is empty or all entries are omitted.
+
+    Raises:
+        BrowserError: The archive cannot be read, exceeds 32 MiB, lacks a list of
+            entries, or max_entries is outside its accepted range.
+    """
+    entries = _read_har_entries(path)
+
+    # Apply the live capture sanitizer to imported traffic.
     discovery = Discovery(max_entries)
     for entry in entries:
         discovery.add(entry)
     return discovery
+
+
+def _read_har_entries(path: str | os.PathLike[str], *, limit_bytes: int = MAX_HAR_BYTES) -> list[Any]:
+    """Return the raw entries from a bounded HTTP Archive (HAR).
+
+    Args:
+        path: Input file, directory containing manifest.json, or "-" for standard input.
+        limit_bytes: Maximum UTF-8 input size in bytes. Defaults to 32 MiB.
+
+    Returns:
+        The decoded entry list, which can be empty. The caller checks individual entries.
+
+    Raises:
+        BrowserError: The file is unreadable, too large, or lacks a list of entries.
+    """
+    # Use the shared bounded reader for both paths and piped input.
+    try:
+        from .discovery_manifest import read_text
+
+        document = json.loads(read_text(path, limit_bytes))
+        entries = document["log"]["entries"]
+        if not isinstance(entries, list):
+            raise ValueError("The archive entries must be a list.")
+    except Exception:
+        limit_mebibytes = limit_bytes / (1024 * 1024)
+        raise BrowserError(f"Supply a valid HAR file no larger than {limit_mebibytes:g} MiB.") from None
+    return entries
 
 
 def new_output(path):

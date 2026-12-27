@@ -4,6 +4,7 @@ import json
 import re
 import time
 from collections.abc import Callable, Iterable
+from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NotRequired, TypedDict, cast
@@ -232,24 +233,47 @@ def collection_target(entries: Iterable[CollectionExchange]) -> str | None:
         continuation field with a string value. Return None if there are zero
         such URLs or more than one. Repeated observations of one URL count once.
     """
-    targets: set[str] = set()
-    for entry in entries:
-        request, response = entry["request"], entry["response"]
-        content = response["content"]
-        parsed = urlsplit(request["url"])
-        if request["method"] != "GET" or parsed.query or not 200 <= response["status"] < 300:
-            continue
-        if not (content["mimeType"] == "application/json" or content["mimeType"].endswith("+json")):
-            continue
-        try:
-            body = json.loads(content.get("text", ""))
-        except ValueError:
-            continue
-        if not isinstance(body, dict):
-            continue
-        if _has_collection_shape(body):
-            targets.add(request["url"])
-    return next(iter(targets)) if len(targets) == 1 else None
+    # Deduplicate repeated reads of the same collection URL.
+    eligible_urls = (_collection_url(entry["request"], entry["response"]) for entry in entries)
+    targets = {url for url in eligible_urls if url is not None}
+    has_one_target = len(targets) == 1
+    return next(iter(targets)) if has_one_target else None
+
+
+def _collection_url(request: _CollectionRequest, response: _CollectionResponse) -> str | None:
+    """Return the URL of a successful query-free GET with a pageable JSON response.
+
+    Args:
+        request: Captured URL and HTTP method.
+        response: Matching response status, media type, and optional body.
+
+    Returns:
+        The captured URL when the body supplies a collection list and a string
+        continuation value. Return None if the request or response does not qualify.
+    """
+    # Reject requests that could be writes or continuation reads.
+    content = response["content"]
+    request_url = request["url"]
+    parsed_url = urlsplit(request_url)
+    is_initial_read = request["method"] == "GET" and not parsed_url.query
+    if not is_initial_read:
+        return None
+    if not HTTPStatus.OK <= response["status"] < HTTPStatus.MULTIPLE_CHOICES:
+        return None
+
+    # A pageable response must be a JSON object containing continuation data.
+    media_type = content["mimeType"]
+    is_json_media_type = media_type == "application/json" or media_type.endswith("+json")
+    if not is_json_media_type:
+        return None
+    try:
+        body = json.loads(content.get("text", ""))
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    has_collection_shape = _has_collection_shape(body)
+    return request_url if has_collection_shape else None
 
 
 def _has_collection_shape(body: dict[str, object], *, continuation_field_pattern: re.Pattern[str] = CONTINUATION) -> bool:
