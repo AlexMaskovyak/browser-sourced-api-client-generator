@@ -701,3 +701,114 @@ def test_body_shape_indexes_scale_and_keep_all_variants_in_any_order(monkeypatch
     assert first.definition == second.definition, "Reversing samples must preserve the complete ordered union"
     observation_count = len(first.discovery.entries)
     assert observation_count == samples, "Indexing schema details must retain all HAR observations"
+
+
+@pytest.mark.parametrize("media_type", ["application/json", "application/pdf"])
+def test_nested_collection_routes_and_har_replay_agree_in_every_order(media_type: str) -> None:
+    """Mask parent and child IDs across JSON and binary reads in all six capture orders.
+
+    Args:
+        media_type: JSON detail or binary download returned by the nested request.
+    """
+    root = "https://example.test/folders"
+    parent = "private-team"
+    child = "private-report"
+    collection = synthetic_exchange(root, response={"items": [{"id": parent}]})
+    nested_collection = synthetic_exchange(f"{root}/{parent}", response={"id": parent, "children": [{"id": child}]})
+    detail = synthetic_exchange(f"{root}/{parent}/{child}", response={"id": child})
+    if media_type == "application/pdf":
+        detail["response"]["content"] = {"mimeType": media_type, "text": ""}
+
+    orders = permutations((collection, nested_collection, detail))
+    captures = [_discover_entries(*order) for order in orders]
+    expected_paths = {"/folders", "/folders/{id_2}", "/folders/{id_2}/{id_3}"}
+    expected_exchange_ids = captures[0].discovery.exchange_ids
+    expected_definition = captures[0].definition
+
+    # Check the emitted HAR and definition before verifying a sanitized reimport.
+    for capture in captures:
+        serialized_files = json.dumps(capture.files)
+        assert parent not in serialized_files, "Parent IDs must stay out of every exported file"
+        assert child not in serialized_files, "Child IDs must stay out of every exported file"
+        definition = json.loads(capture.definition)
+        observed_paths = set(definition["paths"])
+        assert observed_paths == expected_paths, f"Expected all three sanitized routes, got {observed_paths}"
+        assert capture.definition == expected_definition, "Reordering the nested reads must preserve the inferred definition"
+        assert capture.discovery.exchange_ids == expected_exchange_ids, "Reordering the nested reads must preserve exchange IDs"
+
+        saved_har = json.loads(capture.files["capture.har"])
+        replay = _discover_entries(*saved_har["log"]["entries"])
+        assert replay.discovery.exchange_ids == expected_exchange_ids, "Reimport must preserve the sanitized route inventory"
+
+
+def test_late_parent_redacts_already_exported_partial_download_and_collection() -> None:
+    """A later collection can mask an ancestor of a previously exported download."""
+    root = "https://example.test/orders"
+    parent = "private-parent"
+    child = "private-invoice"
+    collection = synthetic_exchange(root, response={"items": [{"id": parent}]})
+    invoices = synthetic_exchange(f"{root}/{parent}/invoices", response={"items": [{"id": child}]})
+    download = synthetic_exchange(f"{root}/{parent}/invoices/{child}")
+    download["response"]["content"] = {"mimeType": "application/pdf", "text": ""}
+
+    expected = _discover_entries(collection, invoices, download)
+    orders = permutations((collection, invoices, download))
+    for first, second, last in orders:
+        discovery = Discovery()
+        discovery.add(first)
+        discovery.add(second)
+        discovery.files("har")
+        discovery.add(last)
+        files = discovery.files("har")
+
+        # Both the collection and its download must lose the proven parent identifier.
+        serialized_files = json.dumps(files)
+        assert parent not in serialized_files, "Late ancestor proof must also redact the collection URL"
+        assert child not in serialized_files, "The nested download must keep its child mask"
+        assert discovery.exchange_ids == expected.discovery.exchange_ids, "A previous export must not affect final exchange IDs"
+        saved_har = json.loads(files["capture.har"])
+        replay = _discover_entries(*saved_har["log"]["entries"])
+        assert replay.discovery.exchange_ids == expected.discovery.exchange_ids, "Replaying the final HAR must keep exchange IDs"
+
+
+def test_child_ids_do_not_cross_concrete_parents_with_the_same_masked_route() -> None:
+    """A child seen under one order does not redact the same literal under another order."""
+    root = "https://example.test/orders"
+    first_parent = "100"
+    second_parent = "200"
+    nested_literal = "report"
+    known_children = synthetic_exchange(f"{root}/{first_parent}/invoices", response={"items": [{"id": nested_literal}]})
+    proven = synthetic_exchange(f"{root}/{first_parent}/invoices/{nested_literal}", response={"id": nested_literal})
+    unrelated = synthetic_exchange(f"{root}/{second_parent}/invoices/{nested_literal}", response={"id": nested_literal})
+
+    capture = _discover_entries(known_children, proven, unrelated)
+
+    definition = json.loads(capture.definition)
+    paths = definition["paths"]
+    assert "/orders/{id_2}/invoices/{id_4}" in paths, "The proven child should be masked"
+    assert "/orders/{id_2}/invoices/report" in paths, "The other parent has no evidence that report is an identifier"
+
+
+def test_nested_terminal_masks_require_a_successful_rest_detail() -> None:
+    """Keep an unproven terminal literal while masking its confirmed REST ancestor."""
+    root = "https://example.test/orders"
+    collection = synthetic_exchange(root, response={"items": [{"id": "parent"}]})
+    invoices = synthetic_exchange(f"{root}/parent/invoices", response={"items": [{"id": "summary"}]})
+    details_url = f"{root}/parent/invoices/summary"
+    failed_pdf = synthetic_exchange(details_url)
+    failed_pdf["response"].update(status=404, content={"mimeType": "application/pdf", "text": ""})
+    unmatched_json = synthetic_exchange(details_url, response={"id": "different"})
+    graphql_url = f"{root}/parent/invoices/summary"
+    graphql = synthetic_exchange(graphql_url, payload={"query": "query View { status }"}, response={"data": {"status": "ok"}})
+
+    capture = _discover_entries(failed_pdf, graphql, unmatched_json, invoices, collection)
+
+    # Neither the failed PDF nor the mismatched JSON proves the terminal segment.
+    definition = json.loads(capture.definition)
+    paths = definition["paths"]
+    rest_path = "/orders/{id_2}/invoices/summary"
+    assert rest_path in paths, "A known ancestor must not make an unproven terminal segment private"
+    assert "/orders/{id_2}/invoices/{id_4}" not in paths, "Nonqualifying responses cannot prove a terminal ID"
+    report = json.loads(capture.files["discovery.json"])
+    graphql_routes = (endpoint["path"] for endpoint in report["endpoints"] if endpoint.get("graphql"))
+    assert list(graphql_routes) == ["/orders/parent/invoices/summary"], "REST collection matching must stay out of GraphQL routes"
