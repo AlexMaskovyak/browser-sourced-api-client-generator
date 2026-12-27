@@ -673,3 +673,69 @@ def test_parameter_disputes_follow_location_and_name_in_either_order(changed: st
     for inputs in (tuple(manifests), tuple(reversed(manifests))):
         with pytest.raises(BrowserError, match=expected):
             merge_manifests(inputs)
+
+
+@pytest.mark.parametrize("keyword", ("anyOf", "allOf", "oneOf"))
+@pytest.mark.parametrize(
+    ("original_names", "revised_names", "expected"),
+    [
+        (("one", "two"), ("two", "one"), r"^Conflicting schemas for one service; select or rename the producer's service\.$"),
+        (("one", "two"), ("two", "three"), r"Disputed required fields: one, three$"),
+        (("one", "two"), ("three", "four"), r"^Conflicting schemas for one service; select or rename the producer's service\.$"),
+        (("one", "one", "two"), ("two", "two", "one"), r"^Conflicting schemas for one service; select or rename the producer's service\.$"),
+    ],
+    ids=("reordered", "one-unmatched-pair", "ambiguous", "duplicate-redistribution"),
+)
+def test_composition_disputes_compare_only_unambiguous_schema_branches(
+    keyword: str,
+    original_names: tuple[str, ...],
+    revised_names: tuple[str, ...],
+    expected: str,
+) -> None:
+    """Report a dispute only when unordered branch comparison supplies a single pair.
+
+    Args:
+        keyword: JSON Schema composition keyword whose branch order is immaterial.
+        original_names: Required names listed in the original branch order.
+        revised_names: Required names listed in the revised branch order.
+        expected: Diagnostic for the corresponding merge conflict.
+    """
+    original = _manifest_with_schema_array(keyword, original_names)
+    revised = _manifest_with_schema_array(keyword, revised_names)
+
+    for inputs in ((original, revised), (revised, original)):
+        with pytest.raises(BrowserError, match=expected):
+            merge_manifests(inputs)
+
+
+def _manifest_with_schema_array(keyword: str, names: tuple[str, ...]) -> Manifest:
+    """Return a published schema with one object requirement per array entry.
+
+    Args:
+        keyword: Composition keyword or ordered prefixItems in the response schema.
+        names: Required field name for each branch or tuple position.
+    """
+    original = openapi_manifest()
+    (artifact,) = original.artifacts
+    (service,) = original.services
+    spec = json.loads(artifact.content)
+    read_item = spec["paths"]["/items/{item_id}"]["get"]
+    response = read_item["responses"]["200"]
+    media = response["content"]["application/json"]
+
+    # Keep the rest of the document fixed so it cannot account for a diagnostic.
+    branches = [{"type": "object", "required": [name]} for name in names]
+    media["schema"] = {keyword: branches}
+    validated = openapi_document(spec)
+    updated = Artifact.create("composition.json", "openapi", json.dumps(validated), "external")
+    updated_service = replace(service, schema_artifact=updated.id)
+    return Manifest.create((updated,), (updated_service,))
+
+
+def test_prefix_items_disputes_keep_tuple_positions() -> None:
+    """Swapping required fields at tuple positions remains a real schema dispute."""
+    original = _manifest_with_schema_array("prefixItems", ("one", "two"))
+    reversed_tuple = _manifest_with_schema_array("prefixItems", ("two", "one"))
+
+    with pytest.raises(BrowserError, match=r"Disputed required fields: one, two$"):
+        merge_manifests((original, reversed_tuple))

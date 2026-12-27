@@ -1,5 +1,6 @@
 """Compare explicit field requirements at matching OpenAPI schema locations."""
 
+import json
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
@@ -11,13 +12,11 @@ from .records import Artifact, Kind
 
 # A schema map contains user-defined names. A schema keyword contains schemas directly.
 SCHEMA_MAPS = frozenset({"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"})
+UNORDERED_COMPOSITIONS = frozenset({"allOf", "anyOf", "oneOf"})
 SCHEMA_KEYWORDS = frozenset(
     {
         "items",
         "prefixItems",
-        "allOf",
-        "anyOf",
-        "oneOf",
         "not",
         "if",
         "then",
@@ -143,6 +142,11 @@ def _differences(existing: object, candidate: object, *, dialects: _SchemaDialec
         if context == "parameter_list":
             yield from _parameter_differences(existing, candidate, dialects=dialects)
             return
+        if context == "unordered_composition":
+            yield from _composition_differences(existing, candidate, dialects=dialects)
+            return
+
+        # Tuple schemas such as prefixItems describe positions, so their order matters.
         for existing_item, candidate_item in zip(existing, candidate):
             yield from _differences(existing_item, candidate_item, dialects=dialects, context=context)
         return
@@ -209,6 +213,61 @@ def _named_parameters(parameters: list[object]) -> Iterator[tuple[ParameterIdent
         normalized = _header_name(name) if location == "header" else name
         identity = ParameterIdentity(location=location, name=normalized)
         yield identity, parameter
+
+
+def _composition_differences(existing: list[object], candidate: list[object], *, dialects: _SchemaDialects) -> Iterator[str]:
+    """Compare the sole unmatched branch on either side of an unordered composition.
+
+    Yield no names if branch counts change for a shared key, serialization fails,
+    or there is no unique pair left to compare.
+
+    Args:
+        existing: Original allOf, anyOf or oneOf branches.
+        candidate: Branches from the same composition keyword in a competing schema.
+        dialects: Per-document rules for siblings of schema references.
+    """
+    # Sort object keys for alignment without putting schema contents in diagnostics.
+    try:
+        existing_groups = _composition_groups(existing)
+        candidate_groups = _composition_groups(candidate)
+    except (TypeError, ValueError):
+        return
+
+    shared_keys = existing_groups.keys() & candidate_groups.keys()
+    equal_counts = (len(existing_groups[key]) == len(candidate_groups[key]) for key in shared_keys)
+    shared_counts_match = all(equal_counts)
+    if not shared_counts_match:
+        return
+
+    # Identical branches have no dispute. Multiple remaining candidates have no reliable pairing.
+    existing_only = existing_groups.keys() - candidate_groups.keys()
+    candidate_only = candidate_groups.keys() - existing_groups.keys()
+    has_one_key_on_each_side = len(existing_only) == 1 and len(candidate_only) == 1
+    if not has_one_key_on_each_side:
+        return
+
+    (existing_key,) = existing_only
+    (candidate_key,) = candidate_only
+    existing_branches = existing_groups[existing_key]
+    candidate_branches = candidate_groups[candidate_key]
+    has_single_pair = len(existing_branches) == 1 and len(candidate_branches) == 1
+    if has_single_pair:
+        (existing_branch,) = existing_branches
+        (candidate_branch,) = candidate_branches
+        yield from _differences(existing_branch, candidate_branch, dialects=dialects, context="schema")
+
+
+def _composition_groups(branches: list[object]) -> dict[str, list[object]]:
+    """Group schema branches by canonical JSON while preserving their occurrence counts.
+
+    Args:
+        branches: JSON-compatible Schema Objects or boolean schemas. Unsupported input raises a serialization error.
+    """
+    groups: dict[str, list[object]] = defaultdict(list)
+    for branch in branches:
+        key = json.dumps(branch, sort_keys=True, allow_nan=False)
+        groups[key].append(branch)
+    return groups
 
 
 def _header_differences(existing: Mapping[object, object], candidate: Mapping[object, object], *, dialects: _SchemaDialects) -> Iterator[str]:
@@ -296,6 +355,7 @@ def _child_context(
     *,
     schema_maps: frozenset[str] = SCHEMA_MAPS,
     schema_keywords: frozenset[str] = SCHEMA_KEYWORDS,
+    unordered_compositions: frozenset[str] = UNORDERED_COMPOSITIONS,
     object_children: Mapping[str, Mapping[str, str]] = OBJECT_CHILDREN,
     map_children: Mapping[str, str] = MAP_CHILDREN,
     extensible_maps: frozenset[str] = EXTENSIBLE_MAPS,
@@ -306,7 +366,8 @@ def _child_context(
         context: Parent OpenAPI container, schema or map of named schemas.
         key: Child key from either JSON or YAML.
         schema_maps: Keywords introducing named schemas, default SCHEMA_MAPS.
-        schema_keywords: Schema keywords containing schemas or schema arrays, default SCHEMA_KEYWORDS.
+        schema_keywords: Schema keywords containing schemas or ordered schema arrays, default SCHEMA_KEYWORDS.
+        unordered_compositions: Keywords whose schema branches have no positional identity, default UNORDERED_COMPOSITIONS.
         object_children: Allowed child keys for fixed OpenAPI objects, default OBJECT_CHILDREN.
         map_children: Child context for each named OpenAPI map, default MAP_CHILDREN.
         extensible_maps: Maps where x-prefixed keys are metadata, default EXTENSIBLE_MAPS.
@@ -322,6 +383,8 @@ def _child_context(
 
     # Schema keywords are meaningful only inside a Schema Object.
     if context == "schema":
+        if key in unordered_compositions:
+            return "unordered_composition"
         if key in schema_maps:
             return "schema_map"
         return "schema" if key in schema_keywords else None
