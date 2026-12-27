@@ -6,7 +6,8 @@ import math
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from itertools import chain
+from fractions import Fraction
+from itertools import chain, product
 from typing import Literal, TypeAlias, TypeGuard
 from urllib.parse import unquote
 
@@ -51,6 +52,7 @@ ObjectContext: TypeAlias = Literal[
     "response",
     "link",
     "server",
+    "server_variable",
     "schema",
     "schema_annotation",
     "nested",
@@ -62,6 +64,8 @@ PatternApplicability: TypeAlias = Literal["match", "possible", "no_match"]
 MAX_LINK_PATTERN_LENGTH = 256
 MAX_LITERAL_FIELD_PATTERN_LENGTH = 512
 MAX_LITERAL_FIELD_ALTERNATIVES = 128
+MAX_SERVER_URL_COMBINATIONS = 256
+SERVER_URL_SLOT = re.compile(r"\{([^{}\s]+)\}")
 
 
 class LiteralPatternLimitError(ValueError):
@@ -94,11 +98,12 @@ class NumericBound:
 
 @dataclass(frozen=True)
 class NumericRange:
-    """Carry the numeric kind and tightest bounds of one value along a schema branch."""
+    """Carry the numeric kind, interval and divisibility step for one schema branch."""
 
     kind: NumericKind = "number"
     lower: NumericBound | None = None
     upper: NumericBound | None = None
+    step: Fraction | None = None
 
 
 def package_openapi(source: str) -> Definition:
@@ -162,13 +167,45 @@ def prepare_object(definition: Definition, root: Definition, field: str = "", *,
             raise BrowserError("Remove private values from OpenAPI keyword names before generation.")
         is_request_data = is_link and key in {"parameters", "requestBody"}
         is_server_url = context == "server" and key == "url" and isinstance(value, str)
-        if is_request_data:
+        is_server_variables = context == "server" and key == "variables" and isinstance(value, dict)
+        is_server_choice = context == "server_variable" and key in {"default", "enum"}
+        if is_request_data or is_server_choice:
             result[key] = value
         elif is_server_url:
             result[key] = prepare_server_url(value, definition)
+        elif is_server_variables:
+            result[key] = prepare_server_variables(value, root, url=definition["url"])
         else:
             result[key] = prepare_keyword(key, value, root, context=context)
     return result
+
+
+def prepare_server_variables(variables: Definition, root: Definition, *, url: str) -> Definition:
+    """Prepare variable metadata while leaving checked URI values in their original form.
+
+    Args:
+        variables: Declared Server Variable Objects, including any unused names.
+        root: Validated definition used by the ordinary annotation checks.
+        url: Template from the same Server Object. Its expansions are checked before publication.
+    """
+    # Only variables used by the template receive URI semantics.
+    check_public_wire_keys(variables, location="server variable names")
+    used_names = server_url_fields(url)
+    prepared = {}
+    for name, variable in variables.items():
+        context = "server_variable" if name in used_names else "nested"
+        prepared[name] = prepare_value(variable, root, field=name, context=context)
+    return prepared
+
+
+def server_url_fields(url: str, *, slot_pattern: re.Pattern[str] = SERVER_URL_SLOT) -> tuple[str, ...]:
+    """Return distinct raw placeholder names in first occurrence order.
+
+    Args:
+        url: Server URL before replacing variables.
+        slot_pattern: Pattern for raw placeholders, with the name in the first group.
+    """
+    return tuple(dict.fromkeys(slot_pattern.findall(url)))
 
 
 def effective_privacy(schema: Definition, root: Definition, field: str) -> InputPrivacy:
@@ -303,7 +340,7 @@ def has_private_numeric_value(schema: Definition, root: Definition, *, credentia
         visited.add(identity)
 
         # A reference and each allOf branch constrain the same value. Optional branches are separate.
-        definitions = tuple(walk_input_schemas(current, root, children=required_value_schemas))
+        definitions = tuple(walk_input_schemas(current, root, children=required_numeric_schemas))
         resolved = numeric_range(definitions, inherited)
         if has_single_numeric_value(resolved):
             return True
@@ -317,12 +354,28 @@ def has_private_numeric_value(schema: Definition, root: Definition, *, credentia
     return False
 
 
+def required_numeric_schemas(schema: Definition, root: Definition) -> Iterator[Definition]:
+    """Yield schemas whose numeric constraints must apply together.
+
+    Args:
+        schema: Current schema, possibly with composition or references.
+        root: Validated document for resolving local references.
+    """
+    # A single alternative is required. Sibling alternatives with distinct choices are not.
+    yield from required_value_schemas(schema, root)
+    for keyword in ("anyOf", "oneOf"):
+        alternatives = schema.get(keyword)
+        has_single_schema = isinstance(alternatives, list) and len(alternatives) == 1 and isinstance(alternatives[0], dict)
+        if has_single_schema:
+            yield alternatives[0]
+
+
 def numeric_range(definitions: tuple[Definition, ...], inherited: NumericRange) -> NumericRange:
     """Return the tightest numeric interval for this branch.
 
     Args:
         definitions: Unconditionally applicable schemas for the same value.
-        inherited: Type and bounds already imposed on the enclosing value.
+        inherited: Type, bounds and divisibility already imposed on the enclosing value.
     """
     # Use the strictest lower and upper bounds, including openness at equal endpoints.
     lower_bounds = (bound for item in definitions for bound in numeric_bounds(item, "minimum", "exclusiveMinimum"))
@@ -331,7 +384,9 @@ def numeric_range(definitions: tuple[Definition, ...], inherited: NumericRange) 
     inherited_upper = () if inherited.upper is None else (inherited.upper,)
     lower = max(chain(inherited_lower, lower_bounds), key=lambda bound: (bound.value, not bound.inclusive), default=None)
     upper = min(chain(inherited_upper, upper_bounds), key=lambda bound: (bound.value, bound.inclusive), default=None)
-    return NumericRange(kind=numeric_kind(definitions, inherited.kind), lower=lower, upper=upper)
+    kind = numeric_kind(definitions, inherited.kind)
+    step = numeric_step(definitions, inherited.step)
+    return NumericRange(kind=kind, lower=lower, upper=upper, step=step)
 
 
 def numeric_kind(definitions: tuple[Definition, ...], inherited: NumericKind) -> NumericKind:
@@ -349,11 +404,33 @@ def numeric_kind(definitions: tuple[Definition, ...], inherited: NumericKind) ->
     return "integer" if inherited == "integer" or any(integer_types) else "number"
 
 
+def numeric_step(definitions: tuple[Definition, ...], inherited: Fraction | None) -> Fraction | None:
+    """Return the common multiple imposed by the branch, or None when unrestricted.
+
+    Args:
+        definitions: Schemas that apply to the same value together.
+        inherited: Positive divisibility step from the enclosing branch, or None.
+    """
+    # Use exact decimal arithmetic so a floating-point rounding error cannot hide a singleton.
+    values = (item.get("multipleOf") for item in definitions)
+    positive_values = (value for value in values if is_finite_bound(value) and value > 0)
+    step = inherited
+    for value in positive_values:
+        divisor = Fraction(str(value))
+        if step is None:
+            step = divisor
+        else:
+            numerator = math.lcm(step.numerator, divisor.numerator)
+            denominator = math.gcd(step.denominator, divisor.denominator)
+            step = Fraction(numerator, denominator)
+    return step
+
+
 def has_single_numeric_value(bounds: NumericRange) -> bool:
     """Return whether the applicable endpoints admit one numeric value.
 
     Args:
-        bounds: Effective kind and limits for one value in one branch.
+        bounds: Effective kind, interval and divisibility step for one branch.
     """
     lower = bounds.lower
     upper = bounds.upper
@@ -361,12 +438,19 @@ def has_single_numeric_value(bounds: NumericRange) -> bool:
     if not can_check:
         return False
 
-    # Integer endpoints can leave a single value even when their written bounds differ.
+    # The integer multiples of a reduced fraction are multiples of its numerator.
+    step = bounds.step
     if bounds.kind == "integer":
-        first = math.ceil(lower.value) if lower.inclusive else math.floor(lower.value) + 1
-        last = math.floor(upper.value) if upper.inclusive else math.ceil(upper.value) - 1
-        return first == last
-    return lower.value == upper.value and lower.inclusive and upper.inclusive
+        step = Fraction(1) if step is None else Fraction(step.numerator)
+    if step is None:
+        return lower.value == upper.value and lower.inclusive and upper.inclusive
+
+    # Count indices of the first and last permitted multiples without enumerating values.
+    lower_index = Fraction(str(lower.value)) / step
+    upper_index = Fraction(str(upper.value)) / step
+    first = math.ceil(lower_index) if lower.inclusive else math.floor(lower_index) + 1
+    last = math.floor(upper_index) if upper.inclusive else math.ceil(upper_index) - 1
+    return first == last
 
 
 def excludes_numeric_values(value: JSONValue) -> bool:
@@ -1292,15 +1376,50 @@ def prepare_schema_keyword(key: str, value: JSONValue, root: Definition) -> JSON
     return prepare_value(value, root, field=key, context="schema_annotation")
 
 
-def prepare_server_url(url: str, server: Definition) -> str:
-    """Return a server URL unchanged if its literals and declared variables are safe.
+def prepare_server_url(url: str, server: Definition, *, max_combinations: int = MAX_SERVER_URL_COMBINATIONS) -> str:
+    """Return the original URL after checking its template and allowed expansions.
 
     Args:
         url: Original server URL or URL template.
         server: Validated Server Object with an optional variables map.
+        max_combinations: Maximum distinct variable selections to inspect, default 256.
+
+    Raises:
+        BrowserError: An original or expanded URI contains private data, or the limit is exceeded.
     """
+    # Validate concrete values in the URI position where clients will use them.
     variables = server.get("variables", {})
-    return prepare_openapi_url(url, allows_template=lambda name: name in variables)
+    prepare_openapi_url(url, allows_template=lambda name: name in variables)
+    for expanded in server_url_expansions(url, variables, max_combinations=max_combinations):
+        prepare_openapi_url(expanded)
+    return url
+
+
+def server_url_expansions(url: str, variables: Definition, *, max_combinations: int, slot_pattern: re.Pattern[str] = SERVER_URL_SLOT) -> Iterator[str]:
+    """Yield one URI per combination of declared values for its referenced variables.
+
+    Args:
+        url: Original server URI with zero or more raw variable placeholders.
+        variables: Declared Server Variable Objects, each with a default and optional enum.
+        max_combinations: Maximum number of selections, enforced before rendering any.
+        slot_pattern: Pattern for raw placeholders, with the name in the first group.
+
+    Raises:
+        BrowserError: The referenced variable choices exceed the inspection limit.
+    """
+    # Use the same value for each occurrence of a variable, including repeated placeholders.
+    names = [name for name in server_url_fields(url, slot_pattern=slot_pattern) if name in variables]
+    if not names:
+        return
+
+    # Check the whole URI so adjacent substitutions cannot hide a private value.
+    choices = [tuple(dict.fromkeys([variables[name]["default"], *variables[name].get("enum", [])])) for name in names]
+    combination_count = math.prod(len(options) for options in choices)
+    if combination_count > max_combinations:
+        raise BrowserError("Reduce OpenAPI server variable combinations before generation.")
+    for values in product(*choices):
+        selection = dict(zip(names, values))
+        yield slot_pattern.sub(lambda slot: selection.get(slot[1], slot[0]), url)
 
 
 def check_security_requirement(requirement: Definition) -> None:
@@ -1646,7 +1765,10 @@ def literal_field_suffixes(
     Raises:
         LiteralPatternLimitError: Grouped pattern inspection exceeds either bound.
     """
-    # Plain literal patterns do not need group expansion.
+    # Decode literal-only patterns even when they have no end anchor.
+    unanchored = literal_pattern_text(pattern)
+    if unanchored is not None:
+        return (unanchored,)
     suffix = literal_pattern_suffix(pattern)
     if suffix is not None:
         return (suffix,)

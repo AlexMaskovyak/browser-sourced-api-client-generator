@@ -1544,6 +1544,8 @@ def test_operation_without_responses_rejects_a_private_parameter_default() -> No
         "(status|session_token)$",
         "^(accountId|status)$",
         "^session_(?:key|(?:token))$",
+        "session_toke[n]",
+        r"session_toke\x6e",
     ],
 )
 def test_private_property_pattern_blocks_a_stored_default(tmp_path: Path, pattern: str) -> None:
@@ -1551,7 +1553,7 @@ def test_private_property_pattern_blocks_a_stored_default(tmp_path: Path, patter
 
     Args:
         tmp_path: Temporary parent for the requested project.
-        pattern: Anchored expression naming a session token or account identifier.
+        pattern: Literal or grouped expression naming a session token or account identifier.
     """
     # The property's schema contains no independent signal that the value is private.
     sample = "opaque-q2Z"
@@ -1574,6 +1576,8 @@ def test_private_property_pattern_blocks_a_stored_default(tmp_path: Path, patter
         ("(?:status|mode)$", "active"),
         ("^record_(?:status|(?:mode))$", "active"),
         ("^(record_)(status)$", "active"),
+        ("statu[s]", "active"),
+        (r"statu\x73", "active"),
     ],
 )
 def test_property_pattern_preserves_safe_declarations(tmp_path: Path, pattern: str, default: str | None) -> None:
@@ -1581,7 +1585,7 @@ def test_property_pattern_preserves_safe_declarations(tmp_path: Path, pattern: s
 
     Args:
         tmp_path: Temporary parent for the generated client.
-        pattern: Exact or suffix pattern matching public fields, credentials or both.
+        pattern: Literal or grouped pattern matching public fields, credentials or both.
         default: Public fixture value, or None when the rule only declares a field.
     """
     # Only the public field has a stored value.
@@ -1940,7 +1944,7 @@ def test_public_schema_keyword_survives_generation(tmp_path: Path) -> None:
     assert published == expected, "Generation changed a public schema keyword."
 
 
-@pytest.mark.parametrize("form", ["direct", "allOf", "anyOf", "oneOf", "exclusive", "reference"])
+@pytest.mark.parametrize("form", ["direct", "allOf", "anyOf", "oneOf", "required-anyOf", "required-oneOf", "exclusive", "reference"])
 def test_singleton_account_range_stops_generation(tmp_path: Path, form: str) -> None:
     """Reject numeric bounds that disclose one account identifier.
 
@@ -1955,6 +1959,8 @@ def test_singleton_account_range_stops_generation(tmp_path: Path, form: str) -> 
         "allOf": {"allOf": [{"minimum": account}, {"maximum": account}]},
         "anyOf": {"minimum": account, "anyOf": [{"maximum": account}]},
         "oneOf": {"minimum": account, "oneOf": [{"maximum": account}]},
+        "required-anyOf": {"allOf": [{"anyOf": [{"minimum": account}]}, {"anyOf": [{"maximum": account}]}]},
+        "required-oneOf": {"allOf": [{"oneOf": [{"minimum": account}]}, {"oneOf": [{"maximum": account}]}]},
         "exclusive": {"exclusiveMinimum": account - 1, "maximum": account},
         "reference": {"$ref": "#/components/schemas/LowerBound", "maximum": account},
     }
@@ -1969,10 +1975,36 @@ def test_singleton_account_range_stops_generation(tmp_path: Path, form: str) -> 
     assert_private_input_rejected(tmp_path, source, str(account))
 
 
+@pytest.mark.parametrize("form", ["direct", "allOf", "reference"])
+def test_multiple_of_leaving_one_account_stops_generation(tmp_path: Path, form: str) -> None:
+    """Reject an account range when just one multiple meets both bounds.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        form: Direct multipleOf keyword, required allOf branch or local schema reference.
+    """
+    # The three consecutive integers include only one multiple of the account identifier.
+    account = 7291042
+    limits = {"minimum": account - 1, "maximum": account + 1}
+    step = {"multipleOf": account}
+    rules = {"direct": step, "allOf": {"allOf": [step]}, "reference": {"$ref": "#/components/schemas/Step"}}
+    source = response_property_source("accountId", {"type": "integer", **limits, **rules[form]})
+
+    # The reference contributes the step while the enclosing schema supplies both endpoints.
+    if form == "reference":
+        definition = json.loads(source)
+        definition["components"] = {"schemas": {"Step": step}}
+        source = json.dumps(definition)
+
+    assert_private_input_rejected(tmp_path, source, str(account))
+
+
 @pytest.mark.parametrize(
     ("field", "kind", "bounds"),
     [
         ("accountId", "integer", {"minimum": 1, "maximum": 10000}),
+        ("accountId", "integer", {"minimum": 24, "maximum": 50, "multipleOf": 25}),
+        ("pageSize", "integer", {"minimum": 24, "maximum": 26, "multipleOf": 25}),
         ("accountId", "integer", {"exclusiveMinimum": 23, "maximum": 25}),
         ("accountId", "number", {"exclusiveMinimum": 24, "exclusiveMaximum": 26}),
         ("accountId", "string", {"minimum": 25, "maximum": 25}),
@@ -1986,7 +2018,7 @@ def test_public_numeric_constraints_survive_generation(tmp_path: Path, field: st
         tmp_path: Temporary parent for the generated client.
         field: Account identifier or public page size.
         kind: Integer or number for numeric ranges, string when numeric limits have no effect.
-        bounds: Inclusive or exclusive numeric limits with an optional default.
+        bounds: Inclusive or exclusive numeric limits with an optional multiple or default.
     """
     # The open number interval allows fractional values even though only one integer fits.
     source = response_property_source(field, {"type": kind, **bounds})
@@ -2553,3 +2585,42 @@ def test_annotation_key_resembling_a_schema_identifier_keeps_literal_checks(tmp_
     source = response_property_source("details", {"type": "string", "customAnnotation": annotation})
 
     assert_private_input_rejected(tmp_path, source, sample)
+
+
+@pytest.mark.parametrize("source_keyword", ["default", "enum"])
+def test_encoded_private_server_variable_stops_generation(tmp_path: Path, source_keyword: str) -> None:
+    """Reject a private identifier supplied by a server URL variable.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        source_keyword: Use the default alone or a nondefault enum choice for the private value.
+    """
+    # Only resolving the region value puts the encoded identifier in the URL.
+    account = "c13dce65efde49fc87c2f9b00294fe0e"
+    escaped_bytes = (f"%{byte:02X}" for byte in account.encode())
+    segment = "".join(escaped_bytes)
+    variable = {"default": segment} if source_keyword == "default" else {"default": "west", "enum": ["west", segment]}
+    definition = record_definition()
+    definition["servers"] = [{"url": "https://example.test/{region}", "variables": {"region": variable}}]
+
+    assert_private_input_rejected(tmp_path, json.dumps(definition), account, segment)
+
+
+def test_public_server_variables_keep_host_and_path_choices(tmp_path: Path) -> None:
+    """Keep the template, defaults and original spelling of safe host and path choices.
+
+    Args:
+        tmp_path: Temporary parent for the generated client.
+    """
+    # A public path choice may contain percent escapes or a named action.
+    variables = {
+        "region": {"default": "west", "enum": ["west", "east"]},
+        "route": {"default": "%76ersion", "enum": ["%76ersion", "record:search"]},
+    }
+    definition = record_definition()
+    definition["servers"] = [{"url": "https://{region}.example.test/{route}", "variables": variables}]
+
+    published = published_definition(tmp_path, json.dumps(definition))
+
+    # URL inspection must leave the selectable values available to callers.
+    assert published == definition, "Generation changed the server template or its public variable choices."
