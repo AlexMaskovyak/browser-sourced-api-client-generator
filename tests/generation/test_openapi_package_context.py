@@ -117,6 +117,71 @@ def test_private_assignment_in_route_stops_generation(tmp_path: Path, assignment
     assert_private_input_rejected(tmp_path, json.dumps(definition), sample, literal)
 
 
+@pytest.mark.parametrize("separator", ["%3B", "%253B"], ids=["encoded-separator", "double-encoded-separator"])
+@pytest.mark.parametrize("literal", ["%7Btoken%7D", "%257Btoken%257D"], ids=["encoded-braces", "double-encoded-braces"])
+def test_declared_token_cannot_mask_an_encoded_literal_elsewhere(tmp_path: Path, separator: str, literal: str) -> None:
+    """Reject a stored token even when its decoded text matches a real parameter in another segment.
+
+    Args:
+        tmp_path: Temporary parent for the requested project.
+        separator: Semicolon encoded once or twice between the public filter and private assignment.
+        literal: Token name with braces encoded once or twice in the stored value.
+    """
+    # Only the first segment with raw braces receives a value at runtime.
+    route = "/records/{token}/filter=public" + separator + "token=" + literal
+    source = record_with_token_parameter(route)
+
+    assert_private_input_rejected(tmp_path, source, "{token}", literal)
+
+
+def record_with_token_parameter(route: str) -> str:
+    """Return OpenAPI JSON for a record route requiring a string token at runtime.
+
+    Args:
+        route: Absolute path template containing a raw {token} placeholder.
+    """
+    # A real parameter declaration distinguishes the template from any encoded literals.
+    definition = record_definition()
+    paths = definition["paths"]
+    paths[route] = paths.pop("/record")
+    argument = {"name": "token", "in": "path", "required": True, "schema": {"type": "string"}}
+    paths[route]["get"]["parameters"].append(argument)
+    return json.dumps(definition)
+
+
+def test_repeated_raw_token_template_survives_preparation() -> None:
+    """Keep two genuine occurrences of the same declared token in the public definition."""
+    # The upstream SDK cannot generate the repeated parameter, so inspect the prepared route directly.
+    route = "/records/{token}/filter=public%3Btoken={token}"
+    source = record_with_token_parameter(route)
+
+    prepared = package_openapi(source)
+
+    # Both template positions must remain available for runtime substitution.
+    assert route in prepared["paths"], "Preparation removed or changed the repeated token placeholder."
+
+
+@pytest.mark.parametrize(
+    "route",
+    ["/records/filter=public%3Btoken={token}", "/records/{token}/filter=%7Bpublic%7D"],
+    ids=["runtime-assignment", "encoded-public-value"],
+)
+def test_public_filter_keeps_the_original_token_template(tmp_path: Path, route: str) -> None:
+    """Keep a real token placeholder and the original encoding of a public filter.
+
+    Args:
+        tmp_path: Temporary parent for the generated project.
+        route: Template with a caller-supplied token and a public filter.
+    """
+    # Neither a literal public filter nor a genuine placeholder supplies a stored credential.
+    source = record_with_token_parameter(route)
+
+    published = published_definition(tmp_path, source)
+
+    # Check the exact spelling because decoding the key would change the request.
+    assert route in published["paths"], "Generation rewrote or removed the public filter route."
+
+
 def test_token_placeholder_uses_a_required_string_path_argument(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the token placeholder and let the SDK encode its caller-supplied value in the route.
 
@@ -125,17 +190,12 @@ def test_token_placeholder_uses_a_required_string_path_argument(tmp_path: Path, 
         monkeypatch: Temporarily add the generated project to Python's import path.
     """
     # The route supplies a field name but leaves the value to the caller.
-    definition = record_definition()
-    paths = definition["paths"]
-    route = "/records/token={token}"
-    paths[route] = paths.pop("/record")
-    argument = {"name": "token", "in": "path", "required": True, "schema": {"type": "string"}}
-    paths[route]["get"]["parameters"].append(argument)
+    source = record_with_token_parameter("/records/token={token}")
     output = tmp_path / "client"
     website = "https://example.test"
 
     # Build the saved-session interface and prepare a request without sending it.
-    generate_openapi_client(output, "placeholder-client", json.dumps(definition), website=website, api_base_url=website)
+    generate_openapi_client(output, "placeholder-client", source, website=website, api_base_url=website)
     monkeypatch.syspath_prepend(str(output))
     endpoint = importlib.import_module("placeholder_client.api.default.get_record")
     request = endpoint._get_kwargs(token="sample/value", a_first=1)

@@ -433,9 +433,6 @@ def private_path(path: str, item: Definition, root: Definition) -> bool:
         Args:
             name: Unescaped name inside the template braces.
         """
-        raw_template = "{" + name + "}"
-        if raw_template not in path:
-            return False
         declared = declared_path_parameters(path, item, root)
         return name in declared
 
@@ -505,10 +502,25 @@ def private_wire_key(name: str, *, allows_template: Callable[[str], bool] | None
     if contains_private_assignment(name, allows_template=allows_template):
         return True
 
-    # Decoded data may itself contain an obvious labeled credential.
-    decoded_name = unquote(name)
-    has_decoded_assignment = decoded_name != name and contains_private_assignment(decoded_name, allows_template=allows_template)
-    return has_decoded_assignment or private_literal_text(decoded_name)
+    # Inspect nested encoding without turning encoded brace occurrences into templates.
+    normalized = re.sub(r"%(?:25)+(?=[0-9a-f]{2})", "%", name, flags=re.IGNORECASE)
+    assignment_text = decode_wire_assignments(normalized)
+    has_decoded_assignment = assignment_text != name and contains_private_assignment(assignment_text, allows_template=allows_template)
+    if has_decoded_assignment:
+        return True
+    decoded_name = unquote(normalized)
+    return private_literal_text(decoded_name)
+
+
+def decode_wire_assignments(name: str) -> str:
+    """Decode a URI key for assignment checks while keeping encoded braces literal.
+
+    Args:
+        name: Original wire key with nested percent escapes already collapsed.
+    """
+    # Keep each encoded brace escaped through unquote. Only raw braces can introduce a template.
+    protected_braces = re.sub(r"%7([bd])", r"%257\1", name, flags=re.IGNORECASE)
+    return unquote(protected_braces)
 
 
 def public_description(text: str) -> str:
