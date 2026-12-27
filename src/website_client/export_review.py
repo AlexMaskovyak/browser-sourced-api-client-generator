@@ -378,10 +378,12 @@ def _public_member(key: str, member: JSONValue, public_text: frozenset[str], *, 
         _Section.CALLBACK: _Section.PATH_ITEM,
     }
     if section in declaration_maps:
-        # The OpenAPI validator accepts arbitrary content keys. Review only bare media ranges.
+        # The OpenAPI validator accepts arbitrary content keys. Check the media type and optional parameters of the vetted key.
         if section is _Section.MEDIA_NAMES:
             token = r"[\w!#$%&'*+.^`|~-]+"
-            media_range = re.fullmatch(rf"{token}/{token}", key, re.ASCII)
+            quoted_value = r'"(?:[ !#-\[\]-~]|\\[ -~])*"'
+            parameter = rf"[ \t]*;[ \t]*{token}=(?:{token}|{quoted_value})"
+            media_range = re.fullmatch(rf"{token}/{token}(?:{parameter})*", key, re.ASCII)
             if media_range is None:
                 return False
 

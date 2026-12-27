@@ -613,6 +613,7 @@ def test_empty_security_requirement_can_reference_an_api_key() -> None:
         ("components", {"responses": {"headers": {"description": "Public", "x-extra": {}}}}, False),
         ("paths", {"/user": {"get": {"responses": {"x-extra": {"description": "Public"}}}}}, False),
         ("paths", {"x-extra": {}}, False),
+        ("components", {"requestBodies": {"user": {"content": {"application/json; charset=utf-8": {"schema": {"type": "string"}}}}}}, True),
         ("components", {"requestBodies": {"user": {"content": {"x-extra": {"schema": {"type": "string"}}}}}}, False),
     ],
 )
@@ -653,6 +654,7 @@ def test_public_names_are_reviewed_in_their_declaration_context(section: str, de
             "requestBodies",
             "content",
             "application/json",
+            "application/json; charset=utf-8",
             "callbacks",
             "{$request.body#/user}",
             "pathItems",
