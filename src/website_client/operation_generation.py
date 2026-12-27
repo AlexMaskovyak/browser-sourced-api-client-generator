@@ -280,7 +280,7 @@ def write_operation_guides(generated: GeneratedProject, name: str, operations: t
     Args:
         generated: Staged SDK containing checked request metadata.
         name: Installed command name.
-        operations: Published queries and mutations in declaration order.
+        operations: Published queries and mutations sorted by operation name.
         website: Recorded login address or None for an imported document.
         endpoint: Selected API address for saved-session calls.
     """
