@@ -4,6 +4,7 @@ import base64
 import binascii
 import re
 from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 from typing import Literal, TypeAlias
 from urllib.parse import unquote
 
@@ -28,7 +29,7 @@ from graphql import (
 from graphql.language import Node
 
 from .browser import BrowserError
-from .definitions import openapi_document, openapi_operations
+from .definitions import openapi_document, openapi_path_operations
 from .discovery_manifest.wire_format import JSONValue
 from .private_fields import credential_field, private_field
 
@@ -36,6 +37,15 @@ Definition: TypeAlias = dict[str, JSONValue]
 Parent: TypeAlias = Node | tuple[Node, ...]
 ObjectContext: TypeAlias = Literal["document", "components", "security_scheme", "oauth_flows", "oauth_flow", "callback", "nested"]
 InputPrivacy: TypeAlias = Literal["credential", "account", "public"]
+PatternApplicability: TypeAlias = Literal["match", "possible", "no_match"]
+
+
+@dataclass(frozen=True)
+class LinkTarget:
+    """Pair an operation with the path item that declares its shared parameters."""
+
+    operation: Definition
+    path_item: Definition
 
 
 def package_openapi(source: str) -> Definition:
@@ -74,12 +84,12 @@ def prepare_object(definition: Definition, root: Definition, field: str = "", *,
     # A callback's expression keys can name literal URLs.
     if context == "callback":
         callback_urls = (name for name in definition if not name.startswith("x-"))
-        check_public_wire_keys(callback_urls, location="callback URLs")
+        check_public_wire_keys(callback_urls, location="callback URLs", is_private_key=private_callback_url)
 
     # A link can carry literal request data outside any parameter schema.
     is_link = "operationRef" in definition or ("operationId" in definition and "responses" not in definition)
     if is_link:
-        check_link_inputs(definition)
+        check_link_inputs(definition, root)
 
     # Skip entire examples before inspecting their contents as contract values.
     entries = definition.items()
@@ -322,45 +332,342 @@ def local_pointer_keys(reference: str) -> tuple[str, ...]:
     return tuple(part.replace("~1", "/").replace("~0", "~") for part in segments)
 
 
-def check_link_inputs(link: Definition) -> None:
+def check_link_inputs(link: Definition, root: Definition) -> None:
     """Reject stored request data in a response link without printing the value.
 
     Args:
         link: OpenAPI link whose parameters and request body may use runtime expressions.
+        root: Validated document containing local operations and schemas.
 
     Raises:
         BrowserError: A link would send stored private data.
     """
-    # Link values are data, so names such as example must never trigger annotation removal.
-    for key in ("parameters", "requestBody"):
-        if key in link:
-            check_link_value(link[key])
+    # Links without inputs cannot carry a stored request value.
+    if "parameters" not in link and "requestBody" not in link:
+        return
+    targets = link_targets(link, root)
+    parameters = link.get("parameters")
+    if isinstance(parameters, dict):
+        check_public_wire_keys(parameters, location="link input names")
+        for name, value in parameters.items():
+            schemas = linked_parameters(targets, name, root)
+            check_link_value(value, name, root=root, schemas=schemas, target_known=bool(targets))
+    if "requestBody" in link:
+        body_schemas = linked_body_schemas(targets, root)
+        check_link_value(link["requestBody"], root=root, schemas=body_schemas, target_known=bool(targets))
 
 
-def check_link_value(value: JSONValue, field: str = "") -> None:
+def link_targets(link: Definition, root: Definition) -> tuple[LinkTarget, ...]:
+    """Return operations matching the link's local reference or operation ID, or an empty tuple.
+
+    Args:
+        link: Validated Link object. External references yield no local matches.
+        root: Validated document used for local references.
+    """
+    # Use object identity for pointers so the owning path supplies its shared parameters.
+    reference = link.get("operationRef")
+    if isinstance(reference, str):
+        if not reference.startswith("#/"):
+            return ()
+        operation = local_schema(root, reference)
+        matches = (target for target in link_operations(root) if target.operation is operation)
+        return tuple(matches)
+    operation_id = link.get("operationId")
+    if not isinstance(operation_id, str):
+        return ()
+    matches = (target for target in link_operations(root) if target.operation.get("operationId") == operation_id)
+    return tuple(matches)
+
+
+def link_operations(root: Definition) -> Iterator[LinkTarget]:
+    """Yield local operations together with the path items that declare them.
+
+    Args:
+        root: Validated OpenAPI document, possibly without operations.
+    """
+    # Callback and reusable path items can also be the destination of a Link.
+    pending = list(root_link_path_items(root))
+    visited: set[int] = set()
+    while pending:
+        item = pending.pop()
+        # Resolve local path aliases before enumerating their operations.
+        path_items = walk_input_schemas(item, root, children=same_value_schemas)
+        for path_item in path_items:
+            identity = id(path_item)
+            if identity in visited:
+                continue
+            visited.add(identity)
+            operations = openapi_path_operations(path_item)
+            for operation in operations:
+                yield LinkTarget(operation, path_item)
+                pending.extend(callback_path_items(operation.get("callbacks"), root))
+
+
+def root_link_path_items(root: Definition) -> Iterator[Definition]:
+    """Yield path items that a Link can reach without first traversing an operation.
+
+    Args:
+        root: Validated OpenAPI document, possibly lacking paths, webhooks or components.
+    """
+    # Only the Paths object mixes its route names with extension keys.
+    paths = root.get("paths", {})
+    routes = (item for name, item in paths.items() if name.startswith("/") and isinstance(item, dict))
+    yield from routes
+
+    # Webhooks and reusable components use declared names, including names starting with x-.
+    components = root.get("components", {})
+    path_maps = (root.get("webhooks"), components.get("pathItems"))
+    for mapping in path_maps:
+        if isinstance(mapping, dict):
+            items = (item for item in mapping.values() if isinstance(item, dict))
+            yield from items
+    yield from callback_path_items(components.get("callbacks"), root)
+
+
+def callback_path_items(callbacks: JSONValue, root: Definition) -> Iterator[Definition]:
+    """Yield path items declared in a map of local callbacks.
+
+    Args:
+        callbacks: Named callback definitions, or None when absent.
+        root: Validated document used to resolve callback references.
+    """
+    if not isinstance(callbacks, dict):
+        return
+    definitions = (callback for callback in callbacks.values() if isinstance(callback, dict))
+    for definition in definitions:
+        # Runtime expression keys point to path items. Extensions contain metadata.
+        resolved = walk_input_schemas(definition, root, children=same_value_schemas)
+        for callback in resolved:
+            items = (item for key, item in callback.items() if not key.startswith("x-") and isinstance(item, dict))
+            yield from items
+
+
+def linked_parameters(targets: tuple[LinkTarget, ...], name: str, root: Definition) -> tuple[Definition, ...]:
+    """Return matching target parameter definitions, or an empty tuple.
+
+    Args:
+        targets: Local matching operations with their shared path parameters.
+        name: Parameter name, possibly qualified as query.name or header.name.
+        root: Validated document containing bundled parameter definitions.
+    """
+    # Operation parameters override path parameters with the same location and name.
+    selected = []
+    for target in targets:
+        parameters = operation_parameters(target, root)
+        matches = (parameter for (location, field), parameter in parameters.items() if matches_link_parameter(name, location, field))
+        for parameter in matches:
+            selected.append(parameter)
+            selected.extend(linked_media_schemas(parameter))
+    return tuple(selected)
+
+
+def operation_parameters(target: LinkTarget, root: Definition) -> dict[tuple[str, str], Definition]:
+    """Return parameters by location and wire name after applying operation overrides.
+
+    Args:
+        target: Operation and path item whose parameter declarations apply.
+        root: Validated document containing local component parameters.
+    """
+    parameters = {}
+    # A later operation declaration replaces a path-level parameter with the same identity.
+    owners = (target.path_item, target.operation)
+    for owner in owners:
+        for parameter in owner.get("parameters", []):
+            resolved = walk_input_schemas(parameter, root, children=same_value_schemas)
+            for candidate in resolved:
+                field = candidate.get("name")
+                location = candidate.get("in")
+                is_named_parameter = isinstance(field, str) and isinstance(location, str)
+                if is_named_parameter:
+                    wire_name = field.casefold() if location == "header" else field
+                    parameters[location, wire_name] = candidate
+    return parameters
+
+
+def matches_link_parameter(key: str, location: str, field: str) -> bool:
+    """Return whether a Link key selects the given target parameter.
+
+    Args:
+        key: Bare or location-qualified Link parameter key.
+        location: Target parameter's OpenAPI location.
+        field: Wire name, already case folded for HTTP headers.
+    """
+    # Header names are case-insensitive. Other parameter identities preserve case.
+    selected = key.casefold() if location == "header" else key
+    return selected in {field, f"{location}.{field}"}
+
+
+def linked_body_schemas(targets: tuple[LinkTarget, ...], root: Definition) -> tuple[Definition, ...]:
+    """Return target request-body schemas, or an empty tuple for an untyped body.
+
+    Args:
+        targets: Local matching operations, which may have no request body.
+        root: Validated OpenAPI document used for local request body references.
+    """
+    # A Link does not specify a media type, so consider every possible request schema.
+    schemas = []
+    for target in targets:
+        body = target.operation.get("requestBody")
+        if not isinstance(body, dict):
+            continue
+        bodies = walk_input_schemas(body, root, children=same_value_schemas)
+        for definition in bodies:
+            schemas.extend(linked_media_schemas(definition))
+    return tuple(schemas)
+
+
+def linked_media_schemas(definition: Definition) -> Iterator[Definition]:
+    """Yield schema objects for a parameter or request body's media types.
+
+    Args:
+        definition: Validated OpenAPI object with an optional content map.
+    """
+    media_types = definition.get("content", {})
+    media_objects = (media for media in media_types.values() if isinstance(media, dict))
+    media_schemas = (media.get("schema") for media in media_objects)
+    yield from (schema for schema in media_schemas if isinstance(schema, dict))
+
+
+def check_link_value(
+    value: JSONValue,
+    field: str = "",
+    *,
+    root: Definition,
+    schemas: tuple[Definition, ...] = (),
+    target_known: bool = True,
+) -> None:
     """Raise BrowserError for private link literals while preserving runtime references.
 
     Args:
         value: Nested link data or scalar request expression.
         field: Enclosing request name. Defaults to an empty name for the top-level payload.
+        root: Validated OpenAPI document used for schema references.
+        schemas: Matching target definitions, empty when none applies.
+        target_known: Whether the link target can be checked locally. Defaults to True.
     """
     # Runtime expressions refer to a future exchange and contain no recorded value.
     if public_link_expression(value):
         return
-    if private_field(field):
+    classifications = (effective_privacy(schema, root, field) for schema in schemas)
+    has_private_schema = any(privacy != "public" for privacy in classifications)
+    contains_private_input = private_field(field) or has_private_schema
+    if contains_private_input:
         raise BrowserError("Remove private request values from OpenAPI links before generation.")
 
     # Check every named input, including records inside arrays.
     if isinstance(value, dict):
         check_public_wire_keys(value, location="link input names")
         for name, item in value.items():
-            check_link_value(item, name)
+            children = link_value_schemas(schemas, root, name)
+            check_link_value(item, name, root=root, schemas=children, target_known=target_known)
     elif isinstance(value, list):
-        for item in value:
-            check_link_value(item)
-    elif isinstance(value, str):
-        if private_text(value):
+        for index, item in enumerate(value):
+            children = link_value_schemas(schemas, root, index)
+            check_link_value(item, root=root, schemas=children, target_known=target_known)
+    else:
+        contains_private_text = isinstance(value, str) and private_text(value)
+        unsafe_literal = contains_private_text or not target_known
+        if unsafe_literal:
             raise BrowserError("Remove private request values from OpenAPI links before generation.")
+
+
+def link_value_schemas(schemas: tuple[Definition, ...], root: Definition, member: str | int) -> tuple[Definition, ...]:
+    """Return target schemas applicable to one object key or array item in a Link value.
+
+    Args:
+        schemas: Definitions for the containing object or array.
+        root: Validated document used to resolve referenced and composed schemas.
+        member: Object property name or zero-based array index.
+    """
+    # Parameter wrappers, composition and references can all describe the containing value.
+    members = []
+    for schema in schemas:
+        candidates = walk_input_schemas(schema, root, children=same_value_schemas)
+        for candidate in candidates:
+            members.extend(link_members(candidate, member))
+    return tuple(members)
+
+
+def link_members(schema: Definition, member: str | int) -> Iterator[Definition]:
+    """Yield member schemas from one target schema, including fallback constraints.
+
+    Args:
+        schema: One OpenAPI schema alternative for the enclosing value.
+        member: Object key or zero-based array index.
+    """
+    if isinstance(member, int):
+        yield from link_array_members(schema, member)
+        return
+
+    # Literal and pattern declarations can both constrain the same property.
+    properties = schema.get("properties", {})
+    item = properties.get(member)
+    if isinstance(item, dict):
+        yield item
+    patterns = schema.get("patternProperties", {})
+    applicability = [(link_property_match(pattern, member), candidate) for pattern, candidate in patterns.items()]
+    possible_schemas = (candidate for match, candidate in applicability if match != "no_match")
+    yield from (candidate for candidate in possible_schemas if isinstance(candidate, dict))
+
+    # An ambiguous match can add constraints, but it cannot rule out fallback constraints.
+    definite_matches = (match == "match" for match, _ in applicability)
+    is_extra = member not in properties and not any(definite_matches)
+    if is_extra:
+        extra = schema.get("additionalProperties", schema.get("unevaluatedProperties"))
+        if isinstance(extra, dict):
+            yield extra
+
+
+def link_array_members(schema: Definition, index: int) -> Iterator[Definition]:
+    """Yield schemas that can classify the item at an array index.
+
+    Args:
+        schema: One target array schema, possibly containing tuple or membership rules.
+        index: Zero-based index of a literal Link item.
+    """
+    # The Link does not identify which entry satisfies a membership rule.
+    member_rule = schema.get("contains")
+    if isinstance(member_rule, dict):
+        yield member_rule
+
+    # Apply the tuple slot or the rule for entries beyond the declared slots.
+    prefixes = schema.get("prefixItems", [])
+    item = prefixes[index] if index < len(prefixes) else schema.get("items", schema.get("unevaluatedItems"))
+    if isinstance(item, dict):
+        yield item
+
+
+def link_property_match(pattern: str, name: str) -> PatternApplicability:
+    """Return whether a Link body key matches a pattern or the result is uncertain.
+
+    Args:
+        pattern: The target schema's property-name regex.
+        name: Wire name in the Link request body.
+    """
+    # Compare engines' character-class choices so ambiguous results keep fallback rules.
+    try:
+        matches_ascii = re.search(pattern, name, re.ASCII) is not None
+        matches_unicode = re.search(pattern, name) is not None
+    except re.error:
+        # A pattern outside Python's regex syntax can still apply in an OpenAPI consumer.
+        return "possible"
+
+    # The engines' whitespace sets are different for some non-ASCII characters.
+    has_unicode_name = not name.isascii()
+    uses_whitespace_class = "\\s" in pattern or "\\S" in pattern
+    may_disagree_on_whitespace = has_unicode_name and uses_whitespace_class
+    # Anchors and dot can disagree at line terminators even when both Python modes agree.
+    terminators = (character in "\r\n\u2028\u2029" for character in name)
+    has_line_terminator = any(terminators)
+    # Exact fallback decisions use the common regex syntax. Other constructs are only evidence of a possible match.
+    special_escapes = re.finditer(r"\\([A-Za-z0-9])", pattern)
+    other_escapes = (escape.group(1) not in "dDsSwW" for escape in special_escapes)
+    uses_other_escape = any(other_escapes)
+    uses_extension_group = re.search(r"\(\?(?!:)", pattern) is not None
+    uncertain = may_disagree_on_whitespace or has_line_terminator or matches_ascii != matches_unicode or uses_other_escape or uses_extension_group
+    if uncertain:
+        return "possible"
+    return "match" if matches_ascii else "no_match"
 
 
 def public_link_expression(value: JSONValue) -> bool:
@@ -416,13 +723,34 @@ def prepare_keyword(key: str, value: JSONValue, root: Definition, *, context: Ob
     if key in {"default", "const", "enum"}:
         check_record_values(key, value)
 
+    # A validation regex carries operators as well as literal text.
+    is_pattern = key == "pattern" and isinstance(value, str)
+    if is_pattern:
+        if private_pattern_key(value):
+            raise BrowserError("Remove private values from OpenAPI patterns before generation.")
+        return value
+
     # Security requirements are a list of maps keyed by scheme names.
     is_security_list = key == "security" and isinstance(value, list)
     if is_security_list:
-        return [prepare_named_entries(requirement, root) for requirement in value]
+        for requirement in value:
+            check_security_requirement(requirement)
+        return value
     if isinstance(value, dict):
         return prepare_keyword_object(key, value, root, context=context)
     return prepare_value(value, root)
+
+
+def check_security_requirement(requirement: Definition) -> None:
+    """Reject private literals in security scheme names and required scope identifiers.
+
+    Args:
+        requirement: Validated map of scheme names to lists of scopes, possibly empty.
+    """
+    # Scope identifiers use the same key syntax as their declarations, including colons.
+    check_public_wire_keys(requirement, location="security scheme names")
+    for scopes in requirement.values():
+        check_public_wire_keys(scopes, location="required scopes")
 
 
 def prepare_keyword_object(key: str, value: Definition, root: Definition, *, context: ObjectContext) -> Definition:
@@ -523,17 +851,16 @@ def private_path(path: str, item: Definition, root: Definition) -> bool:
         Args:
             name: Unescaped name inside the template braces.
         """
-        declared = declared_path_parameters(path, item, root)
+        declared = declared_path_parameters(item, root)
         return name in declared
 
     return private_wire_key(path, allows_template=declares_template)
 
 
-def declared_path_parameters(path: str, item: Definition, root: Definition) -> set[str]:
+def declared_path_parameters(item: Definition, root: Definition) -> set[str]:
     """Return path-argument names declared on a path item or any of its operations.
 
     Args:
-        path: Original route key used to identify the operations.
         item: Validated path item, possibly a local reference.
         root: Validated document used to resolve bundled references.
     """
@@ -541,7 +868,7 @@ def declared_path_parameters(path: str, item: Definition, root: Definition) -> s
     names: set[str] = set()
     path_items = walk_input_schemas(item, root, children=same_value_schemas)
     for path_item in path_items:
-        operations = openapi_operations({"paths": {path: path_item}})
+        operations = openapi_path_operations(path_item)
         owners = [path_item, *operations]
         names.update(required_path_parameters(owners, root))
     return names
@@ -604,15 +931,27 @@ def private_wire_key(name: str, *, allows_template: Callable[[str], bool] | None
     return private_literal_text(decoded_name)
 
 
+def private_callback_url(url: str) -> bool:
+    """Return whether a callback URL contains private literals outside its runtime expressions.
+
+    Args:
+        url: Original callback key. Only unencoded braces around valid expressions are templates.
+    """
+    # An assignment is exempt only when its whole value comes from the live exchange.
+    return private_wire_key(url, allows_template=public_link_expression)
+
+
 def decode_wire_assignments(name: str) -> str:
     """Decode a URI key for assignment checks while keeping encoded braces literal.
 
     Args:
         name: Original wire key with nested percent escapes already collapsed.
     """
-    # Keep each encoded brace escaped through unquote. Only raw braces can introduce a template.
+    # Keep encoded braces escaped and leave each raw template's spelling intact.
     protected_braces = re.sub(r"%7([bd])", r"%257\1", name, flags=re.IGNORECASE)
-    return unquote(protected_braces)
+    segments = re.split(r"(\{[^{}]*\})", protected_braces)
+    decoded_segments = (segment if index % 2 else unquote(segment) for index, segment in enumerate(segments))
+    return "".join(decoded_segments)
 
 
 def private_pattern_key(pattern: str) -> bool:
@@ -735,12 +1074,8 @@ def contains_private_assignment(text: str, *, allows_template: Callable[[str], b
         allows_template: Check a raw template name against the route's declared arguments.
             By default every assignment value is literal.
     """
-    # Find the field and separator before decoding, so encoded values keep their original boundaries.
-    field_prefix = r"(?:^|[/?&#;])(?P<name>(?:[\w-]|%(?!3d)[0-9a-f]{2})+)\s*(?:=|%3d)\s*"
-    template = r"\{(?P<template>[^{}\s]+)\}(?=$|[/?&#;])"
-    literal = r"(?P<value>[^/?&#;]+)"
-    assignment = rf"{field_prefix}(?:{template}|{literal})"
-    entries = re.finditer(assignment, text, re.IGNORECASE)
+    # Find boundaries before decoding, since escaped separators belong to the value.
+    entries = uri_assignments(text)
     for entry in entries:
         # An assignment to a public field can retain its literal or template unchanged.
         field = unquote(entry.group("name")).strip()
@@ -759,6 +1094,43 @@ def contains_private_assignment(text: str, *, allows_template: Callable[[str], b
         if has_private_value:
             return True
     return False
+
+
+def uri_assignments(text: str) -> Iterator[re.Match[str]]:
+    """Yield assignments in a URI key using the original path and query delimiters.
+
+    Args:
+        text: Original or privacy-decoded wire spelling. Braced expressions may contain delimiters.
+    """
+    # A slash or question mark in a query value is data, even after a runtime expression.
+    tokens = re.finditer(r"\{[^{}]*\}|(?P<query>\?)", text)
+    query_starts = (token.start() for token in tokens if token.group("query"))
+    query_start = next(query_starts, None)
+    if query_start is None:
+        yield from assignment_matches(text, delimiters="/&#;")
+        return
+    yield from assignment_matches(text[:query_start], delimiters="/&#;")
+    yield from assignment_matches(text[query_start + 1 :], delimiters="&#", alternate_starts=";/?")
+
+
+def assignment_matches(section: str, *, delimiters: str, alternate_starts: str = "") -> Iterator[re.Match[str]]:
+    """Yield name/value assignments inside one path or query section.
+
+    Args:
+        section: Raw URI portion, possibly empty or containing percent escapes.
+        delimiters: Characters that separate assignments in this portion.
+        alternate_starts: Extra boundaries for inspecting nested or alternate query assignments.
+            Defaults to empty. These boundaries do not end a template value.
+    """
+    # Recognize a template only when it occupies the entire value in its section.
+    separators = re.escape(delimiters)
+    starts = re.escape(delimiters + alternate_starts)
+    field = r"(?P<name>(?:[\w-]|%(?!3d)[0-9a-f]{2})+)\s*(?:=|%3d)\s*"
+    template = rf"\{{(?P<template>[^{{}}\s]+)\}}(?=$|[{separators}])"
+    literal = rf"(?P<value>[^{separators}]+)"
+    # Look ahead so an alternate separator can start a second inspection inside a value.
+    assignment = rf"(?:^|[{starts}])(?={field}(?:{template}|{literal}))"
+    yield from re.finditer(assignment, section, re.IGNORECASE)
 
 
 def contains_basic_credentials(text: str) -> bool:
