@@ -14,6 +14,8 @@ from website_client.discovery_manifest.records import Artifact, Manifest, Servic
 from website_client.generation import generate
 from website_client.package_privacy import package_openapi, package_schema
 
+PRIVATE_GRAPHQL_NAME = "c13dce65efde49fc87c2f9b00294fe0e"
+
 
 def test_schema_descriptions_keep_safe_help_and_original_digest(tmp_path: Path) -> None:
     """The schema and SDK omit a credential but keep useful field documentation.
@@ -69,16 +71,17 @@ def test_graphql_private_literals_fail_without_disclosing_values(tmp_path: Path,
     assert_private_rejection(status, capsys, output, account, "variables")
 
 
-def schema_arguments(directory: Path, query: str) -> list[str]:
+def schema_arguments(directory: Path, query: str, *, definition: str = "type Query { record(id: ID!): String }") -> list[str]:
     """Write a record schema and query and return their command arguments in flag order.
 
     Args:
         directory: Existing temporary directory for both files.
         query: Operation text to validate against the record schema.
+        definition: GraphQL schema text, defaulting to a record lookup by required ID.
     """
-    # Pair the supplied operation with an ID argument accepted by the schema.
+    # Pair the operation and its schema for direct generation.
     schema = directory / "schema.graphql"
-    schema.write_text("type Query { record(id: ID!): String }")
+    schema.write_text(definition)
     operations = directory / "read.graphql"
     operations.write_text(query)
     return ["--graphql-schema", str(schema), "--operations", str(operations)]
@@ -214,7 +217,7 @@ def test_graphql_private_enum_names_stop_generation(tmp_path: Path, capsys: pyte
         with_schema: True for an unused declaration, False for an operation-only literal.
     """
     # Use a legal GraphQL name with the shape of a private account identifier.
-    sample = "c13dce65efde49fc87c2f9b00294fe0e"
+    sample = PRIVATE_GRAPHQL_NAME
     inputs = enum_arguments(tmp_path, with_schema, sample)
     output = tmp_path / "client"
 
@@ -237,11 +240,8 @@ def enum_arguments(directory: Path, with_schema: bool, member: str) -> list[str]
         return manifest_arguments(directory, f"query Read {{ record(state: {member}) }}")
 
     # Keep the additional member unused so the schema itself must be checked.
-    schema = directory / "schema.graphql"
-    schema.write_text(f"enum State {{ ACTIVE {member} }} type Query {{ record(state: State!): String }}")
-    operations = directory / "read.graphql"
-    operations.write_text("query Read { record(state: ACTIVE) }")
-    return ["--graphql-schema", str(schema), "--operations", str(operations)]
+    definition = f"enum State {{ ACTIVE {member} }} type Query {{ record(state: State!): String }}"
+    return schema_arguments(directory, "query Read { record(state: ACTIVE) }", definition=definition)
 
 
 @pytest.mark.parametrize("with_schema", [True, False], ids=["declaration", "literal"])
@@ -264,3 +264,90 @@ def test_graphql_keeps_public_enum_names(tmp_path: Path, with_schema: bool) -> N
     expected = "PAUSED" if with_schema else "state: PAUSED"
     preserved = expected in document.read_text()
     assert preserved, "Generation lost the public enum declaration or operation literal."
+
+
+@pytest.mark.parametrize(
+    ("operation", "field"),
+    [
+        pytest.param("query Read { NAME: record }", "record", id="alias"),
+        pytest.param("query NAME { record }", "record", id="operation"),
+        pytest.param("query Read { ...NAME } fragment NAME on Query { record }", "record", id="fragment"),
+        pytest.param("query Read($NAME: String!) { record(state: $NAME) }", "record", id="variable"),
+        pytest.param("query Read { NAME }", "NAME", id="field"),
+    ],
+)
+@pytest.mark.parametrize("with_schema", [True, False], ids=["schema", "standalone"])
+def test_graphql_private_operation_names_stop_generation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], operation: str, field: str, with_schema: bool
+) -> None:
+    """Reject identifying names in both operation generation paths before writing a client.
+
+    Args:
+        tmp_path: Temporary parent for the input files and requested project.
+        capsys: Capture both command streams to check diagnostic privacy.
+        operation: GraphQL document with NAME marking each use of the same identifier.
+        field: Selected schema field, either record or the NAME placeholder.
+        with_schema: True for direct schema generation or False for an operation-only manifest.
+    """
+    # Only the field case requires a corresponding schema declaration.
+    sample = PRIVATE_GRAPHQL_NAME
+    query = operation.replace("NAME", sample)
+    selected_field = field.replace("NAME", sample)
+    definition = f"type Query {{ {selected_field}(state: String): String }}"
+    inputs = schema_arguments(tmp_path, query, definition=definition) if with_schema else manifest_arguments(tmp_path, query)
+    output = tmp_path / "client"
+
+    status = main(["generate", *inputs, "--output", str(output)])
+
+    # Diagnostics must identify the problem without repeating the private spelling.
+    assert_private_rejection(status, capsys, output, sample, "name")
+
+
+@pytest.mark.parametrize(
+    "declaration", ["type Query { record: String NAME: String }", "type Query { record: String } type NAME { status: String }"], ids=["field", "type"]
+)
+def test_graphql_unused_private_schema_names_stop_generation(tmp_path: Path, capsys: pytest.CaptureFixture[str], declaration: str) -> None:
+    """Reject identifying schema names even when the requested operation never selects them.
+
+    Args:
+        tmp_path: Temporary parent for schema, operation and requested project.
+        capsys: Capture both command streams to check diagnostic privacy.
+        declaration: Schema with NAME marking an unused type or field declaration.
+    """
+    # A public query leaves the unused declaration as the sole identifying input.
+    sample = PRIVATE_GRAPHQL_NAME
+    definition = declaration.replace("NAME", sample)
+    inputs = schema_arguments(tmp_path, "query Read { record }", definition=definition)
+    output = tmp_path / "client"
+
+    status = main(["generate", *inputs, "--output", str(output)])
+
+    # Check the refusal and the absence of any generated files.
+    assert_private_rejection(status, capsys, output, sample, "name")
+
+
+@pytest.mark.parametrize("with_schema", [True, False], ids=["schema", "standalone"])
+def test_graphql_keeps_public_executable_names(tmp_path: Path, with_schema: bool) -> None:
+    """Keep ordinary operation, fragment, alias, variable and field spellings in generated documents.
+
+    Args:
+        tmp_path: Temporary parent for the inputs and generated project.
+        with_schema: True for direct schema generation or False for an operation-only manifest.
+    """
+    # Reference a variable from a named fragment to exercise both definitions together.
+    query = "query Read($state: String!) { ...Details } fragment Details on Query { currentRecord: record(state: $state) }"
+    definition = "type Query { record(state: String!): String publicStatus: String }"
+    inputs = schema_arguments(tmp_path, query, definition=definition) if with_schema else manifest_arguments(tmp_path, query)
+    output = tmp_path / "client"
+
+    status = main(["generate", *inputs, "--output", str(output)])
+
+    # Check the executable spellings and the unused public declaration independently.
+    assert status == 0, "Public GraphQL names should allow generation."
+    document = output / "operations.graphql" if with_schema else output / "operations" / "read.graphql"
+    published = document.read_text()
+    for spelling in ("query Read", "$state: String!", "...Details", "fragment Details on Query", "currentRecord: record(state: $state)"):
+        assert spelling in published, f"The executable document lost {spelling}."
+    if with_schema:
+        schema = (output / "schema.graphql").read_text()
+        assert "publicStatus: String" in schema, "Generation removed the unused public field."

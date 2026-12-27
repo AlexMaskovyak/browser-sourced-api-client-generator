@@ -941,6 +941,7 @@ def test_public_email_pattern_preserves_its_expression_and_schema(tmp_path: Path
 @pytest.mark.parametrize(
     ("pattern", "marker"),
     [
+        pytest.param("^(c13dce65efde49)(fc87c2f9b00294fe0e)$", "c13dce65efde49", id="grouped-hex"),
         pytest.param("token=sample-q2Z", "sample-q2Z", id="token-assignment"),
         pytest.param("^member@example[.]test$", "member@example", id="singleton-dot"),
         pytest.param("^member@localhost$", "member@localhost", id="local-domain"),
@@ -953,7 +954,7 @@ def test_literal_identifier_in_property_pattern_stops_generation(tmp_path: Path,
 
     Args:
         tmp_path: Temporary parent for the requested project.
-        pattern: Expression containing a synthetic credential assignment, email address or UUID.
+        pattern: Expression containing a synthetic credential assignment, email address or account identifier.
         marker: Part of the identifier unchanged by regex or JSON escaping.
     """
     # Only the pattern distinguishes this definition from the general email rule.
@@ -1314,17 +1315,23 @@ def email_pattern_source(location: str, expression: str) -> str:
 
 
 @pytest.mark.parametrize("location", ["pattern", "propertyNames"])
-def test_literal_email_rule_stops_generation(tmp_path: Path, location: str) -> None:
-    """Reject a validation rule embedding one individual address.
+@pytest.mark.parametrize(
+    ("pattern", "sample"),
+    [(r"^member@example\.test$", "member@example"), ("^(c13dce65efde49)(fc87c2f9b00294fe0e)$", "c13dce65efde49")],
+)
+def test_literal_private_rule_stops_generation(tmp_path: Path, location: str, pattern: str, sample: str) -> None:
+    """Reject a validation rule embedding an individual address or identifier.
 
     Args:
         tmp_path: Temporary parent for the requested project.
         location: Apply the pattern to a string or to an object's propertyNames.
+        pattern: Literal regex rule, possibly grouping parts of the identifier.
+        sample: Synthetic private text that must stay out of diagnostics.
     """
-    # A literal mailbox distinguishes the private pattern from the public rule.
-    source = email_pattern_source(location, r"^member@example\.test$")
+    # The stored identifier distinguishes this pattern from a public validation rule.
+    source = email_pattern_source(location, pattern)
 
-    assert_private_input_rejected(tmp_path, source, "member@example")
+    assert_private_input_rejected(tmp_path, source, sample)
 
 
 @pytest.mark.parametrize("prefix", ["public=ok;", "next=https://example.test/other?"], ids=["semicolon", "nested-url"])
@@ -1511,7 +1518,18 @@ def test_operation_without_responses_rejects_a_private_parameter_default() -> No
         package_openapi(json.dumps(definition))
 
 
-@pytest.mark.parametrize("pattern", ["^session_token$", "^accountId$", "session_token$"])
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "^session_token$",
+        "^accountId$",
+        "session_token$",
+        "^(?:session_token)$",
+        "(status|session_token)$",
+        "^(accountId|status)$",
+        "^session_(?:key|(?:token))$",
+    ],
+)
 def test_private_property_pattern_blocks_a_stored_default(tmp_path: Path, pattern: str) -> None:
     """Apply private field rules to exact and suffix patterns naming private fields.
 
@@ -1527,18 +1545,33 @@ def test_private_property_pattern_blocks_a_stored_default(tmp_path: Path, patter
     assert_private_input_rejected(tmp_path, source, sample)
 
 
-@pytest.mark.parametrize("pattern", ["^account_status$", "^session_token$", "account_status$", "session_token$"])
-def test_property_pattern_preserves_safe_declarations(tmp_path: Path, pattern: str) -> None:
+@pytest.mark.parametrize(
+    ("pattern", "default"),
+    [
+        ("^account_status$", "active"),
+        ("^session_token$", None),
+        ("account_status$", "active"),
+        ("session_token$", None),
+        ("^(?:session_token)$", None),
+        ("(status|session_token)$", None),
+        ("^(status|mode)$", "active"),
+        ("(?:status|mode)$", "active"),
+        ("^record_(?:status|(?:mode))$", "active"),
+        ("^(record_)(status)$", "active"),
+    ],
+)
+def test_property_pattern_preserves_safe_declarations(tmp_path: Path, pattern: str, default: str | None) -> None:
     """Keep the published anchors, a public status default and a credential declaration without data.
 
     Args:
         tmp_path: Temporary parent for the generated client.
-        pattern: Exact or suffix pattern for a public status or a session token.
+        pattern: Exact or suffix pattern matching public fields, credentials or both.
+        default: Public fixture value, or None when the rule only declares a field.
     """
     # Only the public field has a stored value.
     schema = {"type": "string"}
-    if pattern.endswith("account_status$"):
-        schema["default"] = "active"
+    if default is not None:
+        schema["default"] = default
     source = response_property_source("details", {"type": "object", "patternProperties": {pattern: schema}})
     expected = json.loads(source)
 
@@ -1546,6 +1579,20 @@ def test_property_pattern_preserves_safe_declarations(tmp_path: Path, pattern: s
 
     # Deriving a field name for privacy must leave the regex unchanged.
     assert published == expected, "The property expression or its safe schema changed."
+
+
+def test_property_pattern_expansion_stops_at_the_alternative_limit() -> None:
+    """Bound the product of two small literal groups even when each group fits separately."""
+    # The two choices in each group produce four distinct names together.
+    pattern = "^(red|blue)_(?:status|mode)$"
+    expected = {"red_status", "red_mode", "blue_status", "blue_mode"}
+    exact_limit = len(expected)
+
+    # Accept the exact boundary and refuse expansion when one name would exceed it.
+    names = package_privacy.literal_field_suffixes(pattern, max_alternatives=exact_limit)
+    assert set(names) == expected, "The parser lost a name at the permitted alternative limit."
+    with pytest.raises(package_privacy.LiteralPatternLimitError):
+        package_privacy.literal_field_suffixes(pattern, max_alternatives=exact_limit - 1)
 
 
 @pytest.mark.parametrize("component", ["Account", "Record"])
@@ -1824,3 +1871,21 @@ def test_link_applies_sibling_additional_properties_to_a_composed_status(tmp_pat
     target["additionalProperties"] = target.pop("unevaluatedProperties")
 
     assert_private_input_rejected(tmp_path, json.dumps(definition), sample)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "member", "expected"),
+    [("^foo|bar$", "foo-more", "possible"), ("^foo|bar$", "more-bar", "possible"), ("^(foo|bar)$", "foo-more", "no_match")],
+)
+def test_link_matcher_distinguishes_branch_anchors_from_group_anchors(pattern: str, member: str, expected: str) -> None:
+    """Treat branches with separate anchors as uncertain and grouped alternatives as exact.
+
+    Args:
+        pattern: OpenAPI property-name pattern with branch-level or group-level anchors.
+        member: Public Link body key to compare.
+        expected: Expected pattern applicability for that member.
+    """
+    # A pattern can match only a prefix or suffix of the key when branches have separate anchors.
+    result = package_privacy.link_property_match(pattern, member)
+
+    assert result == expected, "The matcher must preserve branch-level anchor semantics when classifying a Link key."

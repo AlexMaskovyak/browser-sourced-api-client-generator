@@ -17,6 +17,7 @@ from graphql import (
     GraphQLSchema,
     InputValueDefinitionNode,
     IntValueNode,
+    NameNode,
     StringValueNode,
     TypeInfo,
     TypeInfoVisitor,
@@ -41,6 +42,20 @@ ObjectContext: TypeAlias = Literal["document", "components", "security_scheme", 
 InputPrivacy: TypeAlias = Literal["credential", "account", "public"]
 PatternApplicability: TypeAlias = Literal["match", "possible", "no_match"]
 MAX_LINK_PATTERN_LENGTH = 256
+MAX_LITERAL_FIELD_PATTERN_LENGTH = 512
+MAX_LITERAL_FIELD_ALTERNATIVES = 128
+
+
+class LiteralPatternLimitError(ValueError):
+    """Indicate that a literal field pattern exceeded the supported inspection limit."""
+
+
+@dataclass
+class LiteralPatternBranch:
+    """Track completed alternatives and the current name prefixes within one regex group."""
+
+    completed: list[str]
+    prefixes: list[str]
 
 
 @dataclass(frozen=True)
@@ -769,22 +784,20 @@ def link_property_match(pattern: str, name: str, *, max_pattern_length: int = MA
     if has_uncertain_utf16_width(name):
         return "possible"
 
-    # String comparisons cover exact names and common literal alternatives with no regex evaluation.
-    exact = exact_pattern_name(pattern)
-    if exact is not None:
-        return "match" if name == exact else "no_match"
-    is_anchored_group = pattern.startswith("^(?:") and pattern.endswith(")$")
-    if is_anchored_group:
-        alternatives = pattern[4:-2].split("|")
-        literals = tuple(literal_pattern_text(alternative) for alternative in alternatives)
-        if all(literal is not None for literal in literals):
-            return "match" if name in literals else "no_match"
+    # String comparisons cover exact names and literal alternatives without regex evaluation.
+    is_anchored = pattern.startswith("^") and pattern.endswith("$")
+    if is_anchored:
+        try:
+            names = literal_field_suffixes(pattern, max_pattern_length=max_pattern_length, allow_outer_alternation=False)
+        except LiteralPatternLimitError:
+            return "possible"
+        if names:
+            return "match" if name in names else "no_match"
     literal = literal_pattern_text(pattern)
     if literal is not None:
         return "match" if literal in name else "no_match"
 
     # Execute only one allowlisted atom with at most one repetition. Other syntax stays uncertain.
-    is_anchored = pattern.startswith("^") and pattern.endswith("$")
     if not is_anchored:
         return "possible"
     atom = pattern[1:-1]
@@ -977,14 +990,38 @@ def prepare_pattern_properties(entries: Definition, root: Definition) -> Definit
         entries: Validated map from property-name patterns to schemas.
         root: Validated document used for local schema references.
     """
-    # A literal suffix has the same private ending as the names it matches.
+    # Literal alternatives can identify a private name without altering the published regex.
     check_public_wire_keys(entries, location="named entries", is_private_key=private_pattern_key)
     result = {}
     for pattern, schema in entries.items():
-        suffix = literal_pattern_suffix(pattern)
-        field = pattern if suffix is None else suffix
+        field = pattern_property_field(pattern, schema, root)
         result[pattern] = prepare_value(schema, root, field=field)
     return result
+
+
+def pattern_property_field(pattern: str, schema: JSONValue, root: Definition) -> str:
+    """Return the field name carrying the strongest privacy classification for a literal pattern.
+
+    Args:
+        pattern: Validated OpenAPI property-name regex.
+        schema: Schema for matching properties, including possible Boolean schemas.
+        root: Validated document used to resolve constraint references.
+    """
+    # Preserve unconstrained definitions when a grouped pattern is too large to inspect safely.
+    try:
+        names = literal_field_suffixes(pattern)
+    except LiteralPatternLimitError:
+        if isinstance(schema, dict):
+            check_private_constraints(schema, root, credential_container=True)
+        return pattern
+
+    # Every alternative can supply the same stored value. Credentials take precedence over account fields.
+    credentials = (name for name in names if credential_field(name))
+    credential = next(credentials, None)
+    if credential is not None:
+        return credential
+    private_names = (name for name in names if private_field(name))
+    return next(private_names, pattern)
 
 
 def prepare_scope_descriptions(scopes: Definition) -> Definition:
@@ -1146,19 +1183,16 @@ def private_pattern_key(pattern: str) -> bool:
     # Check consecutive literal text without treating matching operators as sample data.
     literal_runs = regex_literals(pattern)
     private_runs = (private_wire_key(run) for run in literal_runs)
-    return any(private_runs)
+    if any(private_runs):
+        return True
 
-
-def exact_pattern_name(pattern: str) -> str | None:
-    """Return the wire name matched by a fully anchored literal regex, or None.
-
-    Args:
-        pattern: OpenAPI property-name regex, possibly with operators or literal escapes.
-    """
-    # Only two anchors and literal characters describe one exact property.
-    if not pattern.startswith("^"):
-        return None
-    return literal_pattern_suffix(pattern)
+    # A recognizable literal can span several adjacent groups within a supported pattern.
+    try:
+        names = literal_field_suffixes(pattern)
+    except LiteralPatternLimitError:
+        return False
+    private_names = (private_wire_key(name) for name in names)
+    return any(private_names)
 
 
 def literal_pattern_suffix(pattern: str) -> str | None:
@@ -1172,6 +1206,114 @@ def literal_pattern_suffix(pattern: str) -> str | None:
         return None
     literal = pattern[:-1].removeprefix("^")
     return literal_pattern_text(literal)
+
+
+def literal_field_suffixes(
+    pattern: str,
+    *,
+    max_pattern_length: int = MAX_LITERAL_FIELD_PATTERN_LENGTH,
+    max_alternatives: int = MAX_LITERAL_FIELD_ALTERNATIVES,
+    allow_outer_alternation: bool = True,
+) -> tuple[str, ...]:
+    """Return the literal names or suffixes described by a supported property-name pattern.
+
+    Args:
+        pattern: Validated OpenAPI regex. Unsupported operators yield no derived names.
+        max_pattern_length: Maximum grouped pattern length in characters, default 512.
+        max_alternatives: Maximum expanded literal alternatives, default 128.
+        allow_outer_alternation: Whether to derive names when anchors belong to individual branches.
+            Defaults to True for privacy classification. Exact matching disables it.
+
+    Returns:
+        Supported literal alternatives in pattern order. An empty tuple means the syntax
+        does not describe supported names. An empty literal is a string within the tuple.
+
+    Raises:
+        LiteralPatternLimitError: Grouped pattern inspection exceeds either bound.
+    """
+    # Plain literal patterns do not need group expansion.
+    suffix = literal_pattern_suffix(pattern)
+    if suffix is not None:
+        return (suffix,)
+    has_literal_branches = "(" in pattern or "|" in pattern
+    if not has_literal_branches:
+        return ()
+    if len(pattern) > max_pattern_length:
+        raise LiteralPatternLimitError
+
+    body = pattern.removeprefix("^").removesuffix("$")
+    return expand_literal_groups(body, max_alternatives, allow_outer_alternation=allow_outer_alternation)
+
+
+def expand_literal_groups(body: str, max_alternatives: int, *, allow_outer_alternation: bool) -> tuple[str, ...]:
+    """Return names from literal capturing or noncapturing groups without running the regex.
+
+    Args:
+        body: Bounded pattern text with its outer anchors removed.
+        max_alternatives: Maximum literal names to retain during expansion.
+        allow_outer_alternation: Whether a top-level alternative can contribute a literal suffix.
+    """
+    # Each open group collects its current branch and completed alternatives separately.
+    groups = [LiteralPatternBranch(completed=[], prefixes=[""])]
+    position = 0
+    for token in regex_tokens(body):
+        group = groups[-1]
+        append_literal_choices(group, (body[position : token.start()],), max_alternatives)
+        position = token.end()
+        operator = token.group()
+        literal = literal_regex_token(operator)
+        if literal is not None:
+            append_literal_choices(group, (literal,), max_alternatives)
+        elif operator in {"(", "(?:"}:
+            groups.append(LiteralPatternBranch(completed=[], prefixes=[""]))
+        elif operator == "|":
+            is_unenclosed_alternation = len(groups) == 1 and not allow_outer_alternation
+            if is_unenclosed_alternation:
+                return ()
+            finish_literal_branch(group, max_alternatives)
+            group.prefixes = [""]
+        elif operator == ")" and len(groups) > 1:
+            finished = groups.pop()
+            finish_literal_branch(finished, max_alternatives)
+            append_literal_choices(groups[-1], tuple(finished.completed), max_alternatives)
+        else:
+            return ()
+
+    # A remaining group means the syntax was not a supported literal expression.
+    if len(groups) != 1:
+        return ()
+    outer = groups[0]
+    append_literal_choices(outer, (body[position:],), max_alternatives)
+    finish_literal_branch(outer, max_alternatives)
+    return tuple(outer.completed)
+
+
+def append_literal_choices(group: LiteralPatternBranch, choices: tuple[str, ...], max_alternatives: int) -> None:
+    """Append each literal choice to the current branch within its expansion limit.
+
+    Args:
+        group: Pattern group whose active prefixes receive the choices.
+        choices: Literal endings offered by a token or closed group.
+        max_alternatives: Maximum names allowed before raising LiteralPatternLimitError.
+    """
+    # Concatenating two groups can multiply their number of names.
+    count = len(group.completed) + len(group.prefixes) * len(choices)
+    if count > max_alternatives:
+        raise LiteralPatternLimitError
+    group.prefixes = [prefix + choice for prefix in group.prefixes for choice in choices]
+
+
+def finish_literal_branch(group: LiteralPatternBranch, max_alternatives: int) -> None:
+    """Save the current name alternatives when a branch or group ends.
+
+    Args:
+        group: Group holding the completed and current literal alternatives.
+        max_alternatives: Maximum names allowed before raising LiteralPatternLimitError.
+    """
+    # Check before adding the branch so the accumulated alternatives stay bounded.
+    if len(group.completed) + len(group.prefixes) > max_alternatives:
+        raise LiteralPatternLimitError
+    group.completed.extend(group.prefixes)
 
 
 def literal_pattern_text(pattern: str) -> str | None:
@@ -1228,7 +1370,7 @@ def regex_tokens(pattern: str) -> Iterator[re.Match[str]]:
         pattern: Original regex text. The source is inspected without executing it.
     """
     # A final unmatched backslash or bracket cannot contribute to an exact literal name.
-    syntax = r"\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)|\[(?:\\.|[^\]\\])*\]|[\\\[\].^$*+?{}()|]"
+    syntax = r"\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)|\[(?:\\.|[^\]\\])*\]|\(\?:|[\\\[\].^$*+?{}()|]"
     yield from re.finditer(syntax, pattern)
 
 
@@ -1554,6 +1696,10 @@ class PackageValues(Visitor):
             return None
         if isinstance(node, (EnumValueNode, EnumValueDefinitionNode)):
             check_graphql_enum(node)
+            return None
+        if isinstance(node, NameNode):
+            if private_literal_text(node.value):
+                raise BrowserError("Remove private identifiers from GraphQL names before generation.")
             return None
         if not isinstance(node, StringValueNode):
             return None
